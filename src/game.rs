@@ -1,9 +1,12 @@
 //! Playing: loads a game into a core and runs it until the window is closed.
+use crate::achievements::{Account, Overlay, Popup, Session};
 use crate::audio::Audio;
 use crate::content;
 use crate::core::{state, Core};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
+use crate::menu::Sounds;
 use crate::pacing::Pacer;
+use crate::secrets::Secrets;
 use crate::settings::{game_key, Settings};
 use crate::lobby::Plugged;
 use crate::multitap;
@@ -62,6 +65,14 @@ struct Running<'a> {
     system: &'a str,
     /// The files of its states, without the number
     states: PathBuf,
+    achievements: &'a mut Option<Session>,
+}
+
+/// Beside a state: what counted for achievements then
+fn progress_file(state: &Path) -> PathBuf {
+    let mut path = state.as_os_str().to_owned();
+    path.push(".progress");
+    path.into()
 }
 
 impl Running<'_> {
@@ -87,23 +98,47 @@ impl Game for Running<'_> {
 
     fn save_state(&mut self, slot: usize) -> Result<(), String> {
         let (path, data) = (self.slot(slot), self.core.save_state()?);
-        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| write_atomic(&path, &data)).map_err(|e| format!("{}: {e}", path.display()))
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| write_atomic(&path, &data)).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (beside, progress) = (progress_file(&path), self.achievements.as_ref().map(Session::progress).unwrap_or_default());
+        // That of the state that was there before must not stay.
+        let done = if progress.is_empty() { std::fs::remove_file(&beside) } else { write_atomic(&beside, &progress) };
+        done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(format!("{}: {e}", beside.display())) })
     }
 
     fn load_state(&mut self, slot: usize) -> Result<(), String> {
         let path = self.slot(slot);
-        self.core.restore(&std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(session) = &mut self.achievements {
+            session.may_load_state()?;
+        }
+        self.core.restore(&data)?;
+        if let Some(session) = &mut self.achievements {
+            session.set_progress(std::fs::read(progress_file(&path)).ok());
+        }
+        Ok(())
     }
 
     fn refresh_options(&mut self) {
         self.core.refresh_options();
     }
+
+    fn achievements(&mut self) -> Option<&mut Session> {
+        self.achievements.as_mut()
+    }
 }
 
 /// Err if the game could not be started.
 pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &Dirs) -> Result<Outcome, String> {
+    crate::crash::running(&format!("{} | {system} | {}", info.id, rom.display()));
     let mut core = Core::open(&dirs.core_path(info), dirs, Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id))?;
-    let content = content::prepare(rom, &core, &dirs.cache)?;
+    let mut content = content::prepare(rom, &core, &dirs.cache)?;
+    if crate::stream::is_active() {
+        match crate::cores::streams(info.id) {
+            None => return Err(t!("{core} does not support disc streaming.", core = info.name)),
+            Some(crate::cores::Streams::WithScheme) => content.path = format!("{}{}", crate::vfs::SCHEME, content.path.display()).into(),
+            Some(crate::cores::Streams::Always) => {}
+        }
+    }
     let mut screen_open = false;
     let result = play_loaded(ui, &mut core, info, &content.path, rom, system, dirs, &mut screen_open);
     // The game goes before its files do, and while its OpenGL context still exists.
@@ -196,7 +231,16 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 fn play_loaded(
     ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, rom: &Path, system: &str, dirs: &Dirs, screen_open: &mut bool,
 ) -> Result<Outcome, String> {
-    core.load_game(content)?;
+    if crate::stream::is_active() {
+        let name = rom.file_name().unwrap_or_default().to_string_lossy();
+        let (loaded, go_on) = crate::stream::with_idle(|| ui.loading(&name), || core.load_game(content));
+        if !go_on {
+            return Ok(Outcome::Quit);
+        }
+        loaded?;
+    } else {
+        core.load_game(content)?;
+    }
     let stem = rom.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut save = SaveFile::load(core, dirs.saves.join(format!("{stem}.srm")))?;
     let settings = Settings::new(dirs.settings.clone());
@@ -236,14 +280,48 @@ fn play_loaded(
     let mut pacer = None;
     let mut frame_started: Option<Instant> = None;
     let mut frames = 0u64;
-    let verbose = std::env::var_os("ZANZODO_VERBOSE").is_some();
+    let verbose = std::env::var_os("RFE_VERBOSE").is_some();
     let mut report = (Instant::now(), 0);
     // Since the last report, in milliseconds: the longest a frame stayed, and how many were late.
     let (mut longest, mut late) = (0f64, 0);
+    let mut samples = Vec::new();
     let mut was_paused = false;
+    let secrets = Secrets { path: dirs.secrets.clone() };
+    let mut achievements: Option<Session> = None;
+    let mut chime = None;
+    let mut lost = false;
+    // What there is to say without an account
+    let mut notices: Option<Overlay> = None;
+    let mut changes = None;
+    // It cannot be opened yet, in hardcore mode.
+    let mut menu = None;
 
     let outcome = loop {
         let mut events = ui.poll();
+        if std::mem::take(&mut lost) {
+            events.menu.get_or_insert(crate::ui::Place::Main);
+        }
+        if changes.replace(crate::settings::changes()) != Some(crate::settings::changes()) {
+            let account = Account::load(&secrets).filter(|_| settings.achievements());
+            if achievements.as_ref().map(|a| &a.account) != account.as_ref() {
+                achievements.take().into_iter().for_each(Session::finish);
+                ui.screen().set_layers(Vec::new());
+                achievements = Session::start(&settings, &secrets, core, system, rom, dirs.cache.join("boxes"));
+                if achievements.is_some() && chime.is_none() {
+                    chime = Sounds::load(ui.sdl()).map_err(|e| eprintln!("{e}")).ok();
+                }
+            } else if let Some(session) = &mut achievements {
+                session.follow(&settings);
+            }
+        }
+        if let Some(session) = &mut achievements {
+            events.reset |= session.wants_reset();
+            menu = events.menu.take().or(menu);
+            if menu.is_some() && session.can_pause() {
+                events.menu = menu.take();
+            }
+            events.paused = events.paused && (was_paused || session.can_pause());
+        }
         if events.quit {
             break Outcome::Quit;
         }
@@ -252,7 +330,7 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, states: dirs.states.join(info.id).join(&stem) };
+            let mut game = Running { core, info, system, states: dirs.states.join(info.id).join(&stem), achievements: &mut achievements };
             match ui.pause(&mut game, place) {
                 Choice::Picked(After::Resume) => {}
                 Choice::Picked(After::Reset) => events.reset = true,
@@ -280,6 +358,11 @@ fn play_loaded(
                 save.store(core);
                 was_paused = true;
             }
+            if let Some(session) = &mut achievements {
+                session.go_on(false);
+                let video = ui.screen();
+                video.set_layers(session.layers(video.size(), video.beside()));
+            }
             ui.show_paused()?;
             std::thread::sleep(std::time::Duration::from_millis(16));
             continue;
@@ -287,12 +370,14 @@ fn play_loaded(
         if std::mem::take(&mut was_paused) {
             // The pause was not part of the game's time, and may have drawn over its picture.
             state().frame.fresh = true;
+            state().audio.clear();
             (pacer, frame_started, report) = (None, None, (Instant::now(), frames));
         }
         let video = ui.screen();
         if events.reset {
             video.enter_core()?;
             core.reset();
+            achievements.iter_mut().for_each(Session::was_reset);
         }
 
         // Rates: at the start, and when the display or the core's timing changes.
@@ -323,7 +408,6 @@ fn play_loaded(
         let (frame_time, buffer_status) = {
             let mut s = state();
             s.input = events.input;
-            s.audio.clear();
             (s.frame_time, s.buffer_status)
         };
         let now = Instant::now();
@@ -344,12 +428,34 @@ fn play_loaded(
 
         video.enter_core()?;
         core.run();
+        if crate::stream::was_lost() {
+            // Without the server it cannot go on. The menu lets the user wait, or leave.
+            lost = true;
+        }
+        if let Some(done) = crate::stream::news() {
+            match &mut achievements {
+                Some(session) => session.say(&done, t!("Download complete")),
+                None => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: done, about: t!("Download complete").into(), ..Default::default() }),
+            }
+        }
+        if let Some(notices) = notices.as_mut().filter(|_| achievements.is_none()) {
+            video.set_layers(notices.layers(video.size(), video.beside()));
+        }
+        if let Some(session) = &mut achievements {
+            session.go_on(true);
+            video.set_layers(session.layers(video.size(), video.beside()));
+            if session.wants_chime() {
+                chime.iter().for_each(Sounds::chime);
+            }
+        }
 
-        let samples = std::mem::take(&mut state().audio);
+        // Some cores (Dolphin) deliver sound from a thread of theirs, also between their frames: nothing
+        // that comes while the last is written may be lost.
+        std::mem::swap(&mut state().audio, &mut samples);
         let waited = audio.write(&samples);
+        samples.clear();
         {
             let mut s = state();
-            s.audio = samples; // keeps its allocation
             let fresh = std::mem::take(&mut s.frame.fresh);
             video.show(&Picture::of(&s, &s.frame, fresh), false)?;
             if s.shutdown {
@@ -366,6 +472,7 @@ fn play_loaded(
 
         frames += 1;
         if frames == 1 {
+            crate::library::rest();
             // It works, then.
             let _ = settings.started_with(system, &game_key(system, rom), info.id).map_err(|e| eprintln!("{e}"));
         }
@@ -382,6 +489,7 @@ fn play_loaded(
         }
     };
     save.store(core);
+    achievements.into_iter().for_each(Session::finish);
     if let Some(destroy) = hw.and_then(|h| h.context_destroy) {
         ui.screen().enter_core()?;
         unsafe { destroy() };

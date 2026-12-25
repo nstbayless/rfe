@@ -2,6 +2,7 @@
 //! mode and the desktop window; only text is typed in different ways.
 use super::*;
 use crate::cores::Progress;
+use crate::menu::Bar;
 use crate::discover::{Found, Search};
 use crate::remote::{self, Address, Failure, Server, Trouble};
 use crate::warm;
@@ -45,13 +46,25 @@ impl Qt {
     pub(super) fn wait<T: Send + 'static>(&mut self, title: &str, progress: &Arc<Progress>, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let thread = std::thread::spawn(job);
         self.answers.clear();
+        let offer = self.offer.take();
+        let now = offer.as_ref().is_some_and(|o| o.is_ok()).then(|| t!("launch now (disc streaming)"));
         match &mut self.menu {
-            Some(menu) => menu.show(&Page { title, progress: Some(0.0), ..Default::default() }),
-            None => unsafe { zq_progress(c(title).as_ptr(), -1.0) },
+            Some(menu) => menu.show(&Page { title, progress: Some(0.0), now, not_now: offer.as_ref().and_then(|o| o.as_ref().err()).map(String::as_str), ..Default::default() }),
+            None => unsafe {
+                rfq_offer(c(now.unwrap_or_default()).as_ptr());
+                rfq_progress(c(title).as_ptr(), -1.0)
+            },
         }
+        let mut bar = Bar::default();
         while !thread.is_finished() {
             let quit = self.poll().quit;
-            if quit || self.answer() == Some(Answer::Back) {
+            let answer = self.answer();
+            if now.is_some() && matches!(answer, Some(Answer::Line(_))) {
+                progress.cancel.store(true, Relaxed);
+                self.how = crate::STREAM.into();
+                return None;
+            }
+            if quit || answer == Some(Answer::Back) {
                 progress.cancel.store(true, Relaxed);
                 return None;
             }
@@ -61,7 +74,7 @@ impl Qt {
                 let text = format!("{title}\n{}", t!("{done} of {total} MiB", done = format!("{:.1}", done as f64 / warm::MIB), total = format!("{:.1}", total as f64 / warm::MIB)));
                 match &mut self.menu {
                     Some(menu) => menu.progress(&text.replace('\n', ": "), part * 100.0),
-                    None => unsafe { zq_progress(c(&text).as_ptr(), part) },
+                    None => unsafe { rfq_progress(c(&text).as_ptr(), bar.at(part)) },
                 }
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -108,7 +121,7 @@ impl Qt {
     pub(super) fn type_in(&mut self, title: &str, note: &str, problem: &str, typed: Option<&str>) -> Option<String> {
         if self.menu.is_none() {
             let note = [problem, note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-            let text = unsafe { zq_ask_text(c(title).as_ptr(), c(&note).as_ptr(), c(typed.unwrap_or_default()).as_ptr(), typed.is_none()) };
+            let text = unsafe { rfq_ask_text(c(title).as_ptr(), c(&note).as_ptr(), c(typed.unwrap_or_default()).as_ptr(), typed.is_none()) };
             return (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned());
         }
         self.answers.clear();
@@ -310,7 +323,7 @@ impl Qt {
             self.show_below(1, t!("Select a server"), text, problem, &lines);
             match &mut self.menu {
                 Some(menu) => menu.point_at(selected),
-                None => unsafe { zq_select(selected as c_int) },
+                None => unsafe { rfq_select(selected as c_int) },
             }
             loop {
                 if self.poll().quit {
@@ -323,7 +336,7 @@ impl Qt {
                     _ => std::thread::sleep(Duration::from_millis(8)),
                 }
             }
-            selected = self.menu.as_ref().map_or_else(|| unsafe { zq_selected() }.max(0) as usize, |m| m.selected());
+            selected = self.menu.as_ref().map_or_else(|| unsafe { rfq_selected() }.max(0) as usize, |m| m.selected());
         }
     }
 
@@ -388,8 +401,45 @@ impl Qt {
     }
 
     /// The copy of a game that is on a server, to play it. Ok(None): the user did not want to wait.
+    /// If they would rather start at once, `how` says so.
     pub fn bring(&mut self, dirs: &Dirs, rom: &Path) -> Result<Option<PathBuf>, String> {
-        Ok(self.bring_all(dirs, rom)?.and_then(|files| files.into_iter().next()))
+        let game = crate::library::entry_of(dirs, rom);
+        self.offer = game.as_ref().and_then(|g| self.can_stream(dirs, g));
+        let files = self.bring_all(dirs, rom);
+        self.offer = None;
+        if let Some(game) = game.filter(|_| self.how == crate::STREAM) {
+            self.how += &game.system;
+        }
+        Ok(files?.and_then(|files| files.into_iter().next()))
+    }
+
+    /// Gets ready to play a game while it is being downloaded, see `stream`. The rest is as with `bring`.
+    pub fn stream(&mut self, dirs: &Dirs, rom: &Path) -> Result<Option<PathBuf>, String> {
+        let (address, _) = Address::parse(&rom.to_string_lossy())?;
+        let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
+        let limit = self.cache_limit();
+        let (mut trust, mut tried) = (None::<String>, false);
+        loop {
+            let progress = Arc::new(Progress::default());
+            let (d, a, p, t) = (dirs.clone(), address.clone(), progress.clone(), trust.clone());
+            let known = crate::library::known_of(dirs, &address.to_path());
+            let (secrets, settings) = (self.secrets.path.clone(), self.settings.clone());
+            let opening = self.wait(&t!("Loading {name}", name), &progress, move || {
+                let to = a.clone();
+                crate::stream::open(&d, limit, &a, &known, &p, Box::new(move || remote::connect(&to, &Secrets { path: secrets.clone() }, &settings, t.as_deref())))
+            });
+            match opening {
+                None => return Ok(None),
+                Some(Ok(place)) => return Ok(place),
+                Some(Err(trouble)) => {
+                    let password = trouble == Trouble::Password;
+                    if !self.mend(&address, trouble, &mut trust, tried)? {
+                        return Ok(None);
+                    }
+                    tried |= password;
+                }
+            }
+        }
     }
 
     /// The same with all of its files

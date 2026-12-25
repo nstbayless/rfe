@@ -1,5 +1,5 @@
-gamechecker-bundle.xz: the game databases zanzodo falls back on when it has not downloaded its own
-(`zanzodo --update-databases`), built into the program; see src/databases.rs. Made with
+gamechecker-bundle.xz: the game databases rfe falls back on when it has not downloaded its own
+(`rfe --update-databases`), built into the program; see src/databases.rs. Made with
 
     gamechecker --write-bundle assets/databases/gamechecker-bundle.xz
 
@@ -8,4 +8,4 @@ from downloaded copies. It holds libretro-database's records of the consoles gam
 
 Its data comes from libretro-database (https://github.com/libretro/libretro-database), itself
 compiled from No-Intro, Redump, TOSEC and others, and from RetroAchievements
-(https://retroachievements.org). Check their terms before giving zanzodo out with this file.
+(https://retroachievements.org). Check their terms before giving rfe out with this file.

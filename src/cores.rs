@@ -56,6 +56,23 @@ pub fn for_system(system: &str) -> &'static [CoreInfo] {
     }
 }
 
+/// How a core reads discs through libretro's file system, so that they can be streamed
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Streams {
+    Always,
+    /// Only if the path has a scheme
+    WithScheme,
+}
+
+/// None: not at all, or it is not known to work.
+pub fn streams(core: &str) -> Option<Streams> {
+    match core {
+        "dolphin" | "genesis_plus_gx" | "picodrive" | "flycast" | "mednafen_pce" | "mednafen_pce_fast" | "pcsx_rearmed" | "ppsspp" | "opera" => Some(Streams::Always),
+        "mednafen_saturn" | "mednafen_psx_hw" | "swanstation" | "pcsx2" => Some(Streams::WithScheme),
+        _ => None,
+    }
+}
+
 /// The core that plays a game, of those that are `there`: its own, else the one last used for its
 /// system, else the recommended one
 pub fn for_game(settings: &crate::settings::Settings, system: &str, key: &str, there: impl Fn(&CoreInfo) -> bool) -> Option<&'static CoreInfo> {
@@ -70,7 +87,7 @@ pub type Bios = &'static [(&'static str, &'static str)];
 
 /// What a core cannot do without, under the names RetroArch's core information gives. (That also
 /// says which are optional, but not reliably.)
-fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
+pub fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
     const FDS: &[Bios] = &[&[("disksys.rom", "Famicom Disk System")]];
     const SEGA_CD: &[Bios] = &[&[("bios_CD_U.bin", mark!("US")), ("bios_CD_E.bin", mark!("Europe")), ("bios_CD_J.bin", mark!("Japan"))]];
     const PC_ENGINE_CD: &[Bios] = &[&[("syscard3.pce", mark!("most games")), ("syscard2.pce", ""), ("syscard1.pce", ""), ("gexpress.pce", "Game Express")]];
@@ -105,7 +122,21 @@ fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
     }
 }
 
-/// $XDG_CONFIG_HOME/zanzodo and its folders.
+/// What a core runs better with. Without them it has its own replacement (HLE).
+pub fn useful_bios(core: &str, system: &str) -> &'static [Bios] {
+    const PLAYSTATION: &[Bios] = &[&[("scph5501.bin", "US"), ("scph5502.bin", "Europe"), ("scph5500.bin", "Japan"), ("psxonpsp660.bin", ""), ("ps1_rom.bin", "")]];
+    match (system, core) {
+        ("psx", "pcsx_rearmed") => PLAYSTATION,
+        ("pokemini", "pokemini") => &[&[("bios.min", "")]],
+        ("gba", "mgba" | "vbam" | "gpsp") => &[&[("gba_bios.bin", "")]],
+        ("lynx", "handy") => &[&[("lynxboot.img", "")]],
+        ("saturn", "yabause") => &[&[("saturn_bios.bin", "")]],
+        ("dreamcast", "flycast") => &[&[("dc/dc_boot.bin", "")]],
+        _ => &[],
+    }
+}
+
+/// $XDG_CONFIG_HOME/rfe and its folders.
 #[derive(Clone)]
 pub struct Dirs {
     pub cores: PathBuf,
@@ -161,11 +192,57 @@ impl Dirs {
     }
 }
 
+/// What rfe was called at first. Its folders still have that name where it was used then.
+const FORMER: &str = "zanzodo";
+
+/// Renames the folders from then, and what refers to them.
+pub fn take_over() -> Result<(), String> {
+    let mut moved = Vec::new();
+    for (var, fallback) in [("XDG_CONFIG_HOME", ".config"), ("XDG_CACHE_HOME", ".cache"), ("XDG_DATA_HOME", ".local/share")] {
+        let new = xdg(var, fallback)?;
+        let old = new.with_file_name(FORMER);
+        if old.is_dir() && !new.exists() {
+            std::fs::rename(&old, &new).map_err(|e| format!("{}: {e}", old.display()))?;
+            moved.push((old, new));
+        }
+    }
+    for (_, folder) in &moved {
+        refer(folder, &moved);
+    }
+    Ok(())
+}
+
+/// Links and settings (also those of cores) with a whole path in them
+fn refer(folder: &Path, moved: &[(PathBuf, PathBuf)]) {
+    const TEXTS: [&str; 5] = ["json", "ini", "cfg", "opt", "toml"];
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+        if kind.is_symlink() {
+            let Ok(target) = std::fs::read_link(&path) else { continue };
+            if let Some(new) = moved.iter().find_map(|(old, new)| Some(new.join(target.strip_prefix(old).ok()?))) {
+                let _ = std::fs::remove_file(&path).and_then(|()| std::os::unix::fs::symlink(new, &path));
+            }
+        } else if kind.is_dir() {
+            refer(&path, moved);
+        } else if path.extension().is_some_and(|e| TEXTS.iter().any(|t| e == *t)) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let new = moved.iter().fold(text.clone(), |t, (old, new)| t.replace(&format!("{}/", old.display()), &format!("{}/", new.display())));
+            if new != text {
+                let mode = entry.metadata().map(|m| m.permissions());
+                let done = write_atomic(&path, new.as_bytes()).and_then(|()| mode.and_then(|m| std::fs::set_permissions(&path, m)));
+                if let Err(e) = done {
+                    eprintln!("rfe: {}: {e}", path.display());
+                }
+            }
+        }
+    }
+}
+
 fn xdg(var: &str, fallback: &str) -> Result<PathBuf, String> {
     // The specification says to ignore relative paths.
     let base = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(fallback)));
-    Ok(base.ok_or_else(|| t!("neither {var} nor HOME is set", var))?.join("zanzodo"))
+    Ok(base.ok_or_else(|| t!("neither {var} nor HOME is set", var))?.join("rfe"))
 }
 
 /// Shared between the download thread and the window.
@@ -189,15 +266,6 @@ fn server() -> Result<String, String> {
     Ok(format!("https://buildbot.libretro.com/nightly/linux/{arch}/latest"))
 }
 
-/// The CRC32 of the unpacked core, from lines of "date crc file.zip".
-fn crc_in_index(index: &str, file: &str) -> Option<u32> {
-    index.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        let (_, crc, name) = (f.next()?, f.next()?, f.next()?);
-        (name == file).then(|| u32::from_str_radix(crc, 16).ok()).flatten()
-    })
-}
-
 /// Downloads, checks and installs a core. The file only appears under its name when complete.
 pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
     let server = server()?;
@@ -208,13 +276,12 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build().into();
-    let get = |url: &str| agent.get(url).call().map_err(|e| format!("{url}: {e}"));
 
     let file = format!("{}_libretro.so.zip", core.id);
-    let index = get(&format!("{server}/.index-extended"))?.body_mut().read_to_string().map_err(|e| t!("core list: {e}", e))?;
-    let expected = crc_in_index(&index, &file).ok_or_else(|| t!("{file} not found on server", file))?;
-
-    let mut response = get(&format!("{server}/{file}"))?;
+    let mut response = match agent.get(format!("{server}/{file}")).call() {
+        Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),
+        result => result.map_err(|e| format!("{file}: {e}"))?,
+    };
     let length = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
     progress.total.store(length.unwrap_or(0), Relaxed);
     let mut packed = Vec::new();
@@ -235,11 +302,9 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|e| format!("{file}: {e}"))?;
     let mut member = archive.by_name(file.trim_end_matches(".zip")).map_err(|e| format!("{file}: {e}"))?;
     let mut library = Vec::new();
+    // This checks the CRC32 in the archive. The one in the server's index (.index-extended) is not always that
+    // of the core it has.
     member.read_to_end(&mut library).map_err(|e| format!("{file}: {e}"))?;
-    let actual = crc32fast::hash(&library);
-    if actual != expected {
-        return Err(t!("{file}: checksum mismatch ({actual}, expected {expected})", file, actual = format!("{actual:08x}"), expected = format!("{expected:08x}")));
-    }
     write_atomic(dest, &library).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
@@ -270,7 +335,7 @@ mod tests {
 
     #[test]
     fn core_of_a_game() {
-        let s = crate::settings::Settings::new(std::env::temp_dir().join(format!("zanzodo-cores-{}", std::process::id())));
+        let s = crate::settings::Settings::new(std::env::temp_dir().join(format!("rfe-cores-{}", std::process::id())));
         let core = |game: &str, there: &[&str]| for_game(&s, "nes", game, |c| there.contains(&c.id)).map(|c| c.id);
         let all = ["mesen", "fceumm", "nestopia"];
         assert_eq!((core("a", &all), core("a", &["nestopia"]), core("a", &[])), (Some("mesen"), Some("nestopia"), None));
@@ -296,7 +361,7 @@ mod tests {
 
     #[test]
     fn bios_files() {
-        let system = std::env::temp_dir().join(format!("zanzodo-bios-{}", std::process::id()));
+        let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
         let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();
@@ -311,9 +376,18 @@ mod tests {
     }
 
     #[test]
-    fn index_lines() {
-        let index = "2026-12-23 8cad5f0a a_libretro.so.zip\n2026-12-23 521e6850 b_libretro.so.zip\n";
-        assert_eq!(crc_in_index(index, "b_libretro.so.zip"), Some(0x521e6850));
-        assert_eq!(crc_in_index(index, "libretro.so.zip"), None);
+    fn former_folders() {
+        let root = std::env::temp_dir().join(format!("rfe-former-{}", std::process::id()));
+        let (old, new) = (root.join("config/zanzodo"), root.join("config/rfe"));
+        let moved = [(old.clone(), new.clone()), (root.join("data/zanzodo"), root.join("data/rfe"))];
+        std::fs::create_dir_all(new.join("system")).unwrap();
+        std::fs::write(new.join("system/a.ini"), format!("Path = {}/saves/x\nOther = {}-old/y\n", old.display(), old.display())).unwrap();
+        std::fs::write(new.join("system/b.bin"), format!("{}/saves", old.display())).unwrap();
+        std::os::unix::fs::symlink(root.join("data/zanzodo/kept/bios.bin"), new.join("system/bios.bin")).unwrap();
+        refer(&new, &moved);
+        assert_eq!(std::fs::read_to_string(new.join("system/a.ini")).unwrap(), format!("Path = {}/saves/x\nOther = {}-old/y\n", new.display(), old.display()));
+        assert_eq!(std::fs::read_to_string(new.join("system/b.bin")).unwrap(), format!("{}/saves", old.display()));
+        assert_eq!(std::fs::read_link(new.join("system/bios.bin")).unwrap(), root.join("data/rfe/kept/bios.bin"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

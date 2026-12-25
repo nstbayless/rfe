@@ -2,9 +2,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-void zanzodo_log_line(int level, const char *line);
+void rfe_log_line(int level, const char *line);
 
-void zanzodo_log(int level, const char *fmt, ...)
+void rfe_log(int level, const char *fmt, ...)
 {
    char line[4096];
    va_list ap;
@@ -13,5 +13,5 @@ void zanzodo_log(int level, const char *fmt, ...)
    va_start(ap, fmt);
    vsnprintf(line, sizeof(line), fmt, ap);
    va_end(ap);
-   zanzodo_log_line(level, line);
+   rfe_log_line(level, line);
 }

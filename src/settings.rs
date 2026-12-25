@@ -5,6 +5,68 @@ use crate::cores::write_atomic;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// How often settings or secrets were changed
+static CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub fn changed() {
+    CHANGES.fetch_add(1, Relaxed);
+}
+
+/// Another number than before: something was set since.
+pub fn changes() -> u32 {
+    CHANGES.load(Relaxed)
+}
+
+/// What opens the pause menu, besides Escape
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PauseBy {
+    /// How many seconds Select and Start are held; 0: not at all
+    pub hold: u32,
+    pub guide: bool,
+    /// Big picture mode's window, or Steam took the input
+    pub focus: bool,
+    pub unplug: Unplug,
+}
+
+/// Whether the game pauses when a player's gamepad is gone
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unplug {
+    Off,
+    /// Only if no player's is left
+    Single,
+    Always,
+}
+
+impl Unplug {
+    const ALL: [(Unplug, &'static str); 3] = [(Unplug::Off, "off"), (Unplug::Single, "single"), (Unplug::Always, "always")];
+
+    pub fn id(self) -> &'static str {
+        Unplug::ALL[self as usize].1
+    }
+
+    pub fn from_id(id: &str) -> Unplug {
+        Unplug::ALL.iter().find(|u| u.1 == id).map_or(Unplug::Single, |u| u.0)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Unplug::Off => t!("Off"),
+            Unplug::Single => t!("Single Player"),
+            Unplug::Always => t!("Always"),
+        }
+    }
+
+    pub fn next(self, up: bool) -> Unplug {
+        Unplug::ALL[(self as usize + if up { 1 } else { 2 }) % 3].0
+    }
+
+    /// `left`: how many of the players' gamepads are still there, `gone`: how many are not
+    pub fn pauses(self, left: usize, gone: usize) -> bool {
+        gone > 0 && (self == Unplug::Always || self == Unplug::Single && left == 0)
+    }
+}
 
 #[derive(Clone)]
 pub struct Settings {
@@ -27,6 +89,7 @@ const PARAMETERS: &str = "shader parameters";
 const MULTITAPS: &str = "multitaps";
 const LIBRARY: &str = "library";
 const INTERFACE: &str = "interface";
+const ACHIEVEMENTS: &str = "achievements";
 /// What was set or edited for single games, and the options of cores for them
 const GAMES: &str = "games";
 const GAME_OPTIONS: &str = "game core options";
@@ -66,7 +129,9 @@ impl Settings {
             inside.insert(key.into(), value);
         }
         let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
-        write_atomic(&self.path, &text).map_err(|e| format!("{}: {e}", self.path.display()))
+        write_atomic(&self.path, &text).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        changed();
+        Ok(())
     }
 
     pub fn options(&self, core: &str) -> HashMap<String, String> {
@@ -218,7 +283,7 @@ impl Settings {
         self.set(LIBRARY, "keep", &game.to_string_lossy(), if on { true.into() } else { Value::Null })
     }
 
-    /// Are the games looked for whenever zanzodo starts?
+    /// Are the games looked for whenever rfe starts?
     pub fn scans_at_start(&self) -> bool {
         self.section(LIBRARY, "scan").get("at_start").is_none_or(|v| *v == true)
     }
@@ -234,6 +299,58 @@ impl Settings {
 
     pub fn set_shows_scan(&self, on: bool) -> Result<(), String> {
         self.set(LIBRARY, "scan", "progress", on.into())
+    }
+
+    fn of_achievements(&self, key: &str, usual: bool) -> bool {
+        self.section(ACHIEVEMENTS, "retroachievements").get(key).and_then(Value::as_bool).unwrap_or(usual)
+    }
+
+    fn set_of_achievements(&self, key: &str, on: bool) -> Result<(), String> {
+        self.set(ACHIEVEMENTS, "retroachievements", key, on.into())
+    }
+
+    /// Are RetroAchievements used at all? That takes an account, too.
+    pub fn achievements(&self) -> bool {
+        self.of_achievements("enabled", false)
+    }
+
+    pub fn set_achievements(&self, on: bool) -> Result<(), String> {
+        self.set_of_achievements("enabled", on)
+    }
+
+    /// No loading of states then, but unlocks count for more, and so do leaderboards.
+    pub fn hardcore(&self) -> bool {
+        self.of_achievements("hardcore", false)
+    }
+
+    pub fn set_hardcore(&self, on: bool) -> Result<(), String> {
+        self.set_of_achievements("hardcore", on)
+    }
+
+    /// Of challenges, progress and leaderboard attempts, while playing
+    pub fn achievement_indicators(&self) -> bool {
+        self.of_achievements("indicators", true)
+    }
+
+    pub fn set_achievement_indicators(&self, on: bool) -> Result<(), String> {
+        self.set_of_achievements("indicators", on)
+    }
+
+    pub fn pause_by(&self) -> PauseBy {
+        let set = self.section(INTERFACE, "pause");
+        let is = |key: &str| set.get(key).and_then(Value::as_bool).unwrap_or(true);
+        PauseBy { hold: set.get("hold").and_then(Value::as_u64).map_or(5, |h| h.min(60) as u32), guide: is("guide"), focus: is("focus"), unplug: Unplug::from_id(set.get("unplug").and_then(Value::as_str).unwrap_or_default()) }
+    }
+
+    /// `guide_works`: it does not if Steam has it.
+    pub fn set_pause_by(&self, by: PauseBy, guide_works: bool) -> Result<(), String> {
+        if by.hold == 0 && !by.focus && !(by.guide && guide_works) {
+            return Err(t!("At least one way to open the pause menu must stay on.").into());
+        }
+        self.set(INTERFACE, "pause", "hold", by.hold.into())?;
+        self.set(INTERFACE, "pause", "guide", by.guide.into())?;
+        self.set(INTERFACE, "pause", "unplug", by.unplug.id().into())?;
+        self.set(INTERFACE, "pause", "focus", by.focus.into())
     }
 
     pub fn look(&self) -> Look {
@@ -295,7 +412,7 @@ mod tests {
 
     #[test]
     fn keeping() {
-        let s = Settings::new(std::env::temp_dir().join(format!("zanzodo-settings-{}", std::process::id())));
+        let s = Settings::new(std::env::temp_dir().join(format!("rfe-settings-{}", std::process::id())));
         assert_eq!((s.shader("nes"), s.options("x").len()), (None, 0));
         s.set_shader("nes", Some("crt/crt-geom")).unwrap();
         s.set_parameter("crt/crt-geom", "d", Some(1.5)).unwrap();
@@ -350,5 +467,15 @@ mod tests {
         // Better an error than losing what may be mended
         assert!(s.set_shader("nes", None).is_err() && s.shader("nes").is_none());
         std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn unplugging() {
+        use Unplug::*;
+        // One of two players' gamepads, the only one, and none (such as a spare)
+        let of = |u: Unplug| [(1, 1), (0, 1), (1, 0)].map(|(left, gone)| u.pauses(left, gone));
+        assert_eq!((of(Off), of(Single), of(Always)), ([false; 3], [false, true, false], [true, true, false]));
+        assert_eq!([Off, Single, Always].map(|u| (Unplug::from_id(u.id()), u.next(true), u.next(false))), [(Off, Single, Always), (Single, Always, Off), (Always, Off, Single)]);
+        assert_eq!(Unplug::from_id(""), Single);
     }
 }

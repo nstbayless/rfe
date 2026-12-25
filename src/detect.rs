@@ -20,6 +20,11 @@ pub fn detect(path: &Path) -> Result<Detected, String> {
     Ok(Detected { name: systems::name_of(&id), id })
 }
 
+/// A system that is known already
+pub fn named(id: &str) -> Detected {
+    Detected { id: id.into(), name: systems::name_of(id) }
+}
+
 fn system_of(path: &Path) -> Option<String> {
     let name = path.to_string_lossy();
     match readers::ext_of(&name).as_str() {
@@ -74,7 +79,7 @@ mod tests {
     use super::*;
 
     fn detected(name: &str, data: &[u8]) -> Result<String, String> {
-        let dir = std::env::temp_dir().join(format!("zanzodo-detect-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rfe-detect-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         std::fs::write(&path, data).unwrap();

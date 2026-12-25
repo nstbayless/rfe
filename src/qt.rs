@@ -11,7 +11,7 @@ use crate::secrets::{Secrets, RETROACHIEVEMENTS};
 use crate::settings::Settings;
 use crate::mappings::{self, mappings, shortcomings};
 use crate::setup::{lines, Layouts, Setup};
-use crate::stage::{Cell, Stage};
+use crate::stage::{Pressed, DIAL, Cell, Stage};
 use crate::ui::{self, After, Choice, Events, Game, Place, Question, Ui};
 use crate::video::{Api, Context, GlRequest, Picture, ProcAddress, Surface, Video};
 use std::collections::{HashSet, VecDeque};
@@ -30,6 +30,8 @@ mod game_page;
 mod inspect;
 #[path = "qt/servers.rs"]
 mod servers;
+#[path = "qt/achievements.rs"]
+mod achievements;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -70,76 +72,80 @@ struct ZqEvents {
 }
 
 extern "C" {
-    fn zq_init(bios_folder: *const c_char, game_folder: *const c_char, big_picture: bool);
-    fn zq_menu_size(width: *mut u32, height: *mut u32);
-    fn zq_menu_show(rgba: *const u8, width: u32, height: u32);
-    fn zq_menu_held() -> c_int;
-    fn zq_menu_alt() -> bool;
-    fn zq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool;
-    fn zq_menu_close(title: *const c_char);
-    fn zq_select(line: c_int);
-    fn zq_selected() -> c_int;
-    fn zq_turns(on: bool);
-    fn zq_edits(on: bool);
-    fn zq_waiting(text: *const c_char);
-    fn zq_capture_key(on: bool);
-    fn zq_set_keys(codes: *const i32, targets: *const i32, n: c_int);
-    fn zq_key_name(code: i32) -> *const c_char;
-    fn zq_glyph_font(ttf: *const u8, size: c_int);
-    fn zq_pads_show(title: *const c_char, system: *const c_char, in_game: bool);
-    fn zq_pads_rows(n: c_int);
+    fn rfq_init(bios_folder: *const c_char, game_folder: *const c_char, big_picture: bool);
+    fn rfq_menu_size(width: *mut u32, height: *mut u32);
+    fn rfq_menu_show(rgba: *const u8, width: u32, height: u32);
+    fn rfq_menu_held() -> c_int;
+    fn rfq_menu_alt() -> bool;
+    fn rfq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool;
+    fn rfq_menu_close(title: *const c_char);
+    fn rfq_select(line: c_int);
+    fn rfq_selected() -> c_int;
+    fn rfq_turns(on: bool);
+    fn rfq_edits(on: bool);
+    fn rfq_waiting(text: *const c_char);
+    fn rfq_capture_key(on: bool);
+    fn rfq_watch_keys(on: bool);
+    fn rfq_set_keys(codes: *const i32, targets: *const i32, n: c_int);
+    fn rfq_key_name(code: i32) -> *const c_char;
+    fn rfq_glyph_font(ttf: *const u8, size: c_int);
+    fn rfq_pads_show(title: *const c_char, system: *const c_char, in_game: bool);
+    fn rfq_pads_rows(n: c_int);
     #[allow(clippy::too_many_arguments)]
-    fn zq_pads_row(
+    fn rfq_pads_row(
         row: c_int, name: *const c_char, detail: *const c_char, png: *const u8, size: c_int, ports: *const c_char, port: c_int,
         types: *const c_char, chosen: c_int, mappings: *const c_char, mapping: c_int, warning: *const c_char,
     );
-    fn zq_pads_taps(lines: *const c_char, chosen: c_int);
-    fn zq_pads_light(row: c_int);
-    fn zq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
-    fn zq_set_api_key(key: *const c_char);
-    fn zq_warn(text: *const c_char);
-    fn zq_library_show(problem: *const c_char);
-    fn zq_library_begin();
-    fn zq_library_add(
+    fn rfq_pads_taps(lines: *const c_char, chosen: c_int);
+    fn rfq_pads_light(row: c_int);
+    fn rfq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
+    fn rfq_set_api_key(key: *const c_char);
+    fn rfq_item_picture(line: c_int, file: *const c_char);
+    fn rfq_set_pause_on_blur(on: bool);
+    fn rfq_warn(text: *const c_char);
+    fn rfq_library_show(problem: *const c_char);
+    fn rfq_library_begin();
+    fn rfq_library_add(
         depth: c_int, name: *const c_char, id: *const c_char, path: *const c_char, system: *const c_char, release: *const c_char, publisher: *const c_char,
         place: c_int, can: c_int,
     );
-    fn zq_library_end();
-    fn zq_library_say(status: *const c_char, nothing: *const c_char);
-    fn zq_set_folders(folders: *const c_char);
+    fn rfq_library_end();
+    fn rfq_library_say(status: *const c_char, nothing: *const c_char);
+    fn rfq_set_folders(folders: *const c_char);
     /// In GiB, and the other two in MiB
-    fn zq_set_cache(gigabytes: f64, reserve: f64, small: f64, scan_at_start: bool);
+    fn rfq_set_cache(gigabytes: f64, reserve: f64, small: f64, scan_at_start: bool);
     /// How large each game in the cache is, in MiB
-    fn zq_set_cached(sizes: *const f64, count: c_int);
+    fn rfq_set_cached(sizes: *const f64, count: c_int);
     /// RGBA, `side` wide and high
-    fn zq_set_place_icon(place: c_int, side: c_int, pixels: *const u8);
-    fn zq_ask_text(title: *const c_char, note: *const c_char, typed: *const c_char, secret: bool) -> *const c_char;
+    fn rfq_set_place_icon(place: c_int, side: c_int, pixels: *const u8);
+    fn rfq_ask_text(title: *const c_char, note: *const c_char, typed: *const c_char, secret: bool) -> *const c_char;
     #[allow(clippy::too_many_arguments)]
-    fn zq_ask(
+    fn rfq_ask(
         title: *const c_char, system: *const c_char, text: *const c_char, problem: *const c_char, n: c_int,
         names: *const *const c_char, notes: *const *const c_char, glyphs: *const *const c_char, button: *const c_char,
     );
-    fn zq_open_bios_folder();
-    fn zq_mono(on: bool);
-    fn zq_rename(line: *const c_char);
-    fn zq_answer() -> c_int;
-    fn zq_progress(text: *const c_char, part: f64);
-    fn zq_view_open(title: *const c_char, aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool;
-    fn zq_view_close();
-    fn zq_make_current(core: bool) -> bool;
-    fn zq_swap();
-    fn zq_size(width: *mut u32, height: *mut u32);
-    fn zq_display_hz() -> f64;
-    fn zq_proc_address(name: *const c_char) -> *const c_void;
-    fn zq_swap_interval(interval: c_int);
-    fn zq_poll(out: *mut ZqEvents);
+    fn rfq_open_bios_folder();
+    fn rfq_mono(on: bool);
+    fn rfq_rename(line: *const c_char);
+    fn rfq_answer() -> c_int;
+    fn rfq_offer(what: *const c_char);
+    fn rfq_progress(text: *const c_char, part: f64);
+    fn rfq_view_open(title: *const c_char, aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool;
+    fn rfq_view_close();
+    fn rfq_make_current(core: bool) -> bool;
+    fn rfq_swap();
+    fn rfq_size(width: *mut u32, height: *mut u32);
+    fn rfq_display_hz() -> f64;
+    fn rfq_proc_address(name: *const c_char) -> *const c_void;
+    fn rfq_swap_interval(interval: c_int);
+    fn rfq_poll(out: *mut ZqEvents);
 }
 
 fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
 }
 
-/// Two buttons as `zq_ask` takes them, for the picture of a line
+/// Two buttons as `rfq_ask` takes them, for the picture of a line
 fn c_glyphs((first, others): &(Option<Glyph>, Vec<Glyph>)) -> CString {
     let text = |g: &Glyph| match g {
         Glyph::Icon(c) => c.to_string(),
@@ -152,7 +158,7 @@ fn c_glyphs((first, others): &(Option<Glyph>, Vec<Glyph>)) -> CString {
 }
 
 fn key_name(code: i32) -> String {
-    unsafe { CStr::from_ptr(zq_key_name(code)) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(rfq_key_name(code)) }.to_string_lossy().into_owned()
 }
 
 fn c_path(p: &Path) -> CString {
@@ -163,29 +169,29 @@ struct QtSurface;
 
 impl Surface for QtSurface {
     fn make_current(&self, context: Context) -> Result<(), String> {
-        unsafe { zq_make_current(context == Context::Core) }.then_some(()).ok_or_else(|| t!("cannot use the OpenGL context").into())
+        unsafe { rfq_make_current(context == Context::Core) }.then_some(()).ok_or_else(|| t!("cannot use the OpenGL context").into())
     }
 
     fn swap(&self) {
-        unsafe { zq_swap() }
+        unsafe { rfq_swap() }
     }
 
     fn set_swap_interval(&self, interval: u32) {
-        unsafe { zq_swap_interval(interval as c_int) }
+        unsafe { rfq_swap_interval(interval as c_int) }
     }
 
     fn size(&self) -> (u32, u32) {
         let (mut w, mut h) = (1, 1);
-        unsafe { zq_size(&mut w, &mut h) };
+        unsafe { rfq_size(&mut w, &mut h) };
         (w, h)
     }
 
     fn display_hz(&self) -> f64 {
-        unsafe { zq_display_hz() }
+        unsafe { rfq_display_hz() }
     }
 
     fn proc_address(&self) -> ProcAddress {
-        zq_proc_address
+        rfq_proc_address
     }
 }
 
@@ -206,6 +212,8 @@ pub struct Qt {
     held: Option<Held>,
     /// A player goes through a list in the gamepad setup.
     listing: bool,
+    /// Which targets the keyboard presses, as bits
+    keys: u32,
     video: Option<Video>,
     /// Only in big picture mode.
     menu: Option<Menu>,
@@ -217,6 +225,10 @@ pub struct Qt {
     opened: Option<PathBuf>,
     /// The next page of lines is one of text or bytes, as they are.
     mono: bool,
+    /// So many of the first lines of `pick_at` are in a window of their own.
+    apart: usize,
+    /// Its lines are only there to be read.
+    reading: bool,
     /// What the page about the disk shows
     usage: crate::disk::Usage,
     /// The desktop window was asked for a folder on a server.
@@ -226,17 +238,35 @@ pub struct Qt {
     fetching: Vec<crate::fetches::Fetch>,
     /// Games to be kept whose download was tried again since the last scan
     retried: HashSet<PathBuf>,
+    /// How the game that was chosen is to be played, see main.rs
+    pub how: String,
+    /// Whether the game that is about to be downloaded can be streamed instead. Err: why not
+    offer: Option<Result<(), String>>,
+    /// `loading` is shown.
+    loading: bool,
     /// The games folders at the last search that got to its end
     searched: Vec<PathBuf>,
+    /// The search that was under way when the settings were opened, and its folders
+    scan: Option<(crate::library::Glance, Vec<PathBuf>)>,
+    /// The game was chosen on the main screen, which is where to go back to.
+    pub from_home: bool,
     /// What was chosen from a game's menu there
     wants_done: Option<(game_page::What, PathBuf)>,
-    /// The window was closed, or zanzodo told to stop.
+    /// The window was closed, or rfe told to stop.
     pub closing: bool,
     /// The menu's answers, until they are looked at.
     answers: VecDeque<Answer>,
     /// The name of the game, for the pause menu.
     title: String,
     settings: Settings,
+    /// What opens the pause menu, and the number of changes to the settings when this was looked up
+    pause_by: (crate::settings::PauseBy, Option<u32>),
+    /// Where they are kept
+    pictures: PathBuf,
+    /// What came while a page was open that cannot see to it
+    passed_on: Option<Events>,
+    /// The game that is paused has a session with RetroAchievements.
+    achieving: bool,
     shaders: crate::shader::Library,
     /// The pause menu is open.
     pausing: bool,
@@ -248,7 +278,7 @@ pub struct Qt {
     /// A menu is over the game that is not the pause menu.
     over_game: bool,
     /// For the gamepad setup: what was pressed on gamepads, on the keyboard in big picture mode,
-    /// and the key asked for with zq_capture_key.
+    /// and the key asked for with rfq_capture_key.
     pressed: Vec<(u32, Source)>,
     actions: Vec<Action>,
     captured: i32,
@@ -263,7 +293,7 @@ pub struct Qt {
 }
 
 /// For the next process: what the player used last
-pub const PRIMARY: &str = "ZANZODO_LAST_INPUT";
+pub const PRIMARY: &str = "RFE_LAST_INPUT";
 pub static LAST_USED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// What `PRIMARY` calls it
@@ -279,6 +309,12 @@ fn prompt(model: Model, which: usize) -> Glyph {
     let (accept, back) = model.accept_and_back();
     let alt = mappings::ui(model).alt.first().copied().unwrap_or(Source::Button(Button::North));
     glyphs::host(model, [accept, back, alt][which], "")
+}
+
+/// The button that deletes
+fn delete(model: Model) -> Glyph {
+    let own = mappings::ui(model).delete.first().copied().filter(|_| model.kind != Kind::Keyboard);
+    own.map_or_else(|| prompt(model, 2), |source| glyphs::host(model, source, ""))
 }
 
 /// What is held for small steps, which is the same as for the settings
@@ -301,7 +337,7 @@ fn prompts(model: Model) -> Prompts {
     let ui = mappings::ui(model);
     let button = |source| glyphs::host(model, source, "");
     Prompts {
-        accept: prompt(model, 0), back: prompt(model, 1), erase: prompt(model, 2), alt: prompt(model, 2), fine: prompt(model, 2), done: Some(button(ui.finish.first().copied().unwrap_or(Source::Button(Button::Start)))),
+        accept: prompt(model, 0), back: prompt(model, 1), erase: delete(model), alt: prompt(model, 2), fine: prompt(model, 2), done: Some(button(ui.finish.first().copied().unwrap_or(Source::Button(Button::Start)))),
         shift: shift(model).map(button),
     }
 }
@@ -333,11 +369,11 @@ impl Qt {
         mappings::load(&dirs.mappings);
         let pads = Pads::new(&sdl);
         let folder = rom.and_then(|r| std::path::absolute(r).ok()).and_then(|r| r.parent().map(PathBuf::from)).unwrap_or_default();
-        unsafe { zq_init(c_path(&dirs.system).as_ptr(), c_path(&folder).as_ptr(), big_picture) };
-        glyphs::FONTS.iter().for_each(|f| unsafe { zq_glyph_font(f.as_ptr(), f.len() as c_int) });
+        unsafe { rfq_init(c_path(&dirs.system).as_ptr(), c_path(&folder).as_ptr(), big_picture) };
+        glyphs::FONTS.iter().for_each(|f| unsafe { rfq_glyph_font(f.as_ptr(), f.len() as c_int) });
         let secrets = Secrets { path: dirs.secrets.clone() };
         if !big_picture {
-            unsafe { zq_set_api_key(c(&secrets.get(RETROACHIEVEMENTS)).as_ptr()) };
+            unsafe { rfq_set_api_key(c(&secrets.get(RETROACHIEVEMENTS)).as_ptr()) };
         }
         crate::look::set(Settings::new(dirs.settings.clone()).look());
         let menu = big_picture.then(|| Menu::new(&sdl));
@@ -346,7 +382,8 @@ impl Qt {
         }
         *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
         Ok(Qt {
-            video: None, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), retried: HashSet::new(), searched: Vec::new(), wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
             pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,
@@ -367,7 +404,7 @@ impl Qt {
         let glyphs: Vec<_> = items.iter().map(|i| c_glyphs(&i.glyphs)).collect();
         let pointers = |v: &[CString]| v.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
         unsafe {
-            zq_ask(
+            rfq_ask(
                 c(title).as_ptr(), c(subtitle).as_ptr(), c(text).as_ptr(), c(problem).as_ptr(), names.len() as c_int,
                 pointers(&names).as_ptr(), pointers(&notes).as_ptr(), pointers(&glyphs).as_ptr(), c(button.unwrap_or(t!("OK"))).as_ptr(),
             )
@@ -378,7 +415,7 @@ impl Qt {
         if self.menu.is_some() {
             return self.answers.pop_front();
         }
-        match unsafe { zq_answer() } {
+        match unsafe { rfq_answer() } {
             -1 => None,
             -2 => Some(Answer::Back),
             // Turned left or right, or cleared: see qt.cpp.
@@ -393,7 +430,7 @@ impl Qt {
     fn repeat(&mut self, actions: &mut Vec<Action>) {
         let down = self.held.as_ref().is_some_and(|h| match h.by {
             Some((id, source)) => self.pads.is_down(id, source),
-            None => (unsafe { zq_menu_held() }) >= 0,
+            None => (unsafe { rfq_menu_held() }) >= 0,
         });
         let Some(held) = self.held.as_mut().filter(|_| down) else {
             self.held = None;
@@ -422,7 +459,7 @@ impl Qt {
         let (mut what, mut x, mut y) = (0, 0, 0);
         let mut actions = pressed;
         let mut typed = false;
-        while unsafe { zq_menu_input(&mut what, &mut x, &mut y) } {
+        while unsafe { rfq_menu_input(&mut what, &mut x, &mut y) } {
             actions.push([
                 Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
                 Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase,
@@ -438,6 +475,10 @@ impl Qt {
         self.repeat(&mut actions);
         let model = self.primary();
         let Some(menu) = &mut self.menu else { return };
+        // The main screen has its own.
+        if let Some(done) = (self.mode != Mode::Home).then(crate::stream::news).flatten() {
+            menu.toast(&done, t!("Download complete"));
+        }
         menu.set_prompts(prompts(model));
         menu.hold_shift(self.pads.hosts().iter().any(|h| shift(h.model).is_some_and(|s| self.pads.is_down(h.id, s))));
         if self.mode != Mode::Menu {
@@ -446,13 +487,13 @@ impl Qt {
             self.answers.extend(actions.into_iter().filter_map(|a| menu.handle(a)));
         }
         let (mut width, mut height) = (1, 1);
-        unsafe { zq_menu_size(&mut width, &mut height) };
+        unsafe { rfq_menu_size(&mut width, &mut height) };
         let drawn = match self.home.as_mut().filter(|_| self.mode == Mode::Home) {
             Some(home) => home.draw((width, height)),
             None => menu.draw((width, height)),
         };
         if let Some(pixels) = drawn {
-            unsafe { zq_menu_show(pixels.as_ptr(), width, height) };
+            unsafe { rfq_menu_show(pixels.as_ptr(), width, height) };
         }
     }
 
@@ -502,6 +543,7 @@ fn action(model: Model, source: Source) -> Option<Action> {
         _ if ui.confirm.contains(&source) => Action::Accept,
         _ if ui.cancel.contains(&source) => Action::Back,
         _ if ui.alt.contains(&source) => Action::Alt,
+        _ if ui.delete.contains(&source) => Action::Erase,
         _ => return None,
     })
 }
@@ -520,6 +562,7 @@ fn press(model: Model, source: Source) -> Press {
             Some(Action::Accept) => Press::Accept,
             Some(Action::Done) => Press::Finish,
             Some(Action::Back) => Press::Back,
+            Some(Action::Erase) => Press::Delete,
             _ => Press::Other,
         },
     }
@@ -537,6 +580,7 @@ fn key_press(action: Action, editing: bool) -> Option<Press> {
         Action::Back => Press::Back,
         Action::Type('c' | 'C') => Press::Customize,
         Action::Erase | Action::Type('\u{7f}') if editing => Press::Customize,
+        Action::Erase | Action::Type('\u{7f}') => Press::Delete,
         _ => Press::Other,
     })
 }
@@ -573,13 +617,22 @@ fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
         Step::Mapping => (crate::text::shown(&seat.mapping().name), seat.mappings.len() > 1),
         Step::Ready => (t!("READY").into(), false),
     };
-    let (accept_glyph, customize_glyph) = (accept.clone(), customize.clone());
-    let mut prompts = vec![(accept, t!("OK")), (back, if seat.step == Step::Port { t!("leave") } else { t!("back") })];
+    let (accept_glyph, delete_glyph) = (accept.clone(), delete(model));
+    if lobby.testing {
+        return PlayerPart { choice, ready: seat.step == Step::Ready, testing: Some(back), ..Default::default() };
+    }
+    let mut prompts = vec![(accept, t!("OK")), (back, if seat.step == Step::Port && !lobby.is_way_out(seat.host.id) { t!("leave") } else { t!("back") })];
     match seat.step {
         Step::Mapping => prompts.insert(0, (customize, t!("customize"))),
-        Step::Ready if lobby.ready() => prompts[0].1 = if lobby.setup.in_game { t!("back to the game") } else { t!("start the game") },
+        Step::Ready if lobby.ready() => {
+            prompts[0].1 = if lobby.setup.in_game { t!("back to the game") } else { t!("start the game") };
+            prompts.insert(0, (customize, t!("test inputs")));
+        }
         Step::Ready => drop(prompts.remove(0)),
         _ => {}
+    }
+    if let Some(own) = mappings::ui(model).delete.first().filter(|_| seat.step < Step::Ready) {
+        prompts.push((glyph(*own, "Del"), t!("test")));
     }
     if seat.step == Step::Ready && lobby.choosing_tap() {
         prompts.insert(0, (Glyph::Framed("◀ ▶".into()), t!("multitap")));
@@ -589,7 +642,7 @@ fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
         _ => Default::default(),
     };
     let Some(edit) = &seat.edit else {
-        return PlayerPart { choice, more, ready: seat.step == Step::Ready, prompts, mapping, warnings, edit: None };
+        return PlayerPart { choice, more, ready: seat.step == Step::Ready, prompts, mapping, warnings, ..Default::default() };
     };
     let layout = &seat.mapping().layout;
     let rows = pad.targets.iter().map(|(target, name)| {
@@ -599,7 +652,7 @@ fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
     let waiting = edit.waiting.map(|since| WAIT.saturating_sub(since.elapsed()).as_secs() + 1);
     let ui = mappings::ui(model);
     let done = ui.finish.first().or(ui.cancel.first()).copied().unwrap_or(Source::Button(Button::Start));
-    let clear = if keyboard { Glyph::Framed("Del".into()) } else { customize_glyph };
+    let clear = if keyboard { Glyph::Framed("Del".into()) } else { delete_glyph };
     let prompts = if waiting.is_some() { Vec::new() } else { vec![(accept_glyph, t!("add")), (clear, t!("clear")), (glyph(done, "Esc"), t!("done"))] };
     let choice = if waiting.is_none() { t!("Customize") } else if keyboard { t!("Press a key") } else { t!("Press a button") };
     let warnings = if edit.problem.is_empty() { warnings } else { vec![edit.problem.clone()] };
@@ -619,7 +672,7 @@ impl Qt {
         let player = self.pads.players.iter().find(|p| p.host.id == KEYBOARD);
         let keys = player.iter().flat_map(|p| p.layout.iter().enumerate()).flat_map(|(target, sources)| sources.iter().map(move |s| (target, *s)));
         let (codes, targets): (Vec<i32>, Vec<i32>) = keys.filter_map(|(t, s)| if let Source::Key(k) = s { Some((k, t as i32)) } else { None }).unzip();
-        unsafe { zq_set_keys(codes.as_ptr(), targets.as_ptr(), codes.len() as c_int) };
+        unsafe { rfq_set_keys(codes.as_ptr(), targets.as_ptr(), codes.len() as c_int) };
     }
 
     /// Since the last call: what was pressed on gamepads and, in big picture mode, the keyboard
@@ -627,7 +680,7 @@ impl Qt {
         (self.pressed, self.actions, self.held) = (Vec::new(), Vec::new(), None);
     }
 
-    fn show_lobby(&mut self, lobby: &Lobby) {
+    fn show_lobby(&mut self, lobby: &Lobby, holding: bool) {
         let model = self.primary();
         let (keyboard, back) = (model.kind == Kind::Keyboard, prompt(model, 1));
         let Some(menu) = &mut self.menu else { return };
@@ -641,24 +694,64 @@ impl Qt {
         let drawings: Vec<_> = ports.clone().map(|p| lobby.pad(p).drawing).collect();
         // Its name, if there are others; a player choosing it has it in front of them already.
         let name = |p: usize| if lobby.setup.ports[p].len() > 1 && lobby.seats.iter().any(|s| s.port == p && s.step > Step::Type) { crate::text::shown(&lobby.pad(p).name) } else { String::new() };
-        let back = crate::menu::glyph(&back);
+        // Going back a step may be what undoes the last slot; the button is still held then.
+        let hold = !keyboard && (holding || lobby.setup.in_game || lobby.is_settled());
+        let back = if hold { crate::menu::held_glyph(&back) } else { crate::menu::glyph(&back) };
         let help = match (lobby.setup.in_game, keyboard) {
+            _ if lobby.testing => String::new(),
             (true, true) => t!("Press any button to join. {back}: back to the game.", back),
-            // Only those who play can.
-            (true, false) => t!("Press any button to join.").into(),
-            (false, true) => t!("Press any button to join. Press {back} to quit.", back),
-            (false, false) => t!("Press any button to join. Hold {back} to quit.", back),
+            (true, false) => t!("Press any button to join. Hold {back}: back to the game.", back),
+            // Where there is nothing to go back to, it is the end.
+            (false, _) => match (!hold, self.from_home) {
+                (true, true) => t!("Press any button to join. Press {back} to go back.", back),
+                (true, false) => t!("Press any button to join. Press {back} to quit.", back),
+                (false, true) => t!("Press any button to join. Hold {back} to go back.", back),
+                (false, false) => t!("Press any button to join. Hold {back} to quit.", back),
+            },
         };
         let tap = lobby.tapped().then(|| (lobby.setup.taps[lobby.tap].name.clone(), lobby.choosing_tap()));
         let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, menu.take_stage());
         menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap });
     }
 
+    /// Shows on the emulated pads what everyone presses.
+    fn light_up(&mut self, lobby: &Lobby) {
+        let Some(menu) = &mut self.menu else { return };
+        let look = crate::look::now();
+        let known = crate::setup::known_buttons(&lobby.setup.system);
+        let mut all = Vec::new();
+        for (player, colour) in lobby.players().iter().zip(menu.colours()) {
+            let (targets, turning) = self.pads.pressed_by(player, self.keys);
+            let own = &lobby.pad(player.port).targets;
+            let mut add = |target, names| all.push(Pressed { port: player.port, target, names, colour: look.light(colour) });
+            for target in targets {
+                // What the pad does not have is not pressed.
+                let Some(name) = own.iter().find(|t| t.0 == target) else { continue };
+                add(target, [name].into_iter().chain(known.iter().find(|t| t.0 == target)).map(|t| t.1.clone()).collect());
+            }
+            if turning {
+                add(usize::MAX, vec![DIAL.into()]);
+            }
+        }
+        menu.light(all);
+    }
+
     /// Big picture mode's: everyone goes through the steps with their own gamepad.
     fn run_lobby(&mut self, lobby: &mut Lobby) -> Devices {
-        let before = (lobby.seats.clone(), lobby.types.clone());
-        let mut leaving: Option<(u32, Source, Instant)> = None;
+        let (seats, types) = (lobby.seats.clone(), lobby.types.clone());
+        // As it was, except for those who are gone
+        let back_to_game = |lobby: &mut Lobby, hosts: &[Host]| {
+            (lobby.seats, lobby.types) = (seats.clone(), types.clone());
+            lobby.update(hosts);
+            Choice::Picked(lobby.plugged())
+        };
+        // Those who gave up their place with the press that they may still hold: it does not bring them back.
+        let mut left: HashSet<u32> = HashSet::new();
+        // Everyone who holds their button for going back, playing or not. The first of them counts.
+        let mut leaving: Vec<(u32, Source, Instant)> = Vec::new();
         let mut show = true;
+        let mut tested = false;
+        lobby.testing = false;
         // Is the keyboard's next key one to be used?
         let mut capturing = false;
         let mut second = 0;
@@ -666,7 +759,7 @@ impl Qt {
         self.forget_presses();
         loop {
             if std::mem::take(&mut show) {
-                self.show_lobby(lobby);
+                self.show_lobby(lobby, !leaving.is_empty());
             }
             let edits = || lobby.seats.iter().filter_map(|s| s.edit.as_ref());
             // Not while a button is awaited, which this would be then
@@ -693,7 +786,7 @@ impl Qt {
             if capturing != waits(lobby, KEYBOARD).is_some() {
                 capturing = !capturing;
                 self.captured = 0;
-                unsafe { zq_capture_key(capturing) };
+                unsafe { rfq_capture_key(capturing) };
             }
             let key = std::mem::take(&mut self.captured);
             if let Some(at) = waits(lobby, KEYBOARD).filter(|_| key != 0) {
@@ -707,20 +800,40 @@ impl Qt {
             let mut presses: Vec<(Host, Press)> = Vec::new();
             for (id, source) in std::mem::take(&mut self.pressed) {
                 let Some(host) = hosts.iter().find(|h| h.id == id) else { continue };
+                if lobby.testing {
+                    // Anyone can end it, and nothing else means anything.
+                    if source == host.model.accept_and_back().1 {
+                        leaving.retain(|l| l.0 != id);
+                        leaving.push((id, source, Instant::now()));
+                    }
+                    continue;
+                }
+                if source == host.model.accept_and_back().1 {
+                    leaving.retain(|l| l.0 != id);
+                    leaving.push((id, source, Instant::now()));
+                    show = true;
+                    // It may be held to leave, not to join: that is seen when it is let go.
+                    if lobby.seat(id).is_none() && !lobby.is_way_out(id) {
+                        left.remove(&id);
+                        continue;
+                    }
+                }
                 if let Some(at) = waits(lobby, id) {
                     lobby.bind(at, source);
                     show = true;
                     self.menu.iter().for_each(Menu::confirm_sound);
                     continue;
                 }
-                let editing = lobby.seat(id).is_some_and(|at| lobby.seats[at].edit.is_some());
-                if source == host.model.accept_and_back().1 && !editing {
-                    leaving = Some((id, source, Instant::now()));
-                }
                 presses.push((host.clone(), press(host.model, source)));
             }
             let editing = lobby.seat(KEYBOARD).is_some_and(|at| lobby.seats[at].edit.is_some());
             for press in std::mem::take(&mut self.actions).into_iter().filter_map(|a| key_press(a, editing)) {
+                if lobby.testing {
+                    if press == Press::Back {
+                        (lobby.testing, show) = (false, true);
+                    }
+                    continue;
+                }
                 let waiting = lobby.seats.iter_mut().filter_map(|s| s.edit.as_mut()).filter(|e| e.waiting.is_some());
                 if press == Press::Back && waiting.map(|e| e.waiting = None).count() > 0 {
                     show = true;
@@ -730,28 +843,61 @@ impl Qt {
                     if !lobby.setup.in_game {
                         return Choice::Quit;
                     }
-                    // As it was, except for those who are gone
-                    (lobby.seats, lobby.types) = before;
-                    lobby.update(&hosts);
-                    return Choice::Picked(lobby.plugged());
+                    return back_to_game(lobby, &hosts);
                 }
                 presses.push((Host::keyboard(), press));
             }
-            leaving = leaving.filter(|(id, button, _)| self.pads.is_down(*id, *button));
-            if !lobby.setup.in_game && leaving.is_some_and(|l| l.2.elapsed() > GIVE_UP) {
-                return Choice::Quit;
+            leaving.retain(|(id, button, _)| {
+                let held = self.pads.is_down(*id, *button);
+                if !held {
+                    show = true;
+                    let new = hosts.iter().find(|h| h.id == *id).filter(|_| !lobby.testing && lobby.seat(*id).is_none() && !left.contains(id));
+                    presses.extend(new.map(|h| (h.clone(), Press::Back)));
+                }
+                held
+            });
+            if let (Some((id, _, since)), Some(menu)) = (leaving.first(), &mut self.menu) {
+                menu.hold(since.elapsed().as_secs_f64() / GIVE_UP.as_secs_f64(), *id);
+            }
+            if leaving.iter().any(|l| l.2.elapsed() > GIVE_UP) {
+                self.menu.iter().for_each(Menu::cancel_sound);
+                if lobby.testing {
+                    // Only this ends. Holding on does nothing more.
+                    left.extend(leaving.drain(..).map(|l| l.0));
+                    (lobby.testing, show) = (false, true);
+                    continue;
+                }
+                return if lobby.setup.in_game { back_to_game(lobby, &hosts) } else { Choice::Quit };
             }
             for seat in lobby.seats.iter().filter(|s| s.step == Step::Mapping && s.edit.is_none()) {
                 let ways = mappings::ui(seat.host.model).ways;
-                let key = unsafe { zq_menu_held() };
+                let key = unsafe { rfq_menu_held() };
                 // Up, then down
                 let held = [0, 1].map(|way| if seat.host.id == KEYBOARD { key == way as c_int } else { ways[way].iter().any(|s| self.pads.is_down(seat.host.id, *s)) });
                 if let Some(menu) = &mut self.menu {
                     menu.hold_roll(seat.host.id, held[1] as i32 as f64 - held[0] as i32 as f64);
                 }
             }
+            if tested != lobby.testing {
+                tested = lobby.testing;
+                if tested {
+                    // The keyboard's keys do what they will in the game.
+                    self.pads.players = lobby.players();
+                    self.send_keys();
+                }
+                unsafe { rfq_watch_keys(tested) };
+                self.menu.iter_mut().for_each(|m| m.light(Vec::new()));
+            }
+            if tested {
+                self.light_up(lobby);
+            }
             for (host, press) in presses {
+                if press == Press::Back && lobby.is_way_out(host.id) {
+                    self.menu.iter().for_each(Menu::cancel_sound);
+                    return Choice::Quit;
+                }
                 let outcome = lobby.press(&host, press);
+                if lobby.seat(host.id).is_some() { left.remove(&host.id) } else { left.insert(host.id) };
                 show |= outcome != Outcome::Nothing;
                 let Some(menu) = &self.menu else { continue };
                 match outcome {
@@ -788,9 +934,9 @@ impl Qt {
             chosen = (lobby.types[s.port], s.mapping);
             warning = s.mapping().warnings.join(" · ");
         }
-        let png = host.model.kind.picture().1;
+        let png = host.model.picture().1;
         unsafe {
-            zq_pads_row(
+            rfq_pads_row(
                 row as c_int, c(&host.name).as_ptr(), c(&format!("{bus}{}", host.address)).as_ptr(), png.as_ptr(), png.len() as c_int,
                 c(&ports.join("\n")).as_ptr(), seat.map_or(-1, |s| s.port as c_int), c(&types).as_ptr(), chosen.0 as c_int, c(&kinds).as_ptr(), chosen.1 as c_int, c(&warning).as_ptr(),
             )
@@ -799,7 +945,7 @@ impl Qt {
 
     fn open_table(&self, setup: &Setup) {
         let system = gamechecker::systems::name_of(&setup.system);
-        unsafe { zq_pads_show(c(&setup.title).as_ptr(), c(&system).as_ptr(), setup.in_game) };
+        unsafe { rfq_pads_show(c(&setup.title).as_ptr(), c(&system).as_ptr(), setup.in_game) };
     }
 
     /// The desktop window's: a table of the gamepads, whose rows light up when they are used.
@@ -841,18 +987,18 @@ impl Qt {
                     lobby.put(&Host::keyboard(), Some(0));
                     stand_in = true;
                 }
-                unsafe { zq_pads_rows(hosts.len() as c_int) };
+                unsafe { rfq_pads_rows(hosts.len() as c_int) };
                 shown = hosts;
                 show = true;
             }
             let light = |id: u32| {
                 if let Some(row) = shown.iter().position(|h| h.id == id) {
-                    unsafe { zq_pads_light(row as c_int) };
+                    unsafe { rfq_pads_light(row as c_int) };
                 }
             };
             std::mem::take(&mut self.pressed).iter().for_each(|(id, _)| light(*id));
             let (mut what, mut row, mut value) = (0, 0, 0);
-            while unsafe { zq_pads_input(&mut what, &mut row, &mut value) } {
+            while unsafe { rfq_pads_input(&mut what, &mut row, &mut value) } {
                 let host = shown.get(row as usize).cloned();
                 let seat = host.as_ref().and_then(|h| lobby.seat(h.id));
                 show = true;
@@ -888,7 +1034,7 @@ impl Qt {
                 let choices = lobby.tap_choices();
                 let taps = choices.iter().map(|t| lobby.setup.taps[*t].name.as_str()).collect::<Vec<_>>().join("\n");
                 let now = choices.iter().position(|t| *t == lobby.tap).unwrap_or(0);
-                unsafe { zq_pads_taps(c(&taps).as_ptr(), now as c_int) };
+                unsafe { rfq_pads_taps(c(&taps).as_ptr(), now as c_int) };
                 shown.iter().enumerate().for_each(|(row, host)| self.show_row(lobby, row, host));
             }
             std::thread::sleep(Duration::from_millis(8));
@@ -899,7 +1045,7 @@ impl Qt {
     fn customize(&mut self, lobby: &mut Lobby, id: u32) -> Option<Devices> {
         self.mode = Mode::Menu;
         let result = self.run_customize(lobby, id);
-        unsafe { zq_capture_key(false) };
+        unsafe { rfq_capture_key(false) };
         self.mode = Mode::Pads;
         self.forget_presses();
         result
@@ -927,8 +1073,8 @@ impl Qt {
                 let warnings = if warnings.is_empty() { String::new() } else { format!("\u{26a0} {}", warnings.join(" · ")) };
                 self.show(&title, &warnings, &problem, items, Some(t!("Set…")));
                 unsafe {
-                    zq_edits(true);
-                    zq_select(line as c_int);
+                    rfq_edits(true);
+                    rfq_select(line as c_int);
                 }
             }
             let events = self.poll();
@@ -948,7 +1094,7 @@ impl Qt {
                 if new.is_none() && !escape && since.elapsed() < WAIT {
                     let left = WAIT.as_secs() - since.elapsed().as_secs();
                     let what = if id == KEYBOARD { t!("Press a key… {left}", left) } else { t!("Press a button… {left}", left) };
-                    unsafe { zq_waiting(c(&format!("{}\n{what}", pad.targets[line].1)).as_ptr()) };
+                    unsafe { rfq_waiting(c(&format!("{}\n{what}", pad.targets[line].1)).as_ptr()) };
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }
@@ -964,7 +1110,7 @@ impl Qt {
                     }
                     problem = lobby.set_custom(at, Some(&layout)).err().unwrap_or_default();
                 }
-                unsafe { zq_capture_key(false) };
+                unsafe { rfq_capture_key(false) };
                 (self.mode, waiting, show) = (Mode::Menu, None, true);
                 self.forget_presses();
                 continue;
@@ -975,7 +1121,7 @@ impl Qt {
                     (line, waiting, self.captured) = (n, Some(Instant::now()), 0);
                     self.pressed.clear();
                     self.mode = Mode::Pads;
-                    unsafe { zq_capture_key(true) };
+                    unsafe { rfq_capture_key(true) };
                 }
                 Some(Answer::Line(n)) if n == pad.targets.len() => {
                     problem = lobby.set_custom(at, None).err().unwrap_or_default();
@@ -997,12 +1143,24 @@ impl Qt {
 }
 
 impl Ui for Qt {
+    fn loading(&mut self, name: &str) -> bool {
+        if !std::mem::replace(&mut self.loading, true) {
+            self.answers.clear();
+            let title = t!("Loading {name}", name);
+            match &mut self.menu {
+                Some(menu) => menu.show(&Page { title: &title, progress: Some(0.0), ..Default::default() }),
+                None => unsafe { rfq_progress(c(&title).as_ptr(), -1.0) },
+            }
+        }
+        self.poll().quit || self.answer() == Some(Answer::Back)
+    }
+
     fn sdl(&self) -> &Sdl {
         &self.sdl
     }
 
     fn choose_core(&mut self, dirs: &Dirs, question: Question) -> Choice<&'static CoreInfo> {
-        self.may_open = true;
+        (self.may_open, self.loading) = (true, false);
         let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.cores, "");
         self.may_open = false;
         match (core, self.opened.take()) {
@@ -1010,6 +1168,21 @@ impl Ui for Qt {
             (None, Some(path)) => Choice::Open(path),
             (None, None) => Choice::Quit,
         }
+    }
+
+    fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String> {
+        let asked = [crate::cores::bios(core.id, system, rom), crate::cores::useful_bios(core.id, system)].concat();
+        for file in crate::bios::wanted(dirs, &self.settings, &asked, system) {
+            let copy = match crate::bios::copy_of(dirs, &file) {
+                Some(copy) => copy,
+                None => match self.bring(dirs, &file.path)? {
+                    Some(copy) => copy,
+                    None => break,
+                },
+            };
+            crate::bios::place(dirs, &file, &copy)?;
+        }
+        Ok(())
     }
 
     fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize> {
@@ -1029,7 +1202,7 @@ impl Ui for Qt {
             }
             match self.answer() {
                 Some(Answer::Line(n)) if n < lines.len() => return Choice::Picked(n),
-                Some(Answer::Line(_)) => unsafe { zq_open_bios_folder() },
+                Some(Answer::Line(_)) => unsafe { rfq_open_bios_folder() },
                 Some(Answer::Back) => return Choice::Quit,
                 None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_)) => {}
             }
@@ -1050,7 +1223,7 @@ impl Ui for Qt {
             Api::Core(major, minor) => (1, major, minor),
             Api::Es(major, minor) => (2, major, minor),
         };
-        if !unsafe { zq_view_open(c(title).as_ptr(), aspect, api, major as c_int, minor as c_int, request.debug, request.for_core) } {
+        if !unsafe { rfq_view_open(c(title).as_ptr(), aspect, api, major as c_int, minor as c_int, request.debug, request.for_core) } {
             return Err(t!("cannot create an OpenGL context ({api})", api = format!("{:?}", request.api)));
         }
         self.title = title.into();
@@ -1060,7 +1233,7 @@ impl Ui for Qt {
                 self.start_with_shader(system);
             }
             Err(e) => {
-                unsafe { zq_view_close() };
+                unsafe { rfq_view_close() };
                 return Err(e);
             }
         }
@@ -1086,7 +1259,10 @@ impl Ui for Qt {
         }
         (self.mode, self.over_game) = (Mode::Pads, true);
         let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
-        unsafe { zq_capture_key(false) };
+        unsafe {
+            rfq_capture_key(false);
+            rfq_watch_keys(false);
+        }
         lobby.seats.iter_mut().for_each(|s| s.edit = None);
         (self.mode, self.over_game) = (Mode::Menu, false);
         self.pads.players = lobby.players();
@@ -1095,7 +1271,7 @@ impl Ui for Qt {
         // What was pressed for this is not for the game.
         self.swallow = true;
         if self.video.is_some() {
-            unsafe { zq_menu_close(c(&self.title).as_ptr()) };
+            unsafe { rfq_menu_close(c(&self.title).as_ptr()) };
         }
         choice
     }
@@ -1109,14 +1285,14 @@ impl Ui for Qt {
             menu.set_backdrop(None);
         }
         if matches!(choice, Choice::Picked(After::Resume | After::Reset)) {
-            unsafe { zq_menu_close(c(&self.title).as_ptr()) };
+            unsafe { rfq_menu_close(c(&self.title).as_ptr()) };
         }
         choice
     }
 
     fn close_screen(&mut self) {
         self.video = None;
-        unsafe { zq_view_close() };
+        unsafe { rfq_view_close() };
     }
 
     fn screen(&mut self) -> &mut Video {
@@ -1124,6 +1300,12 @@ impl Ui for Qt {
     }
 
     fn poll(&mut self) -> Events {
+        let changes = crate::settings::changes();
+        if self.pause_by.1 != Some(changes) {
+            self.pause_by = (self.settings.pause_by(), Some(changes));
+            unsafe { rfq_set_pause_on_blur(self.pause_by.0.focus) };
+        }
+        let by = self.pause_by.0;
         let mut quit = false;
         let mut pressed = Vec::new();
         while let Some(event) = self.sdl.poll() {
@@ -1133,7 +1315,7 @@ impl Ui for Qt {
             if let Some(way) = self.pads.host(id).and_then(|h| action(h.model, source)).filter(is_way) {
                 self.held = Some(Held::new(Some((id, source)), way));
             }
-            self.guide |= source == Source::Button(Button::Guide) && !self.from_steam && self.mode == Mode::Menu;
+            self.guide |= source == Source::Button(Button::Guide) && by.guide && !self.from_steam && self.mode == Mode::Menu;
             if self.mode != Mode::Menu {
                 self.pressed.push((id, source));
             } else if let Some(host) = self.pads.host(id) {
@@ -1142,10 +1324,11 @@ impl Ui for Qt {
         }
         let mut e = std::mem::MaybeUninit::uninit();
         let e: ZqEvents = unsafe {
-            zq_poll(e.as_mut_ptr());
+            rfq_poll(e.as_mut_ptr());
             e.assume_init()
         };
         self.closing |= quit || e.quit;
+        self.keys = e.keys;
         if e.keys != 0 {
             self.used(KEYBOARD);
         }
@@ -1158,7 +1341,7 @@ impl Ui for Qt {
             }
             for folder in unsafe { CStr::from_ptr(folders) }.to_string_lossy().lines() {
                 if let Err(e) = self.settings.set_folder(folder, used) {
-                    unsafe { zq_warn(c(&e).as_ptr()) };
+                    unsafe { rfq_warn(c(&e).as_ptr()) };
                 }
             }
             self.folders_changed = true;
@@ -1170,12 +1353,12 @@ impl Ui for Qt {
         }
         if e.cache >= 0.0 {
             if let Err(e) = self.settings.set_cache(e.cache).and_then(|_| self.settings.set_small_games(e.reserve, e.small)) {
-                unsafe { zq_warn(c(&e).as_ptr()) };
+                unsafe { rfq_warn(c(&e).as_ptr()) };
             }
         }
         if e.scan_at_start >= 0 {
             if let Err(e) = self.settings.set_scans_at_start(e.scan_at_start > 0) {
-                unsafe { zq_warn(c(&e).as_ptr()) };
+                unsafe { rfq_warn(c(&e).as_ptr()) };
             }
         }
         self.wants_rescan |= e.rescan;
@@ -1190,20 +1373,22 @@ impl Ui for Qt {
         if !e.api_key.is_null() {
             let key = unsafe { CStr::from_ptr(e.api_key) }.to_string_lossy().into_owned();
             if let Err(e) = self.save_key(&key) {
-                unsafe { zq_warn(c(&e).as_ptr()) };
+                unsafe { rfq_warn(c(&e).as_ptr()) };
             }
         }
-        let held = self.pads.wants_menu() && !self.swallow;
+        let held = by.hold > 0 && self.pads.wants_menu(Duration::from_secs(by.hold.into())) && !self.swallow;
         let mut menu = match e.page {
             1 => Some(Place::Main),
             2 => Some(Place::Save),
             3 => Some(Place::Load),
             4 => Some(Place::Options(None)),
             5 => Some(Place::Shaders),
+            6 => Some(Place::Achievements),
             _ => None,
         };
-        let covered = crate::gamescope::taken() && self.menu.is_some();
-        if !in_menu && (std::mem::take(&mut self.guide) || held || covered) {
+        let covered = crate::gamescope::taken() && self.menu.is_some() && by.focus;
+        let unplugged = self.pads.lost().is_some_and(|(left, gone)| by.unplug.pauses(left, gone));
+        if !in_menu && (std::mem::take(&mut self.guide) || held || covered || unplugged) {
             menu = Some(Place::Main);
         } else if in_menu && !self.pausing {
             (menu, self.guide) = (None, false);

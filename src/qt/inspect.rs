@@ -8,7 +8,7 @@ use crate::listen::{self, Next, Player};
 use crate::remote::Address;
 use crate::warm::Warm;
 use gamechecker::contents::{Item as File, Kind, Part, SYSTEM_AREA};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering::Relaxed, Arc};
 
 /// Bytes on a page of the hex view, and lines on one of the text view
 const PAGE: u64 = 128 * ROW as u64;
@@ -48,7 +48,10 @@ fn describe(part: &Part) -> String {
 impl Qt {
     /// The result of something that is mostly quick: only what takes longer shows that it does. None: the
     /// user did not want to wait.
-    fn quickly<T: Send + 'static>(&mut self, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    fn quickly<T: Send + 'static>(&mut self, progress: Option<Arc<Progress>>, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let progress = progress.unwrap_or_default();
+        progress.done.store(0, Relaxed);
+        progress.total.store(0, Relaxed);
         let thread = std::thread::spawn(job);
         let started = Instant::now();
         while !thread.is_finished() && started.elapsed() < Duration::from_millis(250) {
@@ -57,7 +60,7 @@ impl Qt {
         if thread.is_finished() {
             return thread.join().ok();
         }
-        self.wait(t!("Reading..."), &Arc::<Progress>::default(), move || thread.join().ok()).flatten()
+        self.wait(t!("Reading..."), &progress, move || thread.join().ok()).flatten()
     }
 
     fn inspector(&mut self, dirs: &Dirs, game: &Entry) -> Result<Option<Inspector>, String> {
@@ -73,21 +76,23 @@ impl Qt {
             None => From::Here(game.path.clone()),
         };
         let (dirs, system) = (dirs.clone(), game.system.clone());
-        self.quickly(move || Inspector::open(&dirs, &system, from)).transpose()
+        self.quickly(None, move || Inspector::open(&dirs, &system, from)).transpose()
     }
 
     pub(super) fn show_header(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {
         let Some(inspector) = self.inspector(dirs, game)? else { return Ok(()) };
-        let Some(fields) = self.quickly(move || inspector.ask(|g| g.header())) else { return Ok(()) };
+        let Some(fields) = self.quickly(inspector.progress(), move || inspector.ask(|g| g.header())) else { return Ok(()) };
         let lines: Vec<Line> = fields?.into_iter().map(|f| line(crate::text::of(f.name), f.value)).collect();
         if lines.is_empty() {
             return Err(t!("No header found.").into());
         }
         let title = format!("{}\n{}", self.title_of(game), t!("Header"));
         let mut at = 0;
+        self.reading = true;
         while let Some((n, _)) = self.pick_at(&title, "", "", &lines, at, false) {
             at = n;
         }
+        self.reading = false;
         Ok(())
     }
 
@@ -95,7 +100,7 @@ impl Qt {
         let title = self.title_of(game);
         let Some(inspector) = self.inspector(dirs, game)? else { return Ok(()) };
         let i = inspector.clone();
-        let Some(names) = self.quickly(move || i.ask(|g| g.discs.iter().map(|d| d.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect::<Vec<_>>())) else { return Ok(()) };
+        let Some(names) = self.quickly(inspector.progress(), move || i.ask(|g| g.discs.iter().map(|d| d.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect::<Vec<_>>())) else { return Ok(()) };
         let names = names?;
         if names.len() == 1 {
             return self.show_disc(&inspector, &title, 0);
@@ -111,7 +116,7 @@ impl Qt {
 
     fn show_disc(&mut self, inspector: &Inspector, title: &str, disc: usize) -> Result<(), String> {
         let i = inspector.clone();
-        let Some(parts) = self.quickly(move || i.ask(move |g| g.contents(disc).map(|c| c.parts().to_vec()))) else { return Ok(()) };
+        let Some(parts) = self.quickly(inspector.progress(), move || i.ask(move |g| g.contents(disc).map(|c| c.parts().to_vec()))) else { return Ok(()) };
         let parts = parts?.ok_or(t!("Unsupported disc image."))?;
         if parts.len() == 1 && parts[0].kind == Kind::Data {
             return self.show_part(inspector, title, disc, 0, &parts[0]);
@@ -142,7 +147,7 @@ impl Qt {
         loop {
             if shown != Some(folders.len()) {
                 let (i, folder) = (inspector.clone(), folders.last().map(|f| f.0.clone()));
-                let Some(list) = self.quickly(move || i.ask(move |g| g.contents(disc).map_or(Vec::new(), |c| c.list(part, folder.as_ref())))) else { return Ok(()) };
+                let Some(list) = self.quickly(inspector.progress(), move || i.ask(move |g| g.contents(disc).map_or(Vec::new(), |c| c.list(part, folder.as_ref())))) else { return Ok(()) };
                 (files, shown) = (list?, Some(folders.len()));
             }
             let first = if !folders.is_empty() {
@@ -165,7 +170,10 @@ impl Qt {
             }
             let path = folders.iter().map(|f| f.0.name.as_str()).collect::<Vec<_>>().join("/");
             let place = if path.is_empty() { describe(what) } else { format!("/{path}") };
+            // What is no file is apart from them.
+            self.apart = if files.is_empty() { 0 } else { first };
             let picked = self.pick_at(&format!("{title}\n{place}"), "", &std::mem::take(&mut problem), &lines, at, false);
+            self.apart = 0;
             let Some((n, _)) = picked else {
                 match folders.pop().filter(|_| !self.closing) {
                     Some((_, before)) => at = before,
@@ -207,9 +215,11 @@ impl Qt {
     fn show_volume(&mut self, inspector: &Inspector, title: &str, disc: usize, part: usize) -> Result<(), String> {
         let i = inspector.clone();
         let read = move |g: &mut crate::inspect::Game| g.contents(disc).and_then(|c| c.disc()).and_then(|d| d.tracks.get(part)).map_or(Vec::new(), gamechecker::inspect::volume);
-        let Some(fields) = self.quickly(move || i.ask(read)) else { return Ok(()) };
+        let Some(fields) = self.quickly(inspector.progress(), move || i.ask(read)) else { return Ok(()) };
         let lines: Vec<Line> = fields?.into_iter().map(|f| line(crate::text::of(f.name), f.value)).collect();
+        self.reading = true;
         while self.pick_at(&format!("{title}\n{}", t!("Volume Descriptor")), "", "", &lines, 0, false).is_some() {}
+        self.reading = false;
         Ok(())
     }
 
@@ -217,7 +227,7 @@ impl Qt {
     fn view(&mut self, title: &str, stream: Stream) -> Result<(), String> {
         let stream = Arc::new(stream);
         let s = stream.clone();
-        let Some(read) = self.quickly(move || {
+        let Some(read) = self.quickly(stream.inspector.progress(), move || {
             // A part of it tells what it is.
             let start = s.read_at(0, 4096)?;
             if text(&start).is_none() {
@@ -236,7 +246,7 @@ impl Qt {
         self.leaf(title, stream.size.div_ceil(PAGE).max(1) as usize, |qt, page| {
             let s = shared.clone();
             let from = page as u64 * PAGE;
-            qt.quickly(move || s.read_at(from, PAGE as usize)).unwrap_or(Ok(Vec::new())).map(|b| hex_lines(from, &b))
+            qt.quickly(shared.inspector.progress(), move || s.read_at(from, PAGE as usize)).unwrap_or(Ok(Vec::new())).map(|b| hex_lines(from, &b))
         })
     }
 
@@ -251,10 +261,10 @@ impl Qt {
             if lines.is_empty() {
                 lines.push(line(t!("No data"), ""));
             }
-            self.mono = true;
+            (self.mono, self.reading) = (true, true);
             let place = if pages > 1 { format!("{title} ({} / {pages})", page + 1) } else { title.into() };
             let picked = self.pick_at(&place, "", "", &lines, at, pages > 1);
-            self.mono = false;
+            (self.mono, self.reading) = (false, false);
             match picked {
                 None => return Ok(()),
                 Some((n, None)) => at = n,
@@ -267,15 +277,21 @@ impl Qt {
     }
 
     fn listen(&mut self, title: &str, format: listen::Format, stream: Stream) -> Result<(), String> {
-        let Some(player) = self.quickly(move || Player::open(format, stream)) else { return Ok(()) };
+        let Some(player) = self.quickly(stream.inspector.progress(), move || Player::open(format, stream)) else { return Ok(()) };
         let mut player = player?;
         let mut audio = crate::audio::Audio::open(&self.sdl);
+        // Drawing the page may take longer than what is enough for a game.
+        audio.set_latency(500);
         audio.set_input_rate(player.rate);
         let (mut playing, mut shown): (bool, Option<(bool, u64)>) = (true, None);
         // The desktop window shows it already.
         let mut there = false;
+        // Since when the server is waited for, and whether that is shown
+        let mut waits: Option<(Instant, bool)> = None;
+        let name = title.rsplit_once('\n').map_or(title, |t| t.1);
+        let fetching = t!("Downloading {name}", name);
         loop {
-            if shown != Some((playing, player.at() as u64)) {
+            if waits.is_none_or(|w| !w.1) && shown != Some((playing, player.at() as u64)) {
                 shown = Some((playing, player.at() as u64));
                 let at = time(player.at());
                 let place = player.length.map_or(at.clone(), |l| format!("{at} / {}", time(l)));
@@ -289,10 +305,10 @@ impl Qt {
                     if !there {
                         let note = t!("Left/right: skip {n} seconds", n = JUMP as u32);
                         self.show(title, &note, "", vec![Item { name: &text, ..Default::default() }], Some(t!("Play/Pause")));
-                        unsafe { zq_turns(true) };
+                        unsafe { rfq_turns(true) };
                         there = true;
                     }
-                    unsafe { zq_rename(c(&text).as_ptr()) };
+                    unsafe { rfq_rename(c(&text).as_ptr()) };
                 }
             }
             if self.poll().quit {
@@ -300,8 +316,18 @@ impl Qt {
             }
             match self.answer() {
                 Some(Answer::Back) => return Ok(()),
-                Some(Answer::Line(_)) => playing = !playing,
-                Some(Answer::Turn(_, on)) => player.jump(player.at() + if on { JUMP } else { -JUMP }),
+                Some(Answer::Line(_)) if waits.is_none_or(|w| !w.1) => {
+                    playing = !playing;
+                    if !playing {
+                        // On from what was heard last
+                        let left = audio.clear();
+                        player.jump(player.at() - left);
+                    }
+                }
+                Some(Answer::Turn(_, on)) => {
+                    let left = audio.clear();
+                    player.jump(player.at() - left + if on { JUMP } else { -JUMP });
+                }
                 _ => {}
             }
             if !playing {
@@ -310,10 +336,26 @@ impl Qt {
             }
             match player.next()? {
                 // In parts, for the buttons to be looked at often enough
-                Next::Samples(samples) => samples.chunks(2048).for_each(|s| {
-                    audio.write(s);
-                }),
-                Next::Wait => std::thread::sleep(Duration::from_millis(3)),
+                Next::Samples(samples) => {
+                    if waits.take().is_some_and(|w| w.1) {
+                        (shown, there) = (None, false);
+                    }
+                    samples.chunks(2048).for_each(|s| {
+                        audio.write(s);
+                    });
+                }
+                Next::Wait => {
+                    let wait = waits.get_or_insert((Instant::now(), false));
+                    if wait.0.elapsed() > Duration::from_millis(600) {
+                        let first = !std::mem::replace(&mut wait.1, true);
+                        match &mut self.menu {
+                            Some(menu) if first => menu.show(&Page { title: &fetching, progress: Some(player.filled()), ..Default::default() }),
+                            Some(menu) => menu.progress(&fetching, player.filled()),
+                            None => unsafe { rfq_progress(c(&fetching).as_ptr(), player.filled() / 100.0) },
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
                 Next::End => {
                     playing = false;
                     player.jump(0.0);

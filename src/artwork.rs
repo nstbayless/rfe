@@ -353,15 +353,36 @@ impl Letters<'_> {
 /// From one line to the next, in font sizes
 const LINE: f64 = 0.98;
 
-/// The largest size at which the words fit, and their lines
+/// The largest size at which the words fit, and their lines. One is only broken after a dash if that
+/// makes the letters a good deal larger.
 fn lines(letters: &Letters, text: &str, width: f64, height: f64) -> (f64, Vec<String>) {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    const WORTH: f64 = 1.25;
+    let whole = fitted(letters, &text.split_whitespace().map(|w| (" ", w)).collect::<Vec<_>>(), width, height);
+    let broken = fitted(letters, &text.split_whitespace().flat_map(at_dashes).collect::<Vec<_>>(), width, height);
+    if broken.0 >= whole.0 * WORTH { broken } else { whole }
+}
+
+/// The parts of a word, each with what is between it and the one before. A single letter stays: "F-Zero"
+fn at_dashes(word: &str) -> Vec<(&'static str, &str)> {
+    let (mut parts, mut start) = (Vec::new(), 0);
+    for (at, _) in word.match_indices('-') {
+        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        if letters(&word[start..at]) > 1 && letters(&word[at..]) > 1 {
+            parts.push((if start == 0 { " " } else { "" }, &word[start..=at]));
+            start = at + 1;
+        }
+    }
+    parts.push((if start == 0 { " " } else { "" }, &word[start..]));
+    parts
+}
+
+fn fitted(letters: &Letters, words: &[(&str, &str)], width: f64, height: f64) -> (f64, Vec<String>) {
     let mut size = height;
     loop {
         let mut lines: Vec<String> = Vec::new();
-        for word in &words {
-            match lines.last_mut().filter(|l| letters.width(&format!("{l} {word}")) * size <= width) {
-                Some(line) => *line = format!("{line} {word}"),
+        for (between, word) in words {
+            match lines.last_mut().filter(|l| letters.width(&format!("{l}{between}{word}")) * size <= width) {
+                Some(line) => *line = format!("{line}{between}{word}"),
                 None => lines.push(word.to_string()),
             }
         }
@@ -419,7 +440,15 @@ fn write(image: &mut RgbaImage, title: &str, area: &Area, paint: &Paint) {
 
 /// Draws the icon for where a game is in white into the middle of this.
 pub fn cloud(on: &mut Sprite, place: Whereabouts) {
-    let mask = icon(place, on.size, 0.66);
+    stamp(on, icon(place, on.size, 0.66));
+}
+
+/// The same for something that is nowhere
+pub fn cross(on: &mut Sprite) {
+    stamp(on, shape(include_str!("../assets/home/icons/close.svg"), on.size, 0.66));
+}
+
+fn stamp(on: &mut Sprite, mask: Vec<u8>) {
     for (to, from) in on.pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
         for i in 0..4 {
             to[i] = (from[i] as u32 + to[i] as u32 * (255 - from[3] as u32) / 255).min(255) as u8;
@@ -433,10 +462,15 @@ pub fn icon(place: Whereabouts, (width, height): (u32, u32), part: f64) -> Vec<u
         Whereabouts::Own => return vec![0; (width * height * 4) as usize],
         Whereabouts::Cached => include_str!("../assets/home/icons/cloud_done.svg"),
         Whereabouts::Server => include_str!("../assets/home/icons/cloud_download.svg"),
+        Whereabouts::Kept => include_str!("../assets/home/icons/push_pin.svg"),
     };
+    shape(icon, (width, height), part)
+}
+
+fn shape(icon: &str, (width, height): (u32, u32), part: f64) -> Vec<u8> {
     let mut path = BezPath::new();
-    // The first path is only the area's size.
-    for d in icon.split(" d=\"").skip(2).filter_map(|p| p.split('"').next()) {
+    // Some have a path that is only the area's size.
+    for d in icon.split(" d=\"").skip(1).filter_map(|p| p.split('"').next()).filter(|d| !d.eq_ignore_ascii_case("M0 0h24v24H0z")) {
         path.extend(BezPath::from_svg(d).unwrap_or_default());
     }
     // It is 24 wide and high.
@@ -465,8 +499,19 @@ mod tests {
     #[test]
     fn icons() {
         let drawn = |place| icon(place, (48, 48), 1.0).chunks_exact(4).filter(|p| p[3] > 128).count();
-        let [own, cached, server] = [Whereabouts::Own, Whereabouts::Cached, Whereabouts::Server].map(drawn);
-        assert!(own == 0 && cached > 500 && server > 500 && cached != server);
+        let [own, cached, server, kept] = [Whereabouts::Own, Whereabouts::Cached, Whereabouts::Server, Whereabouts::Kept].map(drawn);
+        assert!(own == 0 && cached > 500 && server > 500 && cached != server && kept > 300);
+    }
+
+    #[test]
+    fn breaks_at_dashes() {
+        let letters = assets::FONTS.iter().find_map(|f| Letters::new(f.1)).unwrap();
+        let of = |text: &str, width: f64, height: f64| lines(&letters, text, width, height).1;
+        assert_eq!(of("CV1-CONTROLS-CATCH-VCANCEL", 100.0, 100.0), ["CV1-", "CONTROLS-", "CATCH-", "VCANCEL"]);
+        assert_eq!(of("F-ZERO", 100.0, 100.0), ["F-ZERO"]);
+        // It has the room.
+        assert_eq!(of("PUNCH-OUT!!", 400.0, 40.0), ["PUNCH-OUT!!"]);
+        assert_eq!(of("ALL-STARS BASEBALL", 100.0, 40.0), ["ALL-STARS", "BASEBALL"]);
     }
 
     #[test]

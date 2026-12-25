@@ -182,7 +182,7 @@ pub fn fill(text: &str, values: &[(&str, &dyn Display)]) -> String {
 
 /// For qt.cpp. The result stays valid.
 #[no_mangle]
-unsafe extern "C" fn zanzodo_text(id: *const c_char) -> *const c_char {
+unsafe extern "C" fn rfe_text(id: *const c_char) -> *const c_char {
     static GIVEN: Mutex<Option<HashMap<String, CString>>> = Mutex::new(None);
     let Ok(text) = CStr::from_ptr(id).to_str() else { return id };
     let Some(found) = found(text) else { return id };
@@ -294,7 +294,7 @@ mod tests {
         s.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|p| p.0).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_')).collect()
     }
 
-    /// With ZANZODO_UPDATE_TEXTS set, this changes the files.
+    /// With RFE_UPDATE_TEXTS set, this changes the files.
     #[test]
     fn files_have_all_texts() {
         let code = in_code();
@@ -307,7 +307,7 @@ mod tests {
                 let known = names(&e.id).into_iter().chain(e.plural.iter().flat_map(|p| names(p))).collect::<BTreeSet<_>>();
                 assert!(e.texts.iter().all(|t| names(t).is_subset(&known)), "{language}.po has a {{name}} that the text does not have: {:?}", e.id);
             }
-            if std::env::var_os("ZANZODO_UPDATE_TEXTS").is_some() {
+            if std::env::var_os("RFE_UPDATE_TEXTS").is_some() {
                 std::fs::write(&file, written(&new)).unwrap();
                 continue;
             }

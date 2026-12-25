@@ -169,6 +169,30 @@ struct ControllerInfo {
     count: c_uint,
 }
 
+/// Where the console's memory is
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryDescriptor {
+    pub flags: u64,
+    pub data: *mut c_void,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    /// Not kept
+    space: *const c_char,
+}
+
+// The core's memory is only read by the thread that runs the core.
+unsafe impl Send for MemoryDescriptor {}
+
+#[repr(C)]
+struct MemoryMap {
+    descriptors: *const MemoryDescriptor,
+    count: c_uint,
+}
+
 /// What the core calls a button or an axis of an emulated pad.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {
@@ -201,7 +225,7 @@ unsafe fn string(p: *const c_char) -> String {
 }
 
 extern "C" {
-    fn zanzodo_log(level: c_uint, fmt: *const c_char, ...);
+    fn rfe_log(level: c_uint, fmt: *const c_char, ...);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -266,6 +290,8 @@ pub struct State {
     pub display_hz: f64,
     /// Finds OpenGL functions; set with the window.
     pub gl_functions: Option<ProcAddress>,
+    /// What the core says about its memory, and how often it has
+    pub memory_maps: (Vec<MemoryDescriptor>, u32),
     pub option_list: Vec<CoreOption>,
     /// Keys and names
     pub categories: Vec<(String, String)>,
@@ -293,7 +319,7 @@ impl State {
             frame: Frame::default(), audio: Vec::new(), av: AvInfo::default(), timing_changed: false, rotation: 0,
             hw: None, hw_target: None, input: Input::default(), frame_time: None, buffer_status: None, min_latency_ms: 0,
             shutdown: false, messages: Vec::new(), descriptors: Vec::new(), controllers: Vec::new(), display_hz: 60.0, gl_functions: None, format: PixelFormat::Rgb1555, options: HashMap::new(),
-            option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), options_display: None,
+            memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), options_display: None,
             options_changed: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
         }
     }
@@ -400,13 +426,13 @@ fn old_option(key: &str, definition: &str) -> Option<CoreOption> {
 }
 
 #[no_mangle]
-extern "C" fn zanzodo_log_line(level: c_uint, line: *const c_char) {
+extern "C" fn rfe_log_line(level: c_uint, line: *const c_char) {
     let line = unsafe { CStr::from_ptr(line) }.to_string_lossy();
     let line = line.trim_end();
     if line.is_empty() {
         return;
     }
-    if level >= 2 || std::env::var_os("ZANZODO_VERBOSE").is_some() {
+    if level >= 2 || std::env::var_os("RFE_VERBOSE").is_some() {
         eprintln!("[core] {line}");
     }
     if level >= 3 {
@@ -452,6 +478,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     const ACHIEVEMENTS: c_uint = 42 | EXPERIMENTAL;
     const HW_SHARED_CONTEXT: c_uint = 44 | EXPERIMENTAL;
     const TARGET_SAMPLE_RATE: c_uint = 81 | EXPERIMENTAL;
+    const VFS: c_uint = 45 | EXPERIMENTAL;
     match cmd {
         // SET_ROTATION
         1 => {
@@ -541,7 +568,9 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         // GET_INPUT_DEVICE_CAPABILITIES: joypad, mouse, light gun, analog, pointer
         24 => answer!(u64, 1 << 1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6),
         // GET_LOG_INTERFACE
-        27 => answer!(LogCallback, LogCallback { log: zanzodo_log }),
+        // GET_VFS_INTERFACE
+        VFS => !data.is_null() && crate::vfs::offer(&mut *(data as *mut crate::vfs::Info)),
+        27 => answer!(LogCallback, LogCallback { log: rfe_log }),
         // SET_SYSTEM_AV_INFO
         32 => {
             let av = *argument!(AvInfo);
@@ -657,7 +686,14 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         // support, subsystems, serialization quirks.
         8 | 13 | 18 | 34 | 44 | 58 => true,
         // The core always gets a context of its own, sharing with the window's.
-        MEMORY_MAPS | ACHIEVEMENTS | HW_SHARED_CONTEXT => true,
+        ACHIEVEMENTS | HW_SHARED_CONTEXT => true,
+        MEMORY_MAPS => {
+            let map = data as *const MemoryMap;
+            s.memory_maps.0 = if map.is_null() || (*map).descriptors.is_null() { Vec::new() } else { std::slice::from_raw_parts((*map).descriptors, (*map).count as usize).to_vec() };
+            s.memory_maps.0.iter_mut().for_each(|d| d.space = std::ptr::null());
+            s.memory_maps.1 += 1;
+            true
+        }
         _ => false,
     }
 }
@@ -911,6 +947,11 @@ impl Core {
         }
     }
 
+    /// The functions that say where the kinds of memory are, and how large they are
+    pub fn memory(&self) -> (unsafe extern "C" fn(c_uint) -> *mut c_void, unsafe extern "C" fn(c_uint) -> usize) {
+        (self.api.get_memory_data, self.api.get_memory_size)
+    }
+
     /// Battery-backed memory; empty if the game has none.
     pub fn save_ram(&mut self) -> &mut [u8] {
         unsafe {
@@ -932,10 +973,10 @@ impl Drop for Core {
 }
 
 /// Cores say what their options are only when they are loaded, and are not made to be loaded one after
-/// the other. So another process of zanzodo does that, with this argument and the core's name.
+/// the other. So another process of rfe does that, with this argument and the core's name.
 pub const OPTIONS_OF: &str = "--options-of-core";
 /// Before what it says, as cores may say something as well
-const SAYS: &str = "zanzodo-options:";
+const SAYS: &str = "rfe-options:";
 
 pub fn print_options(id: String) -> std::process::ExitCode {
     let opened = crate::cores::Dirs::from_env().and_then(|dirs| Core::open(&dirs.cores.join(format!("{id}_libretro.so")), &dirs, HashMap::new()));

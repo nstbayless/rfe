@@ -1,10 +1,11 @@
 //! What the emulation needs from a user interface; `qt` has it.
+use crate::achievements::Session;
 use crate::core::{HwRender, Input};
 use crate::cores::{CoreInfo, Dirs};
 use crate::lobby::Plugged;
 use crate::setup::Setup;
 use crate::video::Video;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Since the last look.
@@ -36,8 +37,10 @@ pub enum Place {
     /// What can be changed about the one in use
     Shader,
     Settings,
-    /// Where the RetroAchievements key is typed
-    Key,
+    Achievements,
+    /// Whether to do these after all
+    Reset,
+    Exit,
 }
 
 /// What to do after the pause menu
@@ -60,6 +63,8 @@ pub trait Game {
     fn load_state(&mut self, slot: usize) -> Result<(), String>;
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
+    /// None: RetroAchievements are off, or there is no account.
+    fn achievements(&mut self) -> Option<&mut Session>;
 }
 
 pub struct Question {
@@ -81,9 +86,14 @@ pub trait Ui {
     fn sdl(&self) -> &crate::sdl::Sdl;
     /// Lets the user choose a core, and downloads it if it is not there yet.
     fn choose_core(&mut self, dirs: &Dirs, question: Question) -> Choice<&'static CoreInfo>;
+    /// Puts what the core needs into the BIOS folder, as far as the library has it. That may have to be
+    /// downloaded, which the user can cancel.
+    fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String>;
     /// Lets the user choose one of `lines` for getting on without a BIOS file. The first is also
     /// taken as soon as `there` says that the file has come.
     fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize>;
+    /// Shows that this game is still loading; called again and again. True: the user does not want to wait.
+    fn loading(&mut self, name: &str) -> bool;
     /// Lets players take their gamepads. Returns what is plugged in where.
     fn set_up_pads(&mut self, setup: &Setup) -> Choice<Plugged>;
     /// Shows the pause menu until the user is done with it.

@@ -10,6 +10,7 @@ use crate::menu::{self, Action, Sprite};
 use crate::look;
 use crate::scheme::{self, Scheme};
 use crate::tree::{self, Kind, Node, Tags};
+use crate::bios::Need;
 use crate::warm::{Whereabouts, Warm};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -34,6 +35,8 @@ const GREY: f64 = 0.5;
 const ROWS: f64 = 0.54;
 const MIDDLE: f64 = 0.5;
 const CAPTION: f64 = 0.09;
+/// What the selected line of a game's page does, in a window below them
+const NOTE: f64 = 0.12;
 const MARGIN: f64 = 0.06;
 /// On the corner of a selected game that has to be fetched first
 const CLOUD_SIZE: f64 = 0.075;
@@ -144,6 +147,8 @@ enum Key {
     Blank,
     /// On a game that is on a server, or only in the cache
     Cloud(Whereabouts),
+    /// Below that: what there is of the BIOS files it needs
+    Bios(Need),
     /// On a game's page
     Lines,
     Note,
@@ -173,6 +178,7 @@ enum What {
     Words { html: String, size: (u32, u32), scale: f32 },
     Tile { picture: Picture, window: bool, blur: bool, side: u32 },
     Cloud { place: Whereabouts, side: u32 },
+    Bios { need: Need, side: u32 },
     Blank { side: u32 },
 }
 
@@ -205,6 +211,17 @@ fn draw(artist: &mut menu::Artist, key: Key, what: What) -> Vec<(Key, Sprite)> {
         (What::Cloud { place, side }, key) => {
             let mut window = artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 50.0);
             artwork::cloud(&mut window, place);
+            vec![(key, window)]
+        }
+        (What::Bios { need, side }, key) => {
+            let class = if need == Need::Missing { "missing" } else { "available" };
+            let text = if need == Need::Hle { "<span>HLE</span>" } else { "" };
+            let mut window = artist.draw(&format!(r#"<div class="mako-window tile bios {class}">{text}</div>"#), (side, side), side as f32 / 50.0);
+            match need {
+                Need::Copy(place) => artwork::cloud(&mut window, place),
+                Need::Missing => artwork::cross(&mut window),
+                Need::Hle => {}
+            }
             vec![(key, window)]
         }
         (What::Blank { side }, key) => vec![(key, artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0))],
@@ -359,6 +376,8 @@ pub struct Home {
     /// Where the game was, and where it will be
     /// How much of the game on the page is downloaded, while it is
     part: Option<f64>,
+    /// Where the bars for `part` and `scan` are now
+    bars: [Option<f64>; 2],
     /// How far the game is on its way to the side
     slide: f64,
     /// Where the lines are: left, top, width, height
@@ -369,7 +388,9 @@ pub struct Home {
     /// Copies of games from servers
     warm: Warm,
     /// The game that was selected last, where it is, and when that was seen
-    copy: Option<(PathBuf, Whereabouts, Instant)>,
+    copy: Option<(PathBuf, (Whereabouts, Option<Need>), Instant)>,
+    /// What a game needs of BIOS files, see `bios::need`
+    pub needs: Box<dyn Fn(&Entry) -> Option<Need>>,
     /// Games as a search in the background found them, which would change what is on the screen
     pending: Option<Vec<Entry>>,
     /// How far the line about them is folded out
@@ -452,7 +473,7 @@ fn round_the_ends(place: f64, cursor: f64, count: f64) -> (f64, f64) {
 impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
-            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), boxes, warm, copy: None,
+            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), boxes, warm, copy: None, needs: Box::new(|_| None),
             pending: None, fold: 0.0, settings: None, back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
@@ -579,8 +600,13 @@ impl Home {
         self.entries.iter().filter_map(|e| self.warm.size(&e.path)).collect()
     }
 
-    /// Something else was on the screen.
+    /// Something else was on the screen. The bars are where they should be at once.
     pub fn show_again(&mut self) {
+        self.bars = [None; 2];
+        self.redraw();
+    }
+
+    pub fn redraw(&mut self) {
         (self.stale, self.drawn) = (true, None);
     }
 
@@ -620,6 +646,9 @@ impl Home {
         let name = |l: &Line| l.name.trim_end_matches('*').to_string();
         let before = self.lines.get(self.line).filter(|_| self.open).map(name);
         self.line = before.and_then(|b| lines.iter().position(|l| name(l) == b)).unwrap_or(0);
+        if !self.open {
+            self.bars[0] = None;
+        }
         (self.lines, self.part, self.open, self.stale) = (lines, part, true, true);
         // It may just have become one that is kept.
         self.copy = None;
@@ -873,7 +902,7 @@ impl Home {
         }
         let entry = &self.entries[games[0]];
         let (shape, detail) = match kind {
-            Kind::Game(_) => (entry.system.clone(), [entry.tags.publisher.as_ref().unwrap_or(&entry.tags.console), &entry.release].into_iter().filter(|s| !s.is_empty()).map(|s| menu::escape(s)).collect::<Vec<_>>().join("<br>")),
+            Kind::Game(_) => (entry.system.clone(), [entry.tags.publisher.as_ref().unwrap_or(&entry.tags.console), &entry.released()].into_iter().filter(|s| !s.is_empty()).map(|s| menu::escape(s)).collect::<Vec<_>>().join("<br>")),
             Kind::Console => (format!("console-{}", entry.system), tn!("{n} game", "{n} games", games.len())),
             _ => ("folder".into(), tn!("{n} game", "{n} games", games.len())),
         };
@@ -898,14 +927,14 @@ impl Home {
         age < 1.0
     }
 
-    fn whereabouts(&mut self, item: usize) -> Whereabouts {
-        let Kind::Game(game) = self.items[item].kind else { return Whereabouts::Own };
+    fn whereabouts(&mut self, item: usize) -> (Whereabouts, Option<Need>) {
+        let Kind::Game(game) = self.items[item].kind else { return (Whereabouts::Own, None) };
         let path = &self.entries[game].path;
         // A search may add copies.
         match &self.copy {
             Some((last, here, since)) if last == path && since.elapsed() < Duration::from_secs(1) => *here,
             _ => {
-                let here = self.warm.whereabouts(path);
+                let here = (self.warm.whereabouts(path), (self.needs)(&self.entries[game]));
                 self.copy = Some((path.clone(), here, Instant::now()));
                 here
             }
@@ -944,6 +973,10 @@ impl Home {
         let seconds = self.drawn.map_or(0.0, |d| d.elapsed().as_secs_f64()).min(0.034);
         self.drawn = Some(Instant::now());
         self.stale = self.animate(seconds);
+        for (bar, to) in self.bars.iter_mut().zip([self.part, self.scan]) {
+            *bar = to.map(|to| bar.map_or(to, |now| menu::towards(now, to, seconds)));
+            self.stale |= *bar != to;
+        }
         self.paint();
         Some(&self.pixels)
     }
@@ -1044,10 +1077,16 @@ impl Home {
                         fading |= self.put_tinted(blurred, x - around - reach, y - around - reach, second, tint);
                     }
                 }
-                let place = if i == selected { self.whereabouts(child) } else { Whereabouts::Own };
+                let (place, need) = if i == selected { self.whereabouts(child) } else { (Whereabouts::Own, None) };
+                let (corner, mut down) = (x + (TILE - CLOUD_SIZE * 0.75) * height, y - CLOUD_SIZE * 0.25 * height);
                 if place != Whereabouts::Own {
                     self.ask(Key::Cloud(place), What::Cloud { place, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
-                    fading |= self.put(Key::Cloud(place), x + (TILE - CLOUD_SIZE * 0.75) * height, y - CLOUD_SIZE * 0.25 * height, focus * alpha);
+                    fading |= self.put(Key::Cloud(place), corner, down, focus * alpha);
+                    down += CLOUD_SIZE * 1.1 * height;
+                }
+                if let Some(need) = need {
+                    self.ask(Key::Bios(need), What::Bios { need, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
+                    fading |= self.put(Key::Bios(need), corner, down, focus * alpha);
                 }
                 // Only the selected one has its name below, and in the row above the heading is there.
                 if focus > 0.0 && above < 1.0 {
@@ -1075,9 +1114,9 @@ impl Home {
             let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
             self.ask_for_words(Key::Lines, html + "</div></div></div>", (width, high));
             fading |= self.put(Key::Lines, left * height, top * height, slide);
-            self.ask_for_words(Key::Note, format!(r#"<div class="note">{note}</div>"#), (width, CAPTION));
+            self.ask_for_words(Key::Note, if note.is_empty() { String::new() } else { format!(r#"<div class="note"><div class="mako-window">{note}</div></div>"#) }, (width, NOTE));
             let mut below = top + high + 0.012;
-            if let Some(part) = self.part {
+            if let Some(part) = self.bars[0] {
                 self.ask_for_words(Key::Part, format!(r#"<div class="part"><div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div></div>"#, part * 100.0), (width, PART));
                 fading |= self.put(Key::Part, left * height, below * height, slide);
                 below += PART;
@@ -1087,7 +1126,7 @@ impl Home {
             self.ask_for_words(Key::Path, format!(r#"<div class="path"><div>{path}</div></div>"#), (wide, 0.075));
             fading |= self.put(Key::Path, 0.0, 0.85 * height, slide);
         }
-        if let Some(part) = self.scan {
+        if let Some(part) = self.bars[1] {
             self.ask_for_words(Key::Scan, format!(r#"<div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div>"#, part * 100.0), (wide, SCAN));
             fading |= self.put(Key::Scan, 0.0, (1.0 - SCAN) * height, 1.0);
         }
@@ -1109,7 +1148,7 @@ impl Home {
         if let Some((text, _)) = self.toasts.first() {
             let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
             self.ask_for_words(Key::Toast, html, (0.8, 0.16));
-            fading |= self.put(Key::Toast, (wide - 0.83) * height, 0.75 * height, 1.0);
+            fading |= self.put(Key::Toast, 0.03 * height, 0.72 * height, 1.0);
         }
         self.prepare(wide);
         self.compose();

@@ -107,8 +107,19 @@ impl Tap {
 }
 
 /// The adapters `core` has for this system, the most common one first. `listed`: what gamechecker
-/// says about the game.
+/// says about the game; the name of that one tells.
 pub fn taps(core: &str, system: &str, types: &Types, options: &[CoreOption], listed: Option<&str>) -> Vec<Tap> {
+    let mut all = offered(core, system, types, options, listed);
+    // With the port unknown, it is only clear if there is just one to choose.
+    let is_team = |t: &Tap| t.id.starts_with(known::TEAM_PLAYER);
+    let any_port = listed == Some(known::TEAM_PLAYER) && all.iter().filter(|t| is_team(t)).count() == 1;
+    for tap in all.iter_mut().filter(|t| !t.built_in() && (Some(t.id) == listed || any_port && is_team(t))) {
+        tap.name = t!("{multitap} (compatible)", multitap = tap.name);
+    }
+    all
+}
+
+fn offered(core: &str, system: &str, types: &Types, options: &[CoreOption], listed: Option<&str>) -> Vec<Tap> {
     use Plug::{Device, Pad, Tap as T};
     // The core's number for an adapter in this port
     let device = |port: usize, name: &str| types.get(port)?.iter().find(|t| t.1.to_lowercase().contains(name)).map(|t| t.0);
@@ -260,6 +271,21 @@ pub mod tests {
         assert_eq!(all[usual(&all, Some("teamplayer"), Some("4wayplay"))].id, "teamplayer1");
         assert_eq!(taps("genesis_plus_gx", "megadrive", &genesis(), &[], Some("jcart")).len(), 1);
         assert!(taps("blastem", "megadrive", &[], &[], None).is_empty());
+    }
+
+    #[test]
+    fn says_what_works() {
+        let marked = |core: &str, options: &[CoreOption], listed| {
+            let all = taps(core, "megadrive", &genesis(), options, listed);
+            all.into_iter().filter(|t| t.name.ends_with("(compatible)")).map(|t| t.id).collect::<Vec<_>>()
+        };
+        let pico = [option("picodrive_input1", &["team player", "4way play"])];
+        assert_eq!(marked("genesis_plus_gx", &[], Some("4wayplay")), ["4wayplay"]);
+        assert_eq!(marked("genesis_plus_gx", &[], Some("teamplayer2")), ["teamplayer2"]);
+        // Which port is not known.
+        assert!(marked("genesis_plus_gx", &[], Some("teamplayer")).is_empty());
+        assert_eq!(marked("picodrive", &pico, Some("teamplayer")), ["teamplayer1"]);
+        assert!(marked("genesis_plus_gx", &[], None).is_empty() && marked("genesis_plus_gx", &[], Some("jcart")).is_empty());
     }
 
     /// Everyone is plugged in once.

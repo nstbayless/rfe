@@ -1,5 +1,5 @@
 //! Shaders in RetroArch's GLSL format: a preset (.glslp) names the passes that a picture goes
-//! through, each a .glsl file. Some come with zanzodo (assets/shaders), and the user can add more.
+//! through, each a .glsl file. Some come with rfe (assets/shaders), and the user can add more.
 use glow::HasContext;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs")); // BUILT_IN: &[(&str, &[u8])]
 
-/// Of shaders: those that come with zanzodo, their names, and what they look like
+/// Of shaders: those that come with rfe, their names, and what they look like
 const NAMES: &[(&str, &str, &str)] = &[
     ("crt/newpixie-crt", "NewPixie CRT", mark!("Old TV: interference, rolling lines, ghosting")),
     ("crt/crt-geom", "CRT Geom", mark!("Curved CRT with scanlines")),

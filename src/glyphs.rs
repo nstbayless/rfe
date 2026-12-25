@@ -81,9 +81,12 @@ const WITH_ARROWS: Dpad = ['\u{f108}', '\u{f109}', '\u{f10a}', '\u{f10b}', '\u{f
 /// or with ridges,
 const RIDGED: Dpad = ['\u{f110}', '\u{f111}', '\u{f112}', '\u{f113}', '\u{f114}'];
 /// one on a disc,
-const DISC: Dpad = ['\u{f118}', '\u{f119}', '\u{f11a}', '\u{f11b}', '\u{f11c}'];
+///
+/// In this and the next, the font leaves out the arm that is meant, as it is as black as what is around
+/// it. What stands out then points the other way, so each is used for its opposite.
+const DISC: Dpad = ['\u{f118}', '\u{f11a}', '\u{f119}', '\u{f11c}', '\u{f11b}'];
 /// and one in a trackpad
-const TRACKPAD: Dpad = ['\u{f120}', '\u{f121}', '\u{f122}', '\u{f123}', '\u{f124}'];
+const TRACKPAD: Dpad = ['\u{f120}', '\u{f122}', '\u{f121}', '\u{f124}', '\u{f123}'];
 
 fn dpad(model: Model) -> Dpad {
     use Kind::*;

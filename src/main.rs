@@ -1,11 +1,14 @@
-//! `zanzodo <rom>`: finds out which system the game is for, and plays it.
+//! `rfe <rom>`: finds out which system the game is for, and plays it.
 #[macro_use]
 mod text;
+mod achievements;
 mod audio;
+mod bios;
 mod content;
 mod core;
 mod artwork;
 mod cores;
+mod crash;
 mod databases;
 mod fetches;
 mod detect;
@@ -27,6 +30,7 @@ mod mappings;
 mod menu;
 mod multitap;
 mod pacing;
+mod partial;
 mod qt;
 mod remote;
 mod scheme;
@@ -36,9 +40,12 @@ mod settings;
 mod setup;
 mod shader;
 mod stage;
+mod stream;
 mod tree;
 mod ui;
 mod video;
+mod updates;
+mod vfs;
 mod warm;
 
 use std::ffi::OsString;
@@ -46,9 +53,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use ui::{Choice, Ui};
 
-const USAGE: &str = mark!("usage: zanzodo [--qt | --big-picture] [ROM | URL]
-       zanzodo --mappings
-       zanzodo --update-databases
+const USAGE: &str = mark!("usage: rfe [--qt | --big-picture] [ROM | URL]
+       rfe --mappings
+       rfe --update-databases
 
 Runs a game with a libretro core. The system is detected from the file. Missing cores can be
 downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
@@ -60,18 +67,20 @@ downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
   --update-databases  download the latest game databases
 
 Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding
-Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu.
+Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu
+(adjustable in the settings).
 
 Files:
-  $XDG_CONFIG_HOME/zanzodo           settings.json, layouts.json, mappings.json (custom mappings),
+  $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),
                                      cores, system (BIOS), saves, states, shaders (.glslp)
-  $XDG_CACHE_HOME/zanzodo/remote     cache of remote games (4 GiB by default)
-  $XDG_CACHE_HOME/zanzodo/databases  downloaded game databases
-  $XDG_DATA_HOME/zanzodo/kept        remote games with \"Keep\" enabled
+  $XDG_CACHE_HOME/rfe/remote     cache of remote games (4 GiB by default)
+  $XDG_CACHE_HOME/rfe/databases  downloaded game databases
+  $XDG_CACHE_HOME/rfe/crash.log  details of crashes
+  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled
 
 SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.
 
-ZANZODO_VERBOSE=1 prints the core's log and frame timing.");
+RFE_VERBOSE=1 prints the core's log and frame timing.");
 
 #[derive(Debug, PartialEq)]
 struct Args {
@@ -109,7 +118,7 @@ fn main() -> ExitCode {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("zanzodo: {e}");
+                eprintln!("rfe: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -130,7 +139,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("zanzodo: {e}");
+                eprintln!("rfe: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -138,7 +147,7 @@ fn main() -> ExitCode {
     let args = match parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("zanzodo: {e}\n\n{}", text::of(USAGE));
+            eprintln!("rfe: {e}\n\n{}", text::of(USAGE));
             return ExitCode::from(2);
         }
     };
@@ -150,13 +159,21 @@ fn main() -> ExitCode {
             use std::os::unix::process::CommandExt;
             let e = std::env::current_exe().map(|exe| {
                 let mut command = std::process::Command::new(exe);
-                command.arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM);
+                command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM);
                 command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
+                if library::is_unfinished() {
+                    command.env(library::SCANNING, "1");
+                } else {
+                    command.env_remove(library::SCANNING);
+                }
                 if library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) {
                     command.env(library::SCANNED, "1");
                 }
                 match next {
-                    Next::Play(rom, from_home) => {
+                    Next::Play(rom, from_home, how) => {
+                        if !how.is_empty() {
+                            command.env(HOW, how);
+                        }
                         if from_home {
                             command.env(FROM_HOME, "1");
                         }
@@ -167,62 +184,85 @@ fn main() -> ExitCode {
                 }
                 command.exec()
             });
-            eprintln!("zanzodo: cannot restart: {e:?}");
+            eprintln!("rfe: cannot restart: {e:?}");
             ExitCode::FAILURE
         }
         Err(e) => {
-            eprintln!("zanzodo: {e}");
+            eprintln!("rfe: {e}");
             ExitCode::FAILURE
         }
     }
 }
 
 /// Set for a game that was chosen on the main screen: it is where to go afterwards.
-const FROM_HOME: &str = "ZANZODO_FROM_MAIN_SCREEN";
+const FROM_HOME: &str = "RFE_FROM_MAIN_SCREEN";
 /// What the main screen should say first
-const PROBLEM: &str = "ZANZODO_PROBLEM";
+const PROBLEM: &str = "RFE_PROBLEM";
+
+/// How a game from a server is to be played: `AS_IS`, or `STREAM` and its system. Otherwise its newest version is
+/// fetched first.
+const HOW: &str = "RFE_HOW";
+pub const AS_IS: &str = "as is";
+pub const STREAM: &str = "stream:";
 
 /// What comes after this process's part
 enum Next {
     Leave,
-    /// Was it chosen on the main screen?
-    Play(PathBuf, bool),
+    /// Was it chosen on the main screen? And `HOW`
+    Play(PathBuf, bool, String),
     /// The main screen, with what went wrong
     Home(String),
 }
 
 fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
+    if let Err(e) = cores::take_over() {
+        eprintln!("rfe: {e}");
+    }
     let dirs = cores::Dirs::from_env()?;
     dirs.create().map_err(|e| t!("cannot create data folders: {e}", e))?;
+    crash::watch(&dirs.cache);
     let from_home = std::env::var_os(FROM_HOME).is_some();
     let Some(rom) = rom else {
         let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
         let problem = std::env::var(PROBLEM).unwrap_or_default();
         let chosen = if big_picture { qt.choose_at_home(&dirs, &problem) } else { qt.choose_in_window(&dirs, &problem) };
-        return Ok(chosen.map_or(Next::Leave, |rom| Next::Play(rom, true)));
+        return Ok(chosen.map_or(Next::Leave, |rom| Next::Play(rom, true, qt.how)));
     };
+    library::go_on(&dirs);
     // One from a server is fetched first, which needs the window to show how far that is.
     let mut window = None;
     let mut rom = rom;
+    let how = std::env::var(HOW).unwrap_or_default();
+    let mut streamed = how.strip_prefix(STREAM).filter(|_| remote::is_remote(&rom)).map(String::from);
     if remote::is_remote(&rom) {
         let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
-        rom = match qt.bring(&dirs, &rom) {
+        let old = (how == AS_IS).then(|| warm::Warm::new(&dirs, 0).as_it_is(&rom)).flatten();
+        let mut brought = match old {
+            Some(old) => Ok(Some(old)),
+            None if streamed.is_some() => qt.stream(&dirs, &rom),
+            None => qt.bring(&dirs, &rom),
+        };
+        if let Some(system) = qt.how.strip_prefix(STREAM) {
+            streamed = Some(system.into());
+            brought = qt.stream(&dirs, &rom);
+        }
+        rom = match brought {
             Ok(Some(copy)) => copy,
             Ok(None) if from_home && !qt.closing => return Ok(Next::Home(String::new())),
             Ok(None) => return Ok(Next::Leave),
             Err(e) => {
-                eprintln!("zanzodo: {e}");
+                eprintln!("rfe: {e}");
                 return Ok(Next::Home(e));
             }
         };
         window = Some(qt);
     }
     // Before the window, so that a mistake does not flash up a black screen.
-    let system = match detect::detect(&rom) {
+    let system = match streamed.map_or_else(|| detect::detect(&rom), |id| Ok(detect::named(&id))) {
         Ok(system) => system,
         Err(e) if big_picture && !from_home => return Err(e),
         Err(e) => {
-            eprintln!("zanzodo: {e}");
+            eprintln!("rfe: {e}");
             return Ok(Next::Home(e));
         }
     };
@@ -232,7 +272,9 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         None => qt::Qt::new(&dirs, Some(&rom), big_picture)?,
     };
     qt.plays(settings::game_key(&system.id, &rom));
+    qt.from_home = from_home;
     let played = play(&mut qt, &dirs, &rom, &system);
+    stream::close(&dirs, qt.cache_limit());
     if fetched {
         // The game may be more than the cache is to hold.
         warm::Warm::new(&dirs, qt.cache_limit()).close(&rom);
@@ -241,7 +283,7 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         Ok(None) if from_home && !qt.closing => Ok(Next::Home(String::new())),
         Err(e) if from_home && !qt.closing => Ok(Next::Home(e)),
         // Opened during a game: the way back stays the same.
-        Ok(Some(rom)) => Ok(Next::Play(rom, from_home)),
+        Ok(Some(rom)) => Ok(Next::Play(rom, from_home, String::new())),
         next => next.map(|_| Next::Leave),
     }
 }
@@ -278,6 +320,14 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                 }
             }
         };
+        // One in the library is used by itself.
+        let trouble = match ui.bring_bios(dirs, core, &system.id, rom) {
+            Ok(()) => String::new(),
+            Err(e) => {
+                eprintln!("rfe: {e}");
+                format!("{e}\n\n")
+            }
+        };
         loop {
             let missing = dirs.missing_bios(core, &system.id, rom);
             if missing.is_empty() {
@@ -287,7 +337,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
             if known.len() > 1 {
                 lines.push(t!("Change core"));
             }
-            match ui.ask_for_bios(&title, &bios_request(core, &missing, dirs), &lines, &|| dirs.missing_bios(core, &system.id, rom).is_empty()) {
+            match ui.ask_for_bios(&title, &(trouble.clone() + &bios_request(core, &missing, dirs)), &lines, &|| dirs.missing_bios(core, &system.id, rom).is_empty()) {
                 Choice::Picked(0) => {}
                 Choice::Picked(1) => break,
                 Choice::Picked(_) => {
@@ -298,6 +348,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                 Choice::Quit => return Ok(None),
             }
         }
+        stream::settle(dirs, settings.cache_limits());
         match game::play(ui, core, rom, &system.id, dirs) {
             Ok(game::Outcome::Quit) => return Ok(None),
             Ok(game::Outcome::Open(path)) => return Ok(Some(path)),

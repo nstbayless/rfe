@@ -1,7 +1,7 @@
 #include <vector>
 /* The window, with Qt Widgets, behind a small C interface for qt.rs. In big picture mode its menus
  * are pictures that Rust draws (menu.rs) instead of widgets. Everything runs on
- * the main thread; Rust keeps its own loop and calls zq_poll once a frame.
+ * the main thread; Rust keeps its own loop and calls rfq_poll once a frame.
  *
  * The game is drawn into a QWindow of its own rather than a QOpenGLWidget: that one is composed
  * with the rest of the window by Qt, at a time of Qt's choosing, while the emulation has to
@@ -22,7 +22,7 @@ struct ZqEvents {
     int32_t mouse_x, mouse_y, moved_x, moved_y; /* pixels */
     bool mouse_inside, mouse_left, mouse_right;
     bool quit, retime, reset, paused, gamepads;
-    int32_t captured; /* a key pressed since zq_capture_key, or 0 */
+    int32_t captured; /* a key pressed since rfq_capture_key, or 0 */
     int32_t page; /* of the pause menu that is wanted: PAGE_... */
     const char *open; /* these two are valid until the next call */
     const char *api_key; /* newly entered in the settings; may be empty */
@@ -37,21 +37,34 @@ struct ZqEvents {
 };
 }
 
+/* Rust's (disk.rs) */
+extern "C" char *rfe_disk_usage(bool copiesOnly);
+extern "C" char *rfe_disk_remove(const char *file, bool unkeep);
+extern "C" void rfe_free(char *text);
+/* qt/achievements.rs */
+extern "C" char *rfe_options();
+extern "C" char *rfe_set_options(const char *json);
+extern "C" char *rfe_sign_in(const char *user, const char *password);
+extern "C" char *rfe_sign_out();
+
 namespace {
 
-enum { IS_OWN, IS_CACHED, IS_ON_SERVER }; /* as in warm.rs */
-enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_HEADER, DO_CONTENTS }; /* as in game_page.rs */
-enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS };
+QJsonObject storedOptions();
+
+enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD }; /* as in game_page.rs */
+enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
 std::vector<KeyUse> keys;
 bool capturing = false;
+bool watching = false;
 const int XK_Shift_R = 0xffe2; /* the same on X11 and Wayland; Qt::Key has only one Shift */
 
 ZqEvents events;
 QByteArray openPath, apiKey, addFolder, removeFolder, gamePath;
 int gameAction = DO_NOTHING;
-QImage placeIcons[3];
+QImage placeIcons[4];
 
 /* In the colours that text has */
 QIcon placeIcon(int place)
@@ -68,6 +81,7 @@ QIcon placeIcon(int place)
     return icon;
 }
 bool addServer;
+bool pauseOnBlur = true;
 double cacheSize = 4, reserveSize = 128, smallSize = 4, newCacheSize = -1;
 bool scanAtStart = true, rescan;
 int newScanAtStart = -1;
@@ -85,6 +99,16 @@ void releaseKeys()
     for (KeyUse &k : keys)
         k.down = false;
     events.keys = 0;
+}
+
+void useKey(int32_t code, bool down)
+{
+    events.keys = 0;
+    for (KeyUse &use : keys) {
+        if (use.code == code)
+            use.down = down;
+        events.keys |= uint32_t(use.down) << use.target;
+    }
 }
 
 class GameView : public QWindow {
@@ -196,9 +220,9 @@ struct PadsInput { int what, row, value; };
 QQueue<PadsInput> padsInput;
 
 QString str(const char *s);
-extern "C" const char *zanzodo_text(const char *id);
+extern "C" const char *rfe_text(const char *id);
 /* The text for this in the user's language: text.rs */
-const char *T(const char *id) { return zanzodo_text(id); }
+const char *T(const char *id) { return rfe_text(id); }
 QStringList glyphFonts;
 
 /* A button, an arrow, and what presses it, as qt.rs's c_glyphs has them. room: for so many */
@@ -501,7 +525,7 @@ public:
         item->setData(can, Can);
         if (place != IS_OWN) {
             item->setIcon(placeIcon(place));
-            item->setToolTip(place == IS_ON_SERVER ? T("Remote: downloaded on launch") : T("Cached"));
+            item->setToolTip(place == IS_ON_SERVER ? T("Remote: downloaded on launch") : place == IS_KEPT ? T("Kept") : T("Cached"));
         }
         QList<QStandardItem *> row = {item};
         for (const QString &d : details)
@@ -580,32 +604,38 @@ private:
         QByteArray path = i.data(Path).toByteArray();
         if (path.isEmpty())
             return;
-        QString star = i.data(Far).toBool() ? "*" : "";
+        const bool old = i.data(Can).toInt() & 16;
+        QString star = i.data(Far).toBool() || old ? "*" : "";
         QMenu menu(this);
         menu.setToolTipsVisible(true);
-        menu.setDefaultAction(menu.addAction(QIcon::fromTheme("media-playback-start"), T("&Launch") + star, this, [path] { openPath = path; }));
+        menu.setDefaultAction(menu.addAction(QIcon::fromTheme("media-playback-start"), (old ? T("&Update && Launch") : T("&Launch")) + star, this, [path] { openPath = path; }));
         auto add = [&](const char *icon, const QString &name, int action) {
             return menu.addAction(QIcon::fromTheme(icon), name, this, [path, action] {
                 gamePath = path;
                 gameAction = action;
             });
         };
+        if (old)
+            add("media-playback-start", T("&Launch"), DO_LAUNCH_OLD)->setToolTip(T("Current version, without updating"));
         if (path.contains("://")) {
             QAction *keep = add("document-save", T("&Keep") + star, DO_KEEP);
             keep->setCheckable(true);
             keep->setChecked(i.data(Kept).toBool());
             keep->setToolTip(T("Store permanently, outside the cache"));
+            if (i.data(Can).toInt() & 8)
+                add("edit-delete", T("&Remove"), DO_REMOVE)->setToolTip(T("Delete the downloaded game. Saves are kept."));
         }
         if (!star.isEmpty())
             for (QAction *a : menu.actions())
-                a->setToolTip(a->toolTip() + "\n" + T("* Download required"));
+                if (a->text().endsWith("*"))
+                    a->setToolTip(a->toolTip() + "\n" + (old ? T("* Update available") : T("* Download required")));
+        if (i.data(Can).toInt() & 4 && storedOptions()["achievements"].toBool())
+            add("games-achievements", T("&Achievements…"), DO_ACHIEVEMENTS);
         menu.addSeparator();
         add("cpu", T("Set &Core…"), DO_CORE);
         add("configure", T("&Settings…"), DO_SETTINGS);
         add("document-edit", T("&Metadata…"), DO_EDIT);
         if (i.data(Can).toInt() & 2)
-            add("dialog-information", T("&Header…"), DO_HEADER);
-        if (i.data(Can).toInt() & 4)
             add("media-optical", T("&Inspect Contents…"), DO_CONTENTS);
         menu.exec(contents->viewport()->mapToGlobal(at));
     }
@@ -620,6 +650,23 @@ private:
             tree->setCurrentIndex(folders->mapFromSource(i));
     }
 };
+
+/* What the settings are that Rust keeps by itself */
+QJsonObject storedOptions()
+{
+    char *text = rfe_options();
+    QJsonObject options = QJsonDocument::fromJson(text).object();
+    rfe_free(text);
+    return options;
+}
+
+/* Text for rfe_free */
+QString taken(char *text)
+{
+    QString s = QString::fromUtf8(text);
+    rfe_free(text);
+    return s;
+}
 
 /* A size in MiB or GiB. Below one it is in the next smaller unit, which may also be typed. */
 class SizeBox : public QDoubleSpinBox
@@ -654,10 +701,6 @@ private:
     bool isSmaller(const QString &text) const { return text.contains(smaller().at(1), Qt::CaseInsensitive); }
 };
 
-/* Rust's (disk.rs) */
-extern "C" char *zanzodo_disk_usage(bool copiesOnly);
-extern "C" char *zanzodo_disk_remove(const char *file, bool unkeep);
-extern "C" void zanzodo_free(char *text);
 
 struct UsageBar : QWidget {
     std::function<void(int)> clicked;
@@ -754,6 +797,7 @@ public:
     /* These three only for changing what buttons do */
     QPushButton *add = new QPushButton(T("Add…")), *clear = new QPushButton(T("Clear")), *restore = new QPushButton(T("Restore Defaults"));
     QProgressBar *bar = new QProgressBar;
+    QPushButton *launchNow;
     QAction *pause, *reset, *gamepads, *full;
     GameView *view = nullptr;
     QWidget *container = nullptr;
@@ -765,7 +809,7 @@ public:
 
     MainWindow()
     {
-        setWindowTitle("zanzodo");
+        setWindowTitle("ReallyFriendlyEmulator");
         setAcceptDrops(true);
         setCentralWidget(pages);
         buildMenus();
@@ -812,7 +856,14 @@ public:
         p->addStretch();
         p->addWidget(status);
         p->addWidget(bar);
-        p->addWidget(cancel, 0, Qt::AlignRight);
+        launchNow = new QPushButton;
+        launchNow->hide();
+        connect(launchNow, &QPushButton::clicked, this, [] { answer = 0; });
+        auto *row = new QHBoxLayout;
+        row->addStretch();
+        row->addWidget(launchNow);
+        row->addWidget(cancel);
+        p->addLayout(row);
         p->addStretch();
 
         for (QWidget *page : std::initializer_list<QWidget *>{library, chooser, progress, pads})
@@ -821,7 +872,7 @@ public:
         inGame(false);
         resize(800, 640);
         connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state != Qt::ApplicationActive && menu && view && pages->currentWidget() == container)
+            if (state != Qt::ApplicationActive && pauseOnBlur && menu && view && pages->currentWidget() == container)
                 events.page = PAGE_MAIN;
         });
     }
@@ -922,6 +973,13 @@ protected:
             e->accept();
             return true;
         }
+        if (watching && (e->type() == QEvent::KeyPress || e->type() == QEvent::KeyRelease) && static_cast<QKeyEvent *>(e)->key() != Qt::Key_Escape) {
+            auto *k = static_cast<QKeyEvent *>(e);
+            if (!k->isAutoRepeat())
+                useKey(code(k), e->type() == QEvent::KeyPress);
+            e->accept();
+            return true;
+        }
         if (pages->currentWidget() == pads && e->type() == QEvent::KeyPress && target == windowHandle() && !static_cast<QKeyEvent *>(e)->isAutoRepeat())
             padsInput.enqueue({KeyUsed, 0, 0});
         if (edits && e->type() == QEvent::KeyPress && target == list) {
@@ -950,12 +1008,7 @@ protected:
                 return true;
             if (k->isAutoRepeat() || (down && k->modifiers() & (Qt::ControlModifier | Qt::AltModifier)))
                 break;
-            events.keys = 0;
-            for (KeyUse &use : keys) {
-                if (use.code == code(k))
-                    use.down = down;
-                events.keys |= uint32_t(use.down) << use.target;
-            }
+            useKey(code(k), down);
             break;
         }
         case QEvent::FocusOut:
@@ -1059,7 +1112,14 @@ private:
         pause = game->addAction(QIcon::fromTheme("media-playback-pause"), T("&Pause"), QKeySequence("Ctrl+P"), this, [this] { events.paused = pause->isChecked(); });
         pause->setCheckable(true);
         connect(pause, &QAction::toggled, this, [](bool on) { events.paused = on; });
-        reset = game->addAction(QIcon::fromTheme("view-refresh"), T("&Reset"), QKeySequence("Ctrl+R"), this, [] { events.reset = true; });
+        reset = game->addAction(QIcon::fromTheme("view-refresh"), T("&Reset"), QKeySequence("Ctrl+R"), this, [this] {
+            releaseKeys();
+            QMessageBox ask(QMessageBox::Question, "ReallyFriendlyEmulator", T("Reset the game? Unsaved progress will be lost."), QMessageBox::Cancel, this);
+            QPushButton *yes = ask.addButton(T("Reset"), QMessageBox::AcceptRole);
+            ask.setDefaultButton(QMessageBox::Cancel);
+            ask.exec();
+            events.reset |= ask.clickedButton() == yes;
+        });
         gamepads = game->addAction(QIcon::fromTheme("input-gaming"), T("&Gamepads…"), QKeySequence("Ctrl+G"), this, [] { events.gamepads = true; });
         game->addSeparator();
         auto page = [&](const char *icon, const char *text, const char *keys, int number) {
@@ -1070,6 +1130,12 @@ private:
         game->addSeparator();
         page("configure", T("&Core Options…"), "", PAGE_OPTIONS);
         page("video-display", T("S&hader…"), "", PAGE_SHADERS);
+        page("games-achievements", T("&Achievements…"), "", PAGE_ACHIEVEMENTS);
+        QAction *achievements = pausePages.last();
+        connect(game, &QMenu::aboutToShow, achievements, [achievements] {
+            QJsonObject now = storedOptions();
+            achievements->setVisible(now["achievements"].toBool() && !now["account"].toString().isEmpty());
+        });
         QMenu *viewMenu = menuBar()->addMenu(T("&View"));
         full = viewMenu->addAction(QIcon::fromTheme("view-fullscreen"), T("&Full Screen"));
         full->setShortcuts({QKeySequence("F11"), QKeySequence("Alt+Return")});
@@ -1121,10 +1187,10 @@ private:
         };
         auto load = [&](bool copiesOnly) {
             QGuiApplication::setOverrideCursor(Qt::WaitCursor);
-            char *text = zanzodo_disk_usage(copiesOnly);
+            char *text = rfe_disk_usage(copiesOnly);
             QGuiApplication::restoreOverrideCursor();
             QJsonObject usage = QJsonDocument::fromJson(text).object();
-            zanzodo_free(text);
+            rfe_free(text);
             all = usage["parts"].toArray();
             summary->setText(usage["summary"].toString());
             int row = std::max(0, parts->indexOfTopLevelItem(parts->currentItem()));
@@ -1146,9 +1212,9 @@ private:
         auto act = [&](bool keepsNoLonger) {
             QStringList problems;
             for (QTreeWidgetItem *item : games->selectedItems())
-                if (char *problem = zanzodo_disk_remove(item->data(0, Qt::UserRole).toString().toLatin1(), keepsNoLonger)) {
+                if (char *problem = rfe_disk_remove(item->data(0, Qt::UserRole).toString().toLatin1(), keepsNoLonger)) {
                     problems << item->text(0) + ": " + QString::fromUtf8(problem);
-                    zanzodo_free(problem);
+                    rfe_free(problem);
                 }
             load(true);
             if (!problems.isEmpty())
@@ -1177,6 +1243,51 @@ private:
         whole->addWidget(buttons);
         title->setWordWrap(true);
         load(false);
+        d.exec();
+    }
+
+    /* Asks for username and password, until they are right or the user gives up. */
+    void signIn(QWidget *parent)
+    {
+        QDialog d(parent);
+        d.setWindowTitle(T("Sign in to RetroAchievements"));
+        auto *user = new QLineEdit, *password = new QLineEdit;
+        user->setMinimumWidth(260);
+        password->setEchoMode(QLineEdit::Password);
+        auto *problem = new QLabel;
+        problem->setWordWrap(true);
+        problem->hide();
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        QPushButton *ok = buttons->button(QDialogButtonBox::Ok);
+        ok->setText(T("Sign In"));
+        auto *form = new QFormLayout(&d);
+        form->addRow(T("Username:"), user);
+        form->addRow(T("Password:"), password);
+        form->addRow(problem);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &d, [&] {
+            if (user->text().trimmed().isEmpty() || password->text().isEmpty())
+                return;
+            d.setEnabled(false);
+            ok->setText(T("Signing in..."));
+            QByteArray name = user->text().toUtf8(), secret = password->text().toUtf8();
+            QString error;
+            std::unique_ptr<QThread> thread(QThread::create([&] { error = taken(rfe_sign_in(name.constData(), secret.constData())); }));
+            QEventLoop wait;
+            connect(thread.get(), &QThread::finished, &wait, &QEventLoop::quit);
+            thread->start();
+            wait.exec(QEventLoop::ExcludeUserInputEvents);
+            thread->wait();
+            d.setEnabled(true);
+            ok->setText(T("Sign In"));
+            if (error.isEmpty())
+                return d.accept();
+            problem->setText(error);
+            problem->show();
+            password->clear();
+            password->setFocus();
+        });
         d.exec();
     }
 
@@ -1266,7 +1377,60 @@ private:
         beside->addWidget(disk);
         beside->addStretch();
         form->addRow("", beside);
+        QJsonObject before = storedOptions();
+        auto check = [&](const char *key, const char *name, const char *tip) {
+            auto *box = new QCheckBox(name);
+            box->setChecked(before[key].toBool());
+            box->setToolTip(tip);
+            form->addRow("", box);
+            return box;
+        };
+        form = tab(T("Pause Menu"));
+        auto *hold = new QComboBox;
+        for (int seconds : {0, 1, 2, 3, 5})
+            hold->addItem(seconds ? QString(T("{n} s")).replace("{n}", QString::number(seconds)) : QString(T("Off")), seconds);
+        int seconds = before["hold"].toInt();
+        if (hold->findData(seconds) < 0)
+            hold->addItem(QString(T("{n} s")).replace("{n}", QString::number(seconds)), seconds);
+        hold->setCurrentIndex(hold->findData(seconds));
+        form->addRow(T("Hold Select + Start:"), hold);
+        auto *guide = check("guide", T("Guide button"), T("Unavailable when started from Steam"));
+        auto *focus = check("focus", T("On focus loss (Big Picture)"), T("When the Steam overlay or another window opens"));
+        auto *unplug = new QComboBox;
+        unplug->addItem(T("Off"), "off");
+        unplug->addItem(T("Single Player"), "single");
+        unplug->addItem(T("Always"), "always");
+        unplug->setCurrentIndex(std::max(0, unplug->findData(before["unplug"].toString())));
+        unplug->setToolTip(T("Single Player: when no player's gamepad remains"));
+        form->addRow(T("On gamepad disconnect:"), unplug);
         form = tab("RetroAchievements");
+        auto *enabled = check("achievements", T("Achievements"), T("Unlock achievements while playing"));
+        auto *account = new QLabel;
+        auto *sign = new QPushButton;
+        auto *who = new QHBoxLayout;
+        who->addWidget(account, 1);
+        who->addWidget(sign);
+        form->addRow(T("Account:"), who);
+        auto showAccount = [=] {
+            QString user = storedOptions()["account"].toString();
+            account->setText(user.isEmpty() ? QString(T("Not signed in")) : user);
+            sign->setText(user.isEmpty() ? T("Sign In…") : T("Sign Out"));
+            return !user.isEmpty();
+        };
+        showAccount();
+        connect(sign, &QPushButton::clicked, &d, [&, showAccount] {
+            if (!showAccount())
+                signIn(&d);
+            else if (QString error = taken(rfe_sign_out()); !error.isEmpty())
+                QMessageBox::warning(&d, "ReallyFriendlyEmulator", error);
+            showAccount();
+        });
+        auto *hardcore = check("hardcore", T("Hardcore mode"), T("Disables Load State. Turning it on restarts the game"));
+        auto *indicators = check("indicators", T("Indicators"), T("Challenges, progress and leaderboard timers during play"));
+        for (QCheckBox *box : {hardcore, indicators}) {
+            box->setEnabled(enabled->isChecked());
+            connect(enabled, &QCheckBox::toggled, box, &QWidget::setEnabled);
+        }
         form->addRow(T("API key:"), line);
         form->addRow("", help);
         auto *whole = new QVBoxLayout(&d);
@@ -1284,6 +1448,11 @@ private:
             }
             if (scan->isChecked() != scanAtStart)
                 newScanAtStart = scanAtStart = scan->isChecked();
+            QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
+                            {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"focus", focus->isChecked()},
+                            {"unplug", unplug->currentData().toString()}};
+            if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
+                QMessageBox::warning(this, "ReallyFriendlyEmulator", error);
         }
         releaseKeys();
     }
@@ -1321,11 +1490,11 @@ void showPage(QWidget *page)
 
 extern "C" {
 
-void zq_init(const char *bios_folder, const char *game_folder, bool big_picture)
+void rfq_init(const char *bios_folder, const char *game_folder, bool big_picture)
 {
     static int argc = 1;
-    static char name[] = "zanzodo", *argv[] = {name, nullptr};
-    QCoreApplication::setApplicationName("zanzodo");
+    static char name[] = "rfe", *argv[] = {name, nullptr};
+    QCoreApplication::setApplicationName("rfe"); QGuiApplication::setApplicationDisplayName("ReallyFriendlyEmulator");
     new QApplication(argc, argv); /* lives as long as the process */
     /* Qt adopts the user's locale; cores expect "1.5", not "1,5", from the C library. */
     std::setlocale(LC_NUMERIC, "C");
@@ -1338,29 +1507,29 @@ void zq_init(const char *bios_folder, const char *game_folder, bool big_picture)
 }
 
 /* What the settings start with. */
-void zq_set_api_key(const char *key) { apiKey = key; }
+void rfq_set_api_key(const char *key) { apiKey = key; }
 
-void zq_warn(const char *text) { QMessageBox::warning(window, "zanzodo", str(text)); }
+void rfq_warn(const char *text) { QMessageBox::warning(window, "ReallyFriendlyEmulator", str(text)); }
 
 /* problem: why the last game did not start, or empty */
-void zq_library_show(const char *problem)
+void rfq_library_show(const char *problem)
 {
     window->library->problem->setText(str(problem));
     window->library->problem->setVisible(*problem);
     showPage(window->library);
 }
 
-void zq_library_begin() { window->library->begin(); }
+void rfq_library_begin() { window->library->begin(); }
 
 /* path: empty for a category. place: IS_... */
-void zq_library_add(int depth, const char *name, const char *id, const char *path, const char *system, const char *release, const char *publisher, int place, int can)
+void rfq_library_add(int depth, const char *name, const char *id, const char *path, const char *system, const char *release, const char *publisher, int place, int can)
 {
     window->library->add(depth, str(name), str(id), path, {str(system), str(release), str(publisher)}, place, can);
 }
 
-void zq_library_end() { window->library->end(); }
+void rfq_library_end() { window->library->end(); }
 
-void zq_set_cache(double gigabytes, double reserve, double small, bool scan)
+void rfq_set_cache(double gigabytes, double reserve, double small, bool scan)
 {
     cacheSize = gigabytes;
     reserveSize = reserve;
@@ -1368,13 +1537,13 @@ void zq_set_cache(double gigabytes, double reserve, double small, bool scan)
     scanAtStart = scan;
 }
 
-void zq_set_cached(const double *sizes, int count) { cachedGames = QList<double>(sizes, sizes + count); }
+void rfq_set_cached(const double *sizes, int count) { cachedGames = QList<double>(sizes, sizes + count); }
 
-void zq_set_place_icon(int place, int side, const uint8_t *pixels) { placeIcons[place] = QImage(pixels, side, side, side * 4, QImage::Format_RGBA8888_Premultiplied).copy(); }
+void rfq_set_place_icon(int place, int side, const uint8_t *pixels) { placeIcons[place] = QImage(pixels, side, side, side * 4, QImage::Format_RGBA8888_Premultiplied).copy(); }
 
 
 /* What the user types, until the next call; null if they would rather not */
-const char *zq_ask_text(const char *title, const char *note, const char *typed, bool secret)
+const char *rfq_ask_text(const char *title, const char *note, const char *typed, bool secret)
 {
     static QByteArray text;
     QInputDialog d(window);
@@ -1390,20 +1559,20 @@ const char *zq_ask_text(const char *title, const char *note, const char *typed, 
 }
 
 /* status: what goes on. nothing: what to say while there are no games */
-void zq_library_say(const char *status, const char *nothing)
+void rfq_library_say(const char *status, const char *nothing)
 {
     window->library->status->setText(str(status));
     window->library->nothing->setText(str(nothing));
 }
 
 /* One on each line */
-void zq_set_folders(const char *folders) { gameFolders = str(folders).split('\n', Qt::SkipEmptyParts); }
+void rfq_set_folders(const char *folders) { gameFolders = str(folders).split('\n', Qt::SkipEmptyParts); }
 
 /* Start asking. button: its text */
-void zq_ask(const char *title, const char *system, const char *text, const char *problem, int n, const char *const *names,
+void rfq_ask(const char *title, const char *system, const char *text, const char *problem, int n, const char *const *names,
             const char *const *notes, const char *const *pictures, const char *button)
 {
-    window->setWindowTitle("zanzodo");
+    window->setWindowTitle("ReallyFriendlyEmulator");
     window->title->setText(str(title));
     window->system->setText(str(system));
     window->text->setText(str(text));
@@ -1432,34 +1601,51 @@ void zq_ask(const char *title, const char *system, const char *text, const char 
     window->list->setFocus();
 }
 
-void zq_select(int line) { window->list->setCurrentRow(line); }
-int zq_selected(void) { return window->list->currentRow(); }
+void rfq_select(int line) { window->list->setCurrentRow(line); }
+int rfq_selected(void) { return window->list->currentRow(); }
 
-/* For what zq_ask shows, until its next call */
-void zq_turns(bool on) { turns = on; }
-void zq_mono(bool on)
+/* For what rfq_ask shows, until its next call */
+void rfq_turns(bool on) { turns = on; }
+void rfq_set_pause_on_blur(bool on) { pauseOnBlur = on; }
+void rfq_item_picture(int line, const char *file)
+{
+    QPixmap picture(QFile::decodeName(file));
+    if (QListWidgetItem *item = window->list->item(line); item && !picture.isNull()) {
+        window->list->setIconSize({40, 40});
+        item->setIcon(picture);
+    }
+}
+void rfq_mono(bool on)
 {
     if (on)
         window->list->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
 }
-void zq_rename(const char *line) { window->list->currentItem()->setText(str(line)); }
-void zq_edits(bool on) { window->setEdits(on); }
+void rfq_rename(const char *line) { window->list->currentItem()->setText(str(line)); }
+void rfq_edits(bool on) { window->setEdits(on); }
 
-/* text: what to show in the current line meanwhile; until the next zq_ask */
-void zq_waiting(const char *text)
+/* text: what to show in the current line meanwhile; until the next rfq_ask */
+void rfq_waiting(const char *text)
 {
     window->setWaiting(true);
     window->list->currentItem()->setText(str(text));
 }
 
 /* From now on (or no longer) a pressed key does nothing but end up in ZqEvents.captured. */
-void zq_capture_key(bool on)
+void rfq_capture_key(bool on)
 {
     capturing = on;
     events.captured = 0;
 }
 
-void zq_set_keys(const int32_t *codes, const int32_t *targets, int n)
+/* The game's keys are followed without a game, except for Escape. */
+void rfq_watch_keys(bool on)
+{
+    if (on || watching)
+        releaseKeys();
+    watching = on;
+}
+
+void rfq_set_keys(const int32_t *codes, const int32_t *targets, int n)
 {
     keys.clear();
     for (int i = 0; i < n; i++)
@@ -1468,7 +1654,7 @@ void zq_set_keys(const int32_t *codes, const int32_t *targets, int n)
 }
 
 /* Valid until the next call */
-const char *zq_key_name(int32_t code)
+const char *rfq_key_name(int32_t code)
 {
     static QByteArray name;
     name = code == XK_Shift_R ? QByteArray(T("Right Shift")) : QKeySequence(code).toString(QKeySequence::NativeText).toUtf8();
@@ -1476,14 +1662,14 @@ const char *zq_key_name(int32_t code)
 }
 
 /* One more, for what those before it lack */
-void zq_glyph_font(const uint8_t *ttf, int size)
+void rfq_glyph_font(const uint8_t *ttf, int size)
 {
     int id = QFontDatabase::addApplicationFontFromData(QByteArray(reinterpret_cast<const char *>(ttf), size));
     glyphFonts += QFontDatabase::applicationFontFamilies(id);
 }
 
 /* The gamepad setup of the desktop window */
-void zq_pads_show(const char *title, const char *system, bool in_game)
+void rfq_pads_show(const char *title, const char *system, bool in_game)
 {
     PadsPage *p = window->pads;
     window->setWindowTitle(str(title));
@@ -1496,7 +1682,7 @@ void zq_pads_show(const char *title, const char *system, bool in_game)
     p->start->setFocus();
 }
 
-void zq_pads_rows(int n) { window->pads->setRows(n); }
+void rfq_pads_rows(int n) { window->pads->setRows(n); }
 
 static void fill(QComboBox *box, const char *lines, int chosen, bool first_is_none)
 {
@@ -1511,7 +1697,7 @@ static void fill(QComboBox *box, const char *lines, int chosen, bool first_is_no
 }
 
 /* The lists have a line for each choice. port: -1 if it is not used. The picture is a PNG. */
-void zq_pads_row(int row, const char *name, const char *detail, const uint8_t *png, int size, const char *ports, int port,
+void rfq_pads_row(int row, const char *name, const char *detail, const uint8_t *png, int size, const char *ports, int port,
                  const char *types, int type, const char *mappings, int mapping, const char *warning)
 {
     PadsPage::Row &r = window->pads->rows[row];
@@ -1534,15 +1720,15 @@ void zq_pads_row(int row, const char *name, const char *detail, const uint8_t *p
 }
 
 /* A line for each multitap; none if it does not matter */
-void zq_pads_taps(const char *lines, int chosen)
+void rfq_pads_taps(const char *lines, int chosen)
 {
     fill(window->pads->tap, lines, chosen, false);
     window->pads->tapName->setVisible(*lines);
 }
 
-void zq_pads_light(int row) { window->pads->rows[row].back->light(); }
+void rfq_pads_light(int row) { window->pads->rows[row].back->light(); }
 
-bool zq_pads_input(int *what, int *row, int *value)
+bool rfq_pads_input(int *what, int *row, int *value)
 {
     if (padsInput.isEmpty())
         return false;
@@ -1553,17 +1739,24 @@ bool zq_pads_input(int *what, int *row, int *value)
     return true;
 }
 
-void zq_open_bios_folder() { QDesktopServices::openUrl(QUrl::fromLocalFile(window->biosFolder)); }
+void rfq_open_bios_folder() { QDesktopServices::openUrl(QUrl::fromLocalFile(window->biosFolder)); }
 
-int zq_answer()
+int rfq_answer()
 {
     int a = answer;
     answer = -1;
     return a;
 }
 
+/* Something else that can be done during a download; empty: nothing. Until the page is left */
+void rfq_offer(const char *what)
+{
+    window->launchNow->setText(str(what));
+    window->launchNow->setVisible(*what);
+}
+
 /* part < 0: unknown */
-void zq_progress(const char *text, double part)
+void rfq_progress(const char *text, double part)
 {
     window->status->setText(str(text));
     window->bar->setRange(0, part < 0 ? 0 : 1000);
@@ -1573,7 +1766,7 @@ void zq_progress(const char *text, double part)
 }
 
 /* api: 0 compatible, 1 core profile, 2 ES */
-bool zq_view_open(const char *title, float aspect, int api, int major, int minor, bool debug, bool for_core)
+bool rfq_view_open(const char *title, float aspect, int api, int major, int minor, bool debug, bool for_core)
 {
     QSurfaceFormat format;
     if (api) {
@@ -1623,7 +1816,7 @@ bool zq_view_open(const char *title, float aspect, int api, int major, int minor
     return true;
 }
 
-void zq_view_close()
+void rfq_view_close()
 {
     if (!window->view)
         return;
@@ -1636,30 +1829,30 @@ void zq_view_close()
     window->container = nullptr;
 }
 
-bool zq_make_current(bool core)
+bool rfq_make_current(bool core)
 {
     GameView *v = window->view;
     QOpenGLContext *c = core ? v->coreContext : v->context;
     return QOpenGLContext::currentContext() == c || c->makeCurrent(v);
 }
 
-void zq_swap()
+void rfq_swap()
 {
     /* Without a visible window there is nothing to swap; the pacing notices. */
     if (window->view->isExposed())
         window->view->context->swapBuffers(window->view);
 }
 
-void zq_size(uint32_t *width, uint32_t *height)
+void rfq_size(uint32_t *width, uint32_t *height)
 {
     QSizeF s = QSizeF(window->view->size()) * window->view->devicePixelRatio();
     *width = qMax(1, qRound(s.width()));
     *height = qMax(1, qRound(s.height()));
 }
 
-double zq_display_hz() { return window->view->screen() ? window->view->screen()->refreshRate() : 0; }
+double rfq_display_hz() { return window->view->screen() ? window->view->screen()->refreshRate() : 0; }
 
-const void *zq_proc_address(const char *name)
+const void *rfq_proc_address(const char *name)
 {
     GameView *v = window->view;
     if (!v)
@@ -1669,7 +1862,7 @@ const void *zq_proc_address(const char *name)
 }
 
 /* Qt fixes the swap interval when a window is made, but it has to follow the game's frame rate. */
-void zq_swap_interval(int interval)
+void rfq_swap_interval(int interval)
 {
     using GetCurrent = void *(*)();
     auto in = [](const char *lib, const char *name) -> void * {
@@ -1695,7 +1888,7 @@ void zq_swap_interval(int interval)
     }
 }
 
-void zq_menu_size(uint32_t *width, uint32_t *height)
+void rfq_menu_size(uint32_t *width, uint32_t *height)
 {
     if (!window->isVisible())
         showPage(window->menu);
@@ -1705,7 +1898,7 @@ void zq_menu_size(uint32_t *width, uint32_t *height)
 }
 
 /* Brings the menu to the front, with a picture of the size above. */
-void zq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
+void rfq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
 {
     window->menu->picture = QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBX8888).copy();
     window->menu->update();
@@ -1718,11 +1911,11 @@ void zq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
 }
 
 /* The arrow key that is held: as `what` below, or -1 */
-int zq_menu_held() { return heldArrow; }
+int rfq_menu_held() { return heldArrow; }
 
-bool zq_menu_alt() { return QGuiApplication::keyboardModifiers() & Qt::AltModifier; }
+bool rfq_menu_alt() { return QGuiApplication::keyboardModifiers() & Qt::AltModifier; }
 
-bool zq_menu_input(int *what, int *x, int *y)
+bool rfq_menu_input(int *what, int *x, int *y)
 {
     if (menuInput.isEmpty())
         return false;
@@ -1734,7 +1927,7 @@ bool zq_menu_input(int *what, int *x, int *y)
 }
 
 /* Back from a menu to the game. */
-void zq_menu_close(const char *title)
+void rfq_menu_close(const char *title)
 {
     window->setWindowTitle(str(title));
     releaseKeys();
@@ -1742,7 +1935,7 @@ void zq_menu_close(const char *title)
     window->container->setFocus();
 }
 
-void zq_poll(ZqEvents *out)
+void rfq_poll(ZqEvents *out)
 {
     static QByteArray opened, added, removed, game;
     QCoreApplication::processEvents();

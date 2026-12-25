@@ -3,6 +3,7 @@
 //! not played for the longest go. Games that the user keeps are in a folder of their own instead, laid out
 //! the same way, from which nothing goes by itself, and which does not count toward the limit. Also `Skeleton`: a server's folder as empty files, for all that looks at names and sheets.
 use crate::cores::{Dirs, Progress};
+use crate::partial::{self, Partial};
 use crate::remote::{self, Address, Failure, Item, Server, Trouble};
 use gamechecker::readers;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,7 @@ pub const MIB: f64 = 1048576.0;
 pub const GIB: f64 = 1024.0 * MIB;
 
 /// Sheets are small. Something larger is not one.
-const SHEET: u64 = 1 << 20;
+pub const SHEET: u64 = 1 << 20;
 const SHEETS: [&str; 4] = ["m3u", "cue", "gdi", "ccd"];
 /// What a disc may have beside it that nothing names: subchannels, and what copy protections need
 const DISCS: [&str; 5] = ["cue", "ccd", "mdf", "img", "bin"];
@@ -34,7 +35,7 @@ fn ext(path: &str) -> String {
 }
 
 /// A new name each time
-fn unique(what: &str) -> String {
+pub fn unique(what: &str) -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     format!("{what}-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed))
 }
@@ -98,6 +99,17 @@ fn here(e: std::io::Error) -> Failure {
     Failure { lost: true, text: t!("cannot access the cache folder: {e}", e) }
 }
 
+/// What `Skeleton::list_all` is at
+pub enum Visit<'a> {
+    /// The one that all others are in. With: how many it has
+    Top(&'a str, usize),
+    /// It was listed. With: how many are in it
+    Folder(&'a str, usize),
+    /// It cannot be read.
+    Closed(&'a str, &'a Failure),
+    Sheet(&'a str),
+}
+
 impl Skeleton {
     pub fn new(dirs: &Dirs) -> Result<Skeleton, Failure> {
         let (root, sheets) = (dirs.cache.join(unique("skeleton")), dirs.cache.join("sheets"));
@@ -139,7 +151,7 @@ impl Skeleton {
                 folders.push(path);
             } else if let Err(e) = self.blank(&path, item.size) {
                 // A size that no file can have
-                eprintln!("zanzodo: {path}: {e}");
+                eprintln!("rfe: {path}: {e}");
             } else {
                 self.items.insert(path, item);
             }
@@ -149,16 +161,19 @@ impl Skeleton {
 
     /// Everything in a folder, with the sheets. Returns the folders that cannot be read. `at` is told how far
     /// it is, from 0 to 1. How deep the folders go is not known before the end: each level is taken for this
-    /// part of what is left.
-    pub fn list_all(&mut self, server: &mut dyn Server, folder: &str, stop: &dyn Fn() -> bool, at: &dyn Fn(f64)) -> Result<Vec<String>, Failure> {
+    /// part of what is left. `visit` is told of each folder and sheet.
+    pub fn list_all(&mut self, server: &mut dyn Server, folder: &str, stop: &dyn Fn() -> bool, at: &dyn Fn(f64), visit: &dyn Fn(Visit)) -> Result<Vec<String>, Failure> {
         const LEVEL: f64 = 0.3;
+        // For the first of them
+        const FIRST: f64 = 0.15;
         // Links can go round in circles.
         const DEEPEST: usize = 16;
         // So many between two looks at whether to stop
         const AT_ONCE: usize = 50;
         let mut level = self.list(server, folder)?;
+        visit(Visit::Top(folder, level.len()));
         let mut closed = Vec::new();
-        let mut done = LEVEL;
+        let mut done = FIRST;
         at(done);
         for _ in 0..DEEPEST {
             let mut deeper = Vec::new();
@@ -172,8 +187,15 @@ impl Skeleton {
                 }
                 for (folder, items) in some.iter().zip(server.list_many(some)?) {
                     match items {
-                        Ok(items) => deeper.extend(self.add(folder, items)?),
-                        Err(_) => closed.push(folder.clone()),
+                        Ok(items) => {
+                            let inside = self.add(folder, items)?;
+                            visit(Visit::Folder(folder, inside.len()));
+                            deeper.extend(inside);
+                        }
+                        Err(e) => {
+                            visit(Visit::Closed(folder, &e));
+                            closed.push(folder.clone());
+                        }
                     }
                 }
                 done += long * some.len() as f64 / level.len() as f64;
@@ -189,6 +211,7 @@ impl Skeleton {
                 break;
             }
             at(done + (1.0 - done) * i as f64 / count);
+            visit(Visit::Sheet(&path));
             self.sheet(server, &path)?;
         }
         Ok(closed)
@@ -383,12 +406,14 @@ impl Room {
 /// Where a game is. The numbers are known to qt.cpp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Whereabouts {
-    /// Among the user's own files, or kept
+    /// Among the user's own files
     Own,
     /// On a server, with a copy in the cache, which may go again
     Cached,
     /// Only on a server
     Server,
+    /// On a server, with a copy that stays
+    Kept,
 }
 
 pub struct Warm {
@@ -436,6 +461,18 @@ impl Warm {
         Warm::is_version(&self.place(address), item)
     }
 
+    /// The same for a part of this game, which is where the game is
+    pub fn has_beside(&self, game: &Path, part: &Address, item: &Item) -> bool {
+        Address::of(game).is_some_and(|g| Warm::is_version(&Warm::place_in(self.root_for(&g), part), item))
+    }
+
+    /// The copy of a game, whatever its version. It is played now.
+    pub fn as_it_is(&self, game: &Path) -> Option<PathBuf> {
+        let files = self.complete(self.place(&Address::of(game)?))?;
+        files.iter().for_each(|f| self.touch(f, true));
+        files.into_iter().next()
+    }
+
     fn is_version(copy: &Path, item: &Item) -> bool {
         copy.metadata().is_ok_and(|m| m.is_file() && m.len() == item.size && m.modified().is_ok_and(|t| t == time(item)))
     }
@@ -447,7 +484,7 @@ impl Warm {
     pub fn whereabouts(&self, game: &Path) -> Whereabouts {
         match Address::of(game) {
             None => Whereabouts::Own,
-            Some(_) if self.is_here(game) => if self.is_kept(game) { Whereabouts::Own } else { Whereabouts::Cached },
+            Some(_) if self.is_here(game) => if self.is_kept(game) { Whereabouts::Kept } else { Whereabouts::Cached },
             Some(_) => Whereabouts::Server,
         }
     }
@@ -466,6 +503,11 @@ impl Warm {
     /// All that is there: its size and when it was last played
     fn all(&self) -> Vec<(PathBuf, u64, SystemTime)> {
         Warm::all_in(&self.root)
+    }
+
+    /// Files of which there are only parts
+    fn partial(&self) -> Vec<(PathBuf, u64)> {
+        partial::all(self.root.parent().unwrap_or(&self.root))
     }
 
     fn all_in(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
@@ -533,6 +575,13 @@ impl Warm {
     /// longest.
     pub fn clean(&self) {
         let mut all = self.all();
+        // What was only read in part goes before any game.
+        let mut both = all.iter().map(|f| f.1).chain(self.partial().into_iter().map(|p| p.1)).sum::<u64>();
+        for (part, size) in self.partial() {
+            if both > self.limits.all && partial::remove(&part) {
+                both -= size;
+            }
+        }
         if self.limits.all == 0 {
             // Only reading a sheet may count as using it, so what it names has to be as new.
             let times: HashMap<&PathBuf, SystemTime> = all.iter().map(|f| (&f.0, f.2)).collect();
@@ -563,10 +612,22 @@ impl Warm {
         }
     }
 
+    /// What is there of the game itself takes no more room.
+    fn free_for(&self, game: &Path) -> u64 {
+        let own = partial::of_game(self.root.parent().unwrap_or(&self.root), game);
+        self.free() + self.partial().iter().filter(|p| own.contains(&p.0)).map(|p| p.1).sum::<u64>()
+    }
+
     /// A game is played whatever the limit says, but the disk has to have room for it. If need be
     /// others go for that now. Err: how much there would be
-    fn make_room(&self, need: u64, keep: &HashSet<PathBuf>) -> Result<(), u64> {
-        let mut free = self.free();
+    fn make_room(&self, need: u64, keep: &HashSet<PathBuf>, game: &Path) -> Result<(), u64> {
+        let own = partial::of_game(self.root.parent().unwrap_or(&self.root), game);
+        let mut free = self.free_for(game);
+        for (part, size) in self.partial() {
+            if free < need && !own.contains(&part) && partial::remove(&part) {
+                free += size;
+            }
+        }
         let mut all = self.all();
         all.retain(|f| !keep.contains(&f.0));
         let most = free.saturating_add(all.iter().map(|f| f.1).sum());
@@ -602,7 +663,16 @@ impl Warm {
         let accessed = if played { SystemTime::now() } else { UNIX_EPOCH };
         File::options().write(true).open(from)?.set_times(FileTimes::new().set_modified(time(item)).set_accessed(accessed))?;
         // The folder for those that are kept may be on another disk.
-        std::fs::rename(from, to).or_else(|_| self.put(from, to).and_then(|()| std::fs::remove_file(from)))
+        std::fs::rename(from, to).or_else(|_| {
+            self.put(from, to).or_else(|e| {
+                // On that disk there may be no room for both.
+                if e.kind() != std::io::ErrorKind::StorageFull || std::fs::remove_file(to).is_err() {
+                    return Err(e);
+                }
+                self.put(from, to)
+            })?;
+            std::fs::remove_file(from)
+        })
     }
 
     /// Makes a copy there too, in the place of any older one. On the same disk it takes no more room.
@@ -635,6 +705,18 @@ impl Warm {
     fn complete(&self, file: PathBuf) -> Option<Vec<PathBuf>> {
         let root = self.root_of(&file).to_path_buf();
         complete_in(&root, file)
+    }
+
+    /// What there is of a copy that is not complete
+    fn present(&self, file: &Path) -> Vec<PathBuf> {
+        let mut all = vec![file.to_path_buf()];
+        let mut at = 0;
+        while at < all.len() && at < 1000 {
+            let more: Vec<_> = named(&all[at]).iter().map(|p| plain(p)).filter(|p| p.starts_with(self.root_of(file)) && p.is_file() && !all.contains(p)).collect();
+            all.extend(more);
+            at += 1;
+        }
+        all
     }
 
     /// The places of a game's copy: in the cache, and where kept ones are
@@ -676,12 +758,26 @@ impl Warm {
         });
     }
 
+    /// Is anything of this game from its server here?
+    pub fn has_any(&self, game: &Path) -> bool {
+        self.places(game).any(|p| p.is_file()) || Address::of(game).is_some() && !partial::of_game(self.root.parent().unwrap_or(&self.root), game).is_empty()
+    }
+
+    /// Deletes all of that. Saves are not among it.
+    pub fn forget(&self, game: &Path) -> Result<(), String> {
+        for copy in self.places(game).filter(|p| p.is_file()) {
+            self.remove(&copy)?;
+        }
+        let parts = partial::of_game(self.root.parent().unwrap_or(&self.root), game);
+        if parts.iter().all(|p| partial::remove(p)) { Ok(()) } else { Err(t!("Cannot delete the file.").into()) }
+    }
+
     /// Deletes one of `copies`.
     pub fn remove(&self, copy: &Path) -> Result<(), String> {
         if !copy.starts_with(&self.root) && !copy.starts_with(&self.kept) {
             return Err(format!("{} is no copy", copy.display()));
         }
-        let files = self.complete(copy.into()).unwrap_or_else(|| vec![copy.into()]);
+        let files = self.complete(copy.into()).unwrap_or_else(|| self.present(copy));
         let machine = machines(copy).is_empty();
         self.delete_unneeded(self.root_of(copy), &files);
         // A machine that others need goes too if it was asked for.
@@ -750,7 +846,7 @@ impl Warm {
         self.one_disk.unwrap_or_else(|| disk(&self.root) == disk(&self.kept))
     }
 
-    /// Removes what was left behind by a zanzodo that was stopped, or that went on to start a game.
+    /// Removes what was left behind by a rfe that was stopped, or that went on to start a game.
     /// This has to come before this one makes any of it.
     pub fn tidy(dirs: &Dirs) {
         let old = |m: &std::fs::Metadata, days: u64| m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_secs(days * 86400));
@@ -833,7 +929,7 @@ pub fn bring(
     }
     let newest = |file: &Path| {
         let now = file.metadata().ok().and_then(|m| Some(format!("{}-{}", m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())));
-        known.signature.is_some() && now == known.signature
+        known.signature.is_some() && now == known.signature && !crate::updates::is_outdated(dirs, &address.to_path())
     };
     let play = |files: &[PathBuf]| {
         files.iter().for_each(|f| warm.touch(f, true));
@@ -857,8 +953,20 @@ pub fn bring(
     }
 }
 
-fn fetch(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, progress: &Progress, server: &mut dyn Server) -> Result<Option<Vec<PathBuf>>, Failure> {
-    let refused = |text: String| Failure { lost: false, text };
+/// What a game is made of
+pub struct Plan {
+    /// Where all of it is, or will be. First the game itself
+    pub places: Vec<PathBuf>,
+    /// Which of it is to be fetched, from where to where. The game itself is last: if it is there, so is what it names.
+    pub wanted: Vec<(String, Item, PathBuf)>,
+}
+
+fn refused(text: String) -> Failure {
+    Failure { lost: false, text }
+}
+
+/// Also makes room for it.
+pub fn plan(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, server: &mut dyn Server) -> Result<Plan, Failure> {
     let mut skeleton = Skeleton::new(dirs)?;
     let folder = remote::parent(&address.path);
     skeleton.list(server, folder)?;
@@ -870,42 +978,68 @@ fn fetch(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, progress: &P
         parts.extend(skeleton.machines(folder).into_iter().filter(|p| !parts.contains(p)).collect::<Vec<_>>());
     }
     let places: Vec<PathBuf> = parts.iter().map(|p| Warm::place_in(warm.root_for(address), &address.at(p))).collect();
-    let wanted: Vec<(&String, &Item, &PathBuf)> = parts.iter().zip(&places).map(|(p, to)| (p, &skeleton.items[p], to)).filter(|(_, i, to)| !Warm::is_version(to, i)).collect();
+    let wanted: Vec<_> = parts.into_iter().zip(&places).map(|(p, to)| (skeleton.items[&p].clone(), p, to.clone())).map(|(i, p, to)| (p, i, to)).filter(|(_, i, to)| !Warm::is_version(to, i)).rev().collect();
     let need: u64 = wanted.iter().map(|w| w.1.size).sum();
-    progress.total.store(need, Relaxed);
     let gib = |n: u64| n as f64 / GIB;
-    warm.make_room(need, &places.iter().cloned().collect())
+    // Without room for both, the older version goes first, before any other game does.
+    // But not for nothing, if that is still not enough.
+    let free = warm.free_for(&address.to_path());
+    let old: u64 = wanted.iter().filter_map(|w| Some(w.2.metadata().ok()?.len())).sum();
+    let others: u64 = warm.all().iter().filter(|f| !places.contains(&f.0)).map(|f| f.1).sum::<u64>() + warm.partial().iter().map(|p| p.1).sum::<u64>();
+    if free < need && free.saturating_add(old + others) >= need {
+        wanted.iter().for_each(|w| {
+            warm.delete(&w.2);
+        });
+    }
+    warm.make_room(need, &places.iter().cloned().collect(), &address.to_path())
         .map_err(|most| refused(t!("Not enough disk space: {need} GiB required, {free} GiB available.", need = format!("{:.1}", gib(need)), free = format!("{:.1}", gib(most)))))?;
-    let part = dirs.cache.join(unique("fetching"));
-    // The game itself is last: if it is there, so is what it names.
-    for (path, item, to) in wanted.into_iter().rev() {
-        let result = (|| {
-            let mut file = File::create(&part).map_err(here)?;
-            let mut written = Ok(());
-            let mut size = 0;
-            server.read(path, 0, item.size, &mut |b| {
-                written = file.write_all(b);
-                size += b.len() as u64;
-                progress.done.fetch_add(b.len() as u64, Relaxed);
-                written.is_ok() && !progress.cancel.load(Relaxed)
-            })?;
-            written.map_err(|e| refused(t!("cannot write to {folder}: {e}", folder = dirs.cache.display(), e)))?;
-            if progress.cancel.load(Relaxed) {
-                return Ok(false);
-            }
-            if size != item.size {
-                return Err(refused(t!("{path}: incomplete transfer ({size} of {all} bytes)", path, size, all = item.size)));
-            }
-            drop(file);
-            warm.adopt(&part, to, item, true).map_err(|e| refused(t!("cannot store the game: {e}", e)))?;
-            Ok(true)
-        })();
-        if !matches!(result, Ok(true)) {
-            let _ = std::fs::remove_file(&part);
-            return result.map(|_| None);
+    Ok(Plan { places, wanted })
+}
+
+/// Gets one file of a plan, but does not put it into its place yet. None: it was cancelled.
+pub fn complete_file(dirs: &Dirs, address: &Address, path: &str, item: &Item, progress: &Progress, server: &mut dyn Server) -> Result<Option<Partial>, Failure> {
+    // Some of it may be there already. If another is at it right now, it is not looked at.
+    let mut part = Partial::open(dirs, &address.at(path), item, address).or_else(|_| Partial::fresh(dirs.cache.join(unique("fetching")), item.size)).map_err(here)?;
+    progress.done.fetch_add(part.there(), Relaxed);
+    let all = part.complete(server, path, &mut |n| {
+        progress.done.fetch_add(n, Relaxed);
+        !progress.cancel.load(Relaxed)
+    })?;
+    if !all || progress.cancel.load(Relaxed) {
+        return Ok(None);
+    }
+    Ok(Some(part))
+}
+
+fn store(warm: &Warm, part: Partial, item: &Item, to: &Path) -> Result<(), Failure> {
+    let part = part.take();
+    warm.adopt(&part, to, item, true).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        refused(t!("cannot store the game: {e}", e))
+    })
+}
+
+/// Gets one file of a plan. False: it was cancelled.
+pub fn bring_file(dirs: &Dirs, warm: &Warm, address: &Address, (path, item, to): (&str, &Item, &Path), progress: &Progress, server: &mut dyn Server) -> Result<bool, Failure> {
+    let part = complete_file(dirs, address, path, item, progress, server)?;
+    part.map_or(Ok(false), |p| store(warm, p, item, to).map(|()| true))
+}
+
+fn fetch(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, progress: &Progress, server: &mut dyn Server) -> Result<Option<Vec<PathBuf>>, Failure> {
+    let plan = plan(dirs, warm, address, arcade, server)?;
+    progress.total.store(plan.wanted.iter().map(|w| w.1.size).sum(), Relaxed);
+    // An older version stays until all of the new one is here.
+    let mut parts = Vec::new();
+    for (path, item, _) in &plan.wanted {
+        match complete_file(dirs, address, path, item, progress, server)? {
+            Some(part) => parts.push(part),
+            None => return Ok(None),
         }
     }
-    Ok(Some(places))
+    for (part, (_, item, to)) in parts.into_iter().zip(&plan.wanted) {
+        store(warm, part, item, to)?;
+    }
+    Ok(Some(plan.places))
 }
 
 #[cfg(test)]
@@ -914,7 +1048,7 @@ pub mod tests {
     use crate::remote::tests::Fake;
 
     pub fn dirs(name: &str) -> (PathBuf, Dirs) {
-        let root = std::env::temp_dir().join(format!("zanzodo-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-{name}-{}", std::process::id()));
         let p = |name: &str| root.join(name);
         let dirs = Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets"), layouts: p("layouts"), mappings: p("mappings"),
@@ -954,8 +1088,8 @@ pub mod tests {
         assert!(there().starts_with("s07 s08") && there().ends_with("s59 y z"), "{}", there());
         // The disk is full: the oldest go, but not for something that will never fit.
         let full = Warm { free: Some(LEAVE + 10_000_000), ..Warm::new(&dirs, 400_000_000) };
-        assert!(full.make_room(1_000_000_000, &HashSet::new()).is_err() && there().starts_with("s07"));
-        full.make_room(15_000_000, &HashSet::new()).unwrap();
+        assert!(full.make_room(1_000_000_000, &HashSet::new(), Path::new("")).is_err() && there().starts_with("s07"));
+        full.make_room(15_000_000, &HashSet::new(), Path::new("")).unwrap();
         assert!(there().starts_with("s09 s10") && there().ends_with("y z"), "{}", there());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1046,7 +1180,7 @@ pub mod tests {
         assert_eq!((names(&dirs.kept), names(&warm.root)), ("A.bin A.cue A.sbi".into(), "A.bin A.cue A.sbi Set.m3u Two.nes secret.nes".into()));
         warm.keep(&base.at("/g/Set.m3u").to_path(), true).unwrap();
         assert_eq!((names(&dirs.kept), names(&warm.root)), ("A.bin A.cue A.sbi Set.m3u secret.nes".into(), "Two.nes".into()));
-        assert!(warm.is_kept(&disc) && warm.whereabouts(&disc) == Whereabouts::Own && warm.size(&disc).is_none() && warm.keep(&base.at("/g/One.nes").to_path(), true).is_err());
+        assert!(warm.is_kept(&disc) && warm.whereabouts(&disc) == Whereabouts::Kept && warm.size(&disc).is_none() && warm.keep(&base.at("/g/One.nes").to_path(), true).is_err());
         // It is played from there, whatever the cache may hold, and what is missing or new comes there.
         let kept = bring("/g/Disc 1/A.cue", 0, &none, false).unwrap().unwrap();
         Warm::new(&dirs, 0).close(&kept);
@@ -1069,11 +1203,57 @@ pub mod tests {
         let progress = Progress::default();
         let again = super::bring(&dirs, 1000.into(), &base.at("/g/mslug.zip"), &none, &progress, &mut || Ok(Box::new(fake.clone()))).unwrap().unwrap();
         assert_eq!((std::fs::read(&again[0]).unwrap(), progress.done.load(Relaxed)), (vec![8; 120], 120));
-        // Cancelled: nothing is left behind.
+        // Cancelled: only what had come of it is left, and it goes on from there.
         progress.cancel.store(true, Relaxed);
         assert_eq!(super::bring(&dirs, 1000.into(), &base.at("/g/One.nes"), &none, &progress, &mut || Ok(Box::new(fake.clone()))), Ok(None));
-        let left: Vec<_> = std::fs::read_dir(&dirs.cache).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n != "remote" && n != "sheets").collect();
+        let left: Vec<_> = std::fs::read_dir(&dirs.cache).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n != "remote" && n != "sheets" && n != "partial").collect();
         assert!(left.is_empty(), "{left:?}");
+        let progress = Progress::default();
+        assert!(super::bring(&dirs, 1000.into(), &base.at("/g/One.nes"), &none, &progress, &mut || Ok(Box::new(fake.clone()))).unwrap().is_some());
+        assert_eq!((progress.done.load(Relaxed), partial::all(&dirs.cache).len()), (progress.total.load(Relaxed), 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn newer_ones() {
+        let (root, dirs) = dirs("updates");
+        let mut fake = Fake::default();
+        fake.files.insert("/g/A.cue".into(), b"FILE \"A.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n".to_vec());
+        fake.files.insert("/g/A.bin".into(), vec![1; 300_000]);
+        let game = Address::of(Path::new("ftp://far/g/A.cue")).unwrap();
+        let path = game.to_path();
+        let bring = |fake: &Fake, progress: &Progress| super::bring(&dirs, 1_000_000_000.into(), &game, &Known { signature: Some(format!("{}-1000", fake.files["/g/A.cue"].len())), arcade: false }, progress, &mut || Ok(Box::new(fake.clone())));
+        let copy = bring(&fake, &Progress::default()).unwrap().unwrap();
+        let warm = Warm::new(&dirs, 1_000_000_000);
+        let found = |size: u64| vec![(path.clone(), vec![(path.clone(), fake.files["/g/A.cue"].len() as u64, 1000), (game.at("/g/A.bin").to_path(), size, 1000)])];
+        let folder = [PathBuf::from("ftp://far/g")];
+        crate::updates::set(&dirs, &folder, &[], found(300_000)).unwrap();
+        assert!(!crate::updates::is_outdated(&dirs, &path));
+        // Only what the sheet names is another.
+        crate::updates::set(&dirs, &folder, &[], found(400_000)).unwrap();
+        assert!(crate::updates::is_outdated(&dirs, &path) && crate::updates::outdated(&dirs) == [path.clone()]);
+        // One that was not looked at stays known.
+        crate::updates::set(&dirs, &folder, &folder, Vec::new()).unwrap();
+        assert!(crate::updates::is_outdated(&dirs, &path));
+        fake.files.insert("/g/A.bin".into(), vec![2; 400_000]);
+        // Cancelled, the older one is as it was.
+        let cancelled = Progress::default();
+        cancelled.cancel.store(true, Relaxed);
+        assert!(bring(&fake, &cancelled).unwrap().is_none());
+        assert!(std::fs::read(&copy[1]).unwrap() == vec![1; 300_000] && warm.as_it_is(&path).as_ref() == Some(&copy[0]) && partial::games(&dirs.cache).contains(&path));
+        warm.keep(&path, true).unwrap();
+        let copy = bring(&fake, &Progress::default()).unwrap().unwrap();
+        assert!(copy[1].starts_with(&dirs.kept) && std::fs::read(&copy[1]).unwrap() == vec![2; 400_000]);
+        assert!(!crate::updates::is_outdated(&dirs, &path) && partial::all(&dirs.cache).is_empty() && warm.has_any(&path));
+        // Without room for both, the older one goes first.
+        fake.files.insert("/g/A.bin".into(), vec![3; 500_000]);
+        let tight = Warm { free: Some(400_000 + LEAVE), ..Warm::new(&dirs, 1_000_000_000) };
+        assert!(plan(&dirs, &tight, &game, false, &mut fake.clone()).is_err() && !copy[1].exists() && copy[0].exists());
+        // All goes, also what is not complete.
+        assert!(!warm.is_here(&path) && warm.has_any(&path));
+        std::fs::write(&copy[1], "x").unwrap();
+        warm.forget(&path).unwrap();
+        assert!(!warm.has_any(&path) && !copy[0].exists() && !copy[1].exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

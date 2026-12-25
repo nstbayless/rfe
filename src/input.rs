@@ -320,7 +320,7 @@ impl Kind {
     }
 
     /// A PNG of it, and the name of that
-    pub fn picture(self) -> (&'static str, &'static [u8]) {
+    fn picture(self) -> (&'static str, &'static [u8]) {
         match self {
             Kind::Standard => picture!("standard"),
             Kind::Xbox => picture!("xbox"),
@@ -394,7 +394,31 @@ impl From<Kind> for Model {
     }
 }
 
+/// 8BitDo's Micro, which has a cross and no sticks
+fn is_micro(ids: (u16, u16)) -> bool {
+    ids == (0x2dc8, 0x9020)
+}
+
+/// Is this address on Bluetooth one of 8BitDo's? Theirs keep it when they pass for something else.
+fn is_8bitdo(address: &str) -> bool {
+    address.chars().filter(char::is_ascii_hexdigit).take(6).collect::<String>().eq_ignore_ascii_case("e417d8")
+}
+
 impl Model {
+    /// A PNG of it, and the name of that
+    pub fn picture(self) -> (&'static str, &'static [u8]) {
+        if is_micro(self.ids) { picture!("8bitdomicro") } else { self.kind.picture() }
+    }
+
+    /// `address`: on Bluetooth
+    fn name(self, address: &str) -> Option<&'static str> {
+        match self.kind {
+            _ if is_micro(self.ids) => Some("8BitDo Micro"),
+            Kind::SwitchPro if is_8bitdo(address) => Some("Switch Pro (8BitDo)"),
+            kind => kind.name(),
+        }
+    }
+
     /// SDL's word for it first, unless the player's mappings.json has another.
     fn of(facts: &Facts) -> Model {
         let has = |button| facts.has & bit(Source::Button(button)) != 0;
@@ -539,8 +563,8 @@ impl Model {
             (_, RightPaddle1) if has_pl_pr(self.ids) => "R4",
             (_, LeftPaddle2) if has_pl_pr(self.ids) => "PL",
             (_, RightPaddle2) if has_pl_pr(self.ids) => "PR",
-            (_, Back) if ultimate2(self.ids).is_some() => "-",
-            (_, Start) if ultimate2(self.ids).is_some() => "+",
+            (_, Back) if ultimate2(self.ids).is_some() || is_micro(self.ids) => "-",
+            (_, Start) if ultimate2(self.ids).is_some() || is_micro(self.ids) => "+",
             (_, LeftShoulder) if ultimate2(self.ids).is_some() => if ultimate2(self.ids) == Some(true) { "LB" } else { "L1" },
             (_, RightShoulder) if ultimate2(self.ids).is_some() => if ultimate2(self.ids) == Some(true) { "RB" } else { "R1" },
             (_, Guide) if shapes => "PS",
@@ -729,6 +753,8 @@ fn bus_of(number: u16, ids: (u16, u16), is_fixed: bool) -> Bus {
         // The new Steam Controller through its puck, or through the receiver in a Steam Machine
         ((0x28de, 0x1304 | 0x1305), _) => Bus::Wireless,
         ((0x28de, 0x1303), _) => Bus::Bluetooth,
+        // Xbox 360 gamepads through Microsoft's receiver and copies of it
+        ((0x045e, 0x0291 | 0x02a1 | 0x02a9 | 0x0719), _) => Bus::Wireless,
         // Steam Deck, ROG Ally, Legion Go, MSI Claw
         ((0x28de, 0x1205) | (0x0b05, 0x1abe | 0x1b4c) | (0x17ef, 0x6182..=0x6185) | (0x0db0, 0x1901..=0x1903), _) => Bus::BuiltIn,
         (_, 5) => Bus::Bluetooth,
@@ -739,6 +765,38 @@ fn bus_of(number: u16, ids: (u16, u16), is_fixed: bool) -> Bus {
     }
 }
 
+/// How the gamepad that Steam has a copy of is connected (Linux's number), and its address on
+/// Bluetooth: the copy itself claims to be on USB. `devices`: /proc/bus/input/devices. `handle`:
+/// Steam's number for it, which ends in the address if the gamepad has one. None: it cannot be told.
+fn behind_steam(devices: &str, ids: (u16, u16), handle: u64) -> Option<(u16, String)> {
+    let hex = |line: &str, key: &str| line.split_whitespace().find_map(|w| w.strip_prefix(key)).and_then(|v| u16::from_str_radix(v, 16).ok());
+    let mut found: Vec<(u16, String)> = devices.split("\n\n").filter_map(|device| {
+        let line = device.lines().find(|l| l.starts_with("I:"))?;
+        let unique = device.lines().find_map(|l| l.strip_prefix("U: Uniq=")).unwrap_or_default().trim();
+        ((hex(line, "Vendor=")?, hex(line, "Product=")?) == ids).then_some((hex(line, "Bus=")?, unique.to_uppercase()))
+    }).collect();
+    // One gamepad can be several devices.
+    found.sort();
+    found.dedup();
+    let address = |unique: &str| (unique.len() == 17).then(|| u64::from_str_radix(&unique.replace(':', ""), 16).ok()).flatten();
+    if let Some(at) = found.iter().position(|f| address(&f.1).is_some_and(|a| a == handle & 0xffff_ffff_ffff)) {
+        return Some(found.swap_remove(at));
+    }
+    let bus = found.first()?.0;
+    let one = found.len() == 1;
+    found.iter().all(|f| f.0 == bus).then(|| (bus, if one { found.swap_remove(0).1 } else { String::new() }))
+}
+
+/// Steam says of the new Steam Controller that it is the one on a cable, however it is connected. Its
+/// number as it really is, going by what is there.
+fn unmasked(devices: &str, ids: (u16, u16)) -> (u16, u16) {
+    let there = |product: &u16| devices.contains(&format!("Vendor=28de Product={product:04x}"));
+    match ids {
+        (0x28de, 0x1302) => (0x28de, [0x1302, 0x1303, 0x1304, 0x1305].into_iter().find(there).unwrap_or(0x1302)),
+        ids => ids,
+    }
+}
+
 /// A connected gamepad, or the keyboard.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
@@ -746,6 +804,8 @@ pub struct Host {
     pub model: Model,
     pub name: String,
     pub bus: Bus,
+    /// It comes through Steam Input.
+    pub steams: bool,
     /// Its address on Bluetooth, else its maker's and its product's number.
     pub address: String,
 }
@@ -754,7 +814,7 @@ pub const KEYBOARD: u32 = u32::MAX;
 
 impl Host {
     pub fn keyboard() -> Host {
-        Host { id: KEYBOARD, model: Kind::Keyboard.into(), name: "Keyboard".into(), bus: Bus::Other, address: String::new() }
+        Host { id: KEYBOARD, model: Kind::Keyboard.into(), name: "Keyboard".into(), bus: Bus::Other, steams: false, address: String::new() }
     }
 
     /// Is it this one, plugged in again?
@@ -764,17 +824,24 @@ impl Host {
     }
 
     fn of(pad: &Gamepad) -> Host {
-        let (ids, name, serial) = (pad.ids(), pad.name(), pad.serial());
-        let bus = bus_of(pad.bus(), ids, pad.is_fixed);
+        let (ids, name) = (pad.ids(), pad.name());
+        let handle = pad.steam_handle();
+        let devices = if handle != 0 { std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default() } else { String::new() };
+        let real_ids = unmasked(&devices, ids);
+        let real = (handle != 0).then(|| behind_steam(&devices, real_ids, handle)).flatten();
+        let (number, serial) = real.unwrap_or_else(|| (pad.bus(), pad.serial()));
+        let bus = bus_of(number, real_ids, pad.is_fixed);
         let mut has = 0;
         Button::ALL.iter().filter(|b| pad.has_button(**b)).for_each(|b| has |= bit(Source::Button(*b)));
         Axis::ALL.iter().filter(|a| pad.has_axis(**a)).for_each(|a| has |= bit(Source::Axis(*a, false)));
         let model = Model::of(&Facts {
             sdl: pad.kind(), described_as: &pad.described_as(), labels: (pad.label(Button::South), pad.label(Button::East)), ids, name: &name, has, by_hid: pad.by_hid(),
         });
+        // Steam's number for it ends in the address, also if nothing else tells it.
+        let address = if serial.is_empty() { format!("{:012x}", handle & 0xffff_ffff_ffff) } else { serial.clone() };
         let numbers = if ids.0 != 0 { format!("{:04X}:{:04X}", ids.0, ids.1) } else { String::new() };
         Host {
-            id: pad.id, model, bus, name: model.kind.name().map_or(name, String::from),
+            id: pad.id, model, bus, steams: pad.is_steams(), name: model.name(&address).map_or(name, String::from),
             address: if bus == Bus::Bluetooth && !serial.is_empty() { serial.replace('-', ":").to_uppercase() } else { numbers },
         }
     }
@@ -854,14 +921,13 @@ pub struct Pads {
     knobs: Vec<Knob>,
     /// Which gamepad holds Select and Start, and since when
     holding: Option<(u32, Instant)>,
+    /// When a player's gamepad was unplugged, until `lost` is asked
+    lost: Option<Instant>,
 }
-
-/// So long, as games use these two together
-const HOLD: Duration = Duration::from_secs(5);
 
 impl Pads {
     pub fn new(sdl: &Sdl) -> Pads {
-        Pads { sdl: sdl.clone(), connected: Vec::new(), held: Vec::new(), players: Vec::new(), aims: Vec::new(), knobs: Vec::new(), holding: None }
+        Pads { sdl: sdl.clone(), connected: Vec::new(), held: Vec::new(), players: Vec::new(), aims: Vec::new(), knobs: Vec::new(), holding: None, lost: None }
     }
 
     /// Those that Steam has a copy of. It may say so only a while after a gamepad is plugged in.
@@ -884,14 +950,22 @@ impl Pads {
         self.follow(event).filter(|p| !self.hidden().contains(&p.0))
     }
 
+    fn open(&self, which: u32) -> Option<(Host, Gamepad)> {
+        let pad = Gamepad::open(&self.sdl, which).map_err(|e| eprintln!("cannot use a gamepad: {e}")).ok()?;
+        if old_xbox(pad.ids()) && !pad.has_button(Button::LeftShoulder) {
+            pad.describe(OLD_XBOX);
+        }
+        #[allow(unused_mut)]
+        let mut host = Host::of(&pad);
+        #[cfg(feature = "fake-pads")]
+        crate::fakepads::pretend(&mut host, &pad.name());
+        Some((host, pad))
+    }
+
     fn follow(&mut self, event: &Event) -> Option<(u32, Source)> {
         match *event {
             Event::Added(which) => {
-                let pad = Gamepad::open(&self.sdl, which).map_err(|e| eprintln!("cannot use a gamepad: {e}")).ok()?;
-                if old_xbox(pad.ids()) && !pad.has_button(Button::LeftShoulder) {
-                    pad.describe(OLD_XBOX);
-                }
-                let host = Host::of(&pad);
+                let (host, pad) = self.open(which)?;
                 if self.connected.iter().any(|c| c.0.id == host.id) {
                     return None;
                 }
@@ -901,7 +975,23 @@ impl Pads {
                 }
                 None
             }
+            Event::Renamed(which) => {
+                let at = self.connected.iter().position(|c| c.0.id == which)?;
+                // SDL remembers the type, and with it the letters on the buttons, from when it was opened.
+                drop(self.connected.remove(at));
+                self.held.retain(|h| h.0 != which);
+                let (host, pad) = self.open(which)?;
+                self.players.iter_mut().filter(|p| p.host.id == which).for_each(|p| p.host = host.clone());
+                self.connected.insert(at, (host.clone(), pad));
+                if !self.players.iter().any(|p| p.host.id == which) && !self.hidden().contains(&which) {
+                    self.give_back(&host);
+                }
+                None
+            }
             Event::Removed(which) => {
+                if self.players.iter().any(|p| p.host.id == which) {
+                    self.lost = Some(Instant::now());
+                }
                 let before = self.hidden();
                 self.connected.retain(|c| c.0.id != which);
                 // Without Steam's copy, the real one is back.
@@ -1000,7 +1090,7 @@ impl Pads {
 
     /// Has a gamepad had Select (or what stands in for it) and Start down for long enough? To be
     /// called all the time.
-    pub fn wants_menu(&mut self) -> bool {
+    pub fn wants_menu(&mut self, hold: Duration) -> bool {
         let holds = |id: &u32| {
             let alt = self.connected.iter().find(|c| c.0.id == *id).and_then(|c| {
                 let alt = mappings::ui(c.0.model).alt;
@@ -1011,7 +1101,34 @@ impl Pads {
         };
         let since = self.holding.filter(|h| holds(&h.0));
         self.holding = since.or_else(|| self.connected.iter().map(|c| c.0.id).find(|id| holds(id)).map(|id| (id, Instant::now())));
-        self.holding.is_some_and(|h| h.1.elapsed() >= HOLD)
+        self.holding.is_some_and(|h| h.1.elapsed() >= hold)
+    }
+
+    /// The targets that a player presses, and whether they turn a knob. `keys`: the keyboard's
+    pub fn pressed_by(&self, player: &Player, keys: u32) -> (Vec<usize>, bool) {
+        if player.host.id == KEYBOARD {
+            return ((0..TARGETS).filter(|t| keys >> t & 1 == 1).collect(), false);
+        }
+        let Some((_, pad)) = self.connected.iter().find(|c| c.0.id == player.host.id) else { return Default::default() };
+        // As in `read`
+        let idle = !player.layout.iter().flatten().any(|s| matches!(s, Source::Axis(Axis::LeftX | Axis::LeftY, _))) && !player.aims && !player.turns;
+        let ours = [Source::Axis(Axis::LeftY, true), Source::Axis(Axis::LeftY, false), Source::Axis(Axis::LeftX, true), Source::Axis(Axis::LeftX, false)];
+        let pressed = (0..TARGETS).filter(|t| {
+            let own = player.layout[*t].iter().map(|s| strength(pad, *s)).max().unwrap_or(0);
+            let stick = if idle && (4..8).contains(t) { strength(pad, ours[t - 4]) } else { 0 };
+            own.max(stick) > PRESSED
+        }).collect();
+        let far = |x, y| (pad.axis(x) as f32).hypot(pad.axis(y) as f32) / 32767.0 > RIM;
+        (pressed, player.turns && (far(Axis::LeftX, Axis::LeftY) || far(Axis::RightX, Axis::RightY)))
+    }
+
+    /// How many of the players' gamepads are there and how many are not, once after one was unplugged.
+    /// A moment later, as Steam may replace its copies.
+    pub fn lost(&mut self) -> Option<(usize, usize)> {
+        self.lost.take_if(|t| t.elapsed() > Duration::from_millis(300))?;
+        let there = |p: &&Player| self.connected.iter().any(|c| c.0.id == p.host.id);
+        let (left, gone): (Vec<&Player>, Vec<&Player>) = self.players.iter().filter(|p| p.host.id != KEYBOARD).partition(there);
+        Some((left.len(), gone.len()))
     }
 
     pub fn is_down(&self, id: u32, source: Source) -> bool {
@@ -1081,6 +1198,27 @@ pub fn pointer(x: f32, y: f32, viewport: (i32, i32, i32, i32)) -> Option<(i16, i
 pub mod tests {
     use super::*;
 
+    /// As on a Steam Machine
+    #[test]
+    fn real_connections() {
+        let device = |bus: &str, ids: (&str, &str), unique: &str| format!("I: Bus={bus} Vendor={} Product={} Version=8001\nN: Name=\"Pad\"\nU: Uniq={unique}\nH: Handlers=js3 \n\n", ids.0, ids.1);
+        let (switch, ids) = (("057e", "2009"), (0x057e, 0x2009));
+        let (near, far) = (device("0005", switch, "04:03:d6:00:00:af"), device("0003", switch, "04:03:d6:00:00:01"));
+        let copy = device("0003", ("28de", "11ff"), "");
+        // Its motion sensor is another device.
+        assert_eq!(behind_steam(&format!("{near}{near}{copy}"), ids, 1), Some((5, "04:03:D6:00:00:AF".into())));
+        let both = format!("{near}{copy}{far}");
+        assert_eq!(behind_steam(&both, ids, 0x000a_0403_d600_00af).unwrap().0, 5);
+        assert_eq!(behind_steam(&both, ids, 0x000a_0403_d600_0001).unwrap().0, 3);
+        assert_eq!((behind_steam(&both, ids, 7), behind_steam(&copy, ids, 7)), (None, None));
+        assert_eq!(bus_of(3, (0x045e, 0x02a1), false), Bus::Wireless);
+        // Steam's word for a Steam Controller, whatever it is connected through
+        let there = |product: &str| format!("I: Bus=0003 Vendor=28de Product={product} Version=0111\n");
+        assert_eq!(unmasked(&(there("1305") + &there("1304")), (0x28de, 0x1302)), (0x28de, 0x1304));
+        assert_eq!([there("1302") + &there("1304"), there("11ff")].map(|d| unmasked(&d, (0x28de, 0x1302)).1), [0x1302; 2]);
+        assert_eq!(unmasked(&there("1304"), (0x045e, 0x02a1)), (0x045e, 0x02a1));
+    }
+
     #[test]
     fn steams_copies() {
         let (eight, xbox) = ((0x2dc8, 0x310b), (0x045e, 0x028e));
@@ -1140,6 +1278,11 @@ pub mod tests {
         let snes = model(GamepadType::STANDARD, ab, (0, 0), "SNES");
         assert!(snes.has(Source::Button(Button::LeftShoulder)) && !snes.has(Source::Axis(Axis::TriggerLeft, false)));
         // 8BitDo's have Nintendo's letters on them.
+        let micro = model(GamepadType::STANDARD, ba, (0x2dc8, 0x9020), "8BitDo Micro gamepad");
+        assert_eq!((micro.label(Button::Back), micro.label(Button::Start), micro.name(""), micro.picture().0), ("-", "+", Some("8BitDo Micro"), "8bitdomicro"));
+        let switch = Model::from(Kind::SwitchPro);
+        assert_eq!(["E4:17:D8:30:6B:58", "e4-17-d8-30-6b-58", "e417d8306b58", "04:03:D6:C6:96:AF", ""].map(|a| switch.name(a) == Some("Switch Pro (8BitDo)")), [true, true, true, false, false]);
+        assert_eq!(Model::from(Kind::Ps4).name("E4:17:D8:30:6B:58"), Some("DualShock 4"));
         let m30 = model(GamepadType::SEGA_GENESIS, ba, (0x2dc8, 0x5006), "8BitDo M30");
         assert_eq!((m30.kind, m30.label(Button::South), m30.accept_and_back().0), (Kind::Genesis, "B", Source::Button(Button::East)));
         let n30 = model(GamepadType::STANDARD, ba, (0x2dc8, 0x9015), "8BitDo N30 Pro 2");

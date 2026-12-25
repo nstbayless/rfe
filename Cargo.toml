@@ -1,12 +1,12 @@
 [package]
-name = "zanzodo"
+name = "rfe"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
 publish = false
 # Picks versions of dependencies that suit rust-version.
 resolver = "3"
-description = "Play a game with `zanzodo <rom>`: finds the system, fetches the libretro core, runs it"
+description = "ReallyFriendlyEmulator: play a game with `rfe <rom>`. Finds the system, fetches the libretro core, runs it"
 
 [features]
 # Gamepads from a file instead of real ones, for trying things: src/fakepads.rs
@@ -44,6 +44,8 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 # TLS session for each file, which strict servers insist on.
 curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "protocol-ftp"] }
 curl-sys = "0.4"
+# GameCube and Wii discs in their many formats, for RetroAchievements; gamechecker has it already.
+nod = { version = "1.4", default-features = false, features = ["compress-zlib", "compress-zstd", "compress-lzma"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 crc32fast = "1.5"
 serde_json = "1"
@@ -52,7 +54,7 @@ serde_json = "1"
 cc = "1"
 pkg-config = "0.3"
 
-# Keeps target/ small: crash traces still have zanzodo's line numbers, but not its libraries'.
+# Keeps target/ small: crash traces still have rfe's line numbers, but not its libraries'.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

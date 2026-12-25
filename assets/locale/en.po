@@ -1,4 +1,4 @@
-# The texts of zanzodo in English. What is in msgstr is what zanzodo shows.
+# The texts of rfe in English. What is in msgstr is what rfe shows.
 #
 # "fuzzy" means that no person has checked a text yet. Once you have, take its
 # "#, fuzzy" line out. ./build.sh texts brings this file up to date with the code,
@@ -6,7 +6,7 @@
 # Another language: copy this file, for example to de.po or pt_BR.po.
 msgid ""
 msgstr ""
-"Project-Id-Version: zanzodo\n"
+"Project-Id-Version: rfe\n"
 "Language: en\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -695,13 +695,58 @@ msgstr "Title id"
 
 #: misc/gamechecker/src/inspect.rs
 #, fuzzy
+msgid "Age rating"
+msgstr "Age rating"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
 msgid "Required IOS"
 msgstr "Required IOS"
 
 #: misc/gamechecker/src/inspect.rs
 #, fuzzy
+msgid "Hardware access"
+msgstr "Hardware access"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
 msgid "Contents"
 msgstr "Contents"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Installed size"
+msgstr "Installed size"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Boot content"
+msgstr "Boot content"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "TMD signature"
+msgstr "TMD signature"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Ticket signature"
+msgstr "Ticket signature"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Ticket id"
+msgstr "Ticket id"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Bound to console"
+msgstr "Bound to console"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Trial limit"
+msgstr "Trial limit"
 
 #: misc/gamechecker/src/inspect.rs
 #, fuzzy
@@ -712,6 +757,81 @@ msgstr "Certificates"
 #, fuzzy
 msgid "Data"
 msgstr "Data"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Japanese)"
+msgstr "Title (Japanese)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (English)"
+msgstr "Title (English)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (German)"
+msgstr "Title (German)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (French)"
+msgstr "Title (French)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Spanish)"
+msgstr "Title (Spanish)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Italian)"
+msgstr "Title (Italian)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Dutch)"
+msgstr "Title (Dutch)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Simplified Chinese)"
+msgstr "Title (Simplified Chinese)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Traditional Chinese)"
+msgstr "Title (Traditional Chinese)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Title (Korean)"
+msgstr "Title (Korean)"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Build"
+msgstr "Build"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Icon"
+msgstr "Icon"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Banner"
+msgstr "Banner"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Banner sound"
+msgstr "Banner sound"
+
+#: misc/gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Description"
+msgstr "Description"
 
 #: misc/gamechecker/src/inspect.rs
 #, fuzzy
@@ -1195,11 +1315,6 @@ msgstr "no cores available for {os} {arch}"
 
 #: src/cores.rs
 #, fuzzy
-msgid "core list: {e}"
-msgstr "core list: {e}"
-
-#: src/cores.rs
-#, fuzzy
 msgid "{file} not found on server"
 msgstr "{file} not found on server"
 
@@ -1212,11 +1327,6 @@ msgstr "cancelled"
 #, fuzzy
 msgid "download: {e}"
 msgstr "download: {e}"
-
-#: src/cores.rs
-#, fuzzy
-msgid "{file}: checksum mismatch ({actual}, expected {expected})"
-msgstr "{file}: checksum mismatch ({actual}, expected {expected})"
 
 #: src/databases.rs
 #, fuzzy
@@ -1268,7 +1378,7 @@ msgstr "Cover art"
 msgid "Cores"
 msgstr "Cores"
 
-#: src/disk.rs
+#: src/disk.rs src/qt/home.rs
 #, fuzzy
 msgid "BIOS files"
 msgstr "BIOS files"
@@ -1363,6 +1473,16 @@ msgstr "not a remote game"
 msgid "download failed"
 msgstr "download failed"
 
+#: src/game.rs
+#, fuzzy
+msgid "{core} does not support disc streaming."
+msgstr "{core} does not support disc streaming."
+
+#: src/game.rs src/qt.rs
+#, fuzzy
+msgid "Download complete"
+msgstr "Download complete"
+
 #: src/home.rs
 #, fuzzy
 msgid "Select"
@@ -1395,6 +1515,11 @@ msgstr "Settings"
 msgid "{address} not found"
 msgstr "{address} not found"
 
+#: src/inspect.rs src/stream.rs src/warm.rs
+#, fuzzy
+msgid "cannot access the cache folder: {e}"
+msgstr "cannot access the cache folder: {e}"
+
 #: src/inspect.rs
 #, fuzzy
 msgid "The game cannot be read."
@@ -1409,6 +1534,16 @@ msgstr "Scanning folders…"
 #, fuzzy
 msgid "Scanning file {n} of {all}"
 msgstr "Scanning file {n} of {all}"
+
+#: src/library.rs
+#, fuzzy
+msgid "Scanning directory {n} of {all} discovered"
+msgstr "Scanning directory {n} of {all} discovered"
+
+#: src/library.rs
+#, fuzzy
+msgid "Reading {file}"
+msgstr "Reading {file}"
 
 #: src/library.rs
 #, fuzzy
@@ -1437,6 +1572,11 @@ msgstr "e.g. USA, or Japan, Rev 1"
 
 #: src/library.rs
 #, fuzzy
+msgid "via {console}"
+msgstr "via {console}"
+
+#: src/library.rs
+#, fuzzy
 msgid "Invalid server address: {folder}"
 msgstr "Invalid server address: {folder}"
 
@@ -1444,6 +1584,11 @@ msgstr "Invalid server address: {folder}"
 #, fuzzy
 msgid "invalid data"
 msgstr "invalid data"
+
+#: src/library.rs
+#, fuzzy
+msgid "Cannot save the game list: {e}"
+msgstr "Cannot save the game list: {e}"
 
 #: src/library.rs
 #, fuzzy
@@ -1474,11 +1619,6 @@ msgstr "Cannot open the game databases. New games cannot be identified."
 #, fuzzy
 msgid "{name}: not identified"
 msgstr "{name}: not identified"
-
-#: src/library.rs
-#, fuzzy
-msgid "Cannot save the game list: {e}"
-msgstr "Cannot save the game list: {e}"
 
 #: src/library.rs
 #, fuzzy
@@ -1553,9 +1693,9 @@ msgstr "Black"
 #: src/main.rs
 #, fuzzy
 msgid ""
-"usage: zanzodo [--qt | --big-picture] [ROM | URL]\n"
-"       zanzodo --mappings\n"
-"       zanzodo --update-databases\n"
+"usage: rfe [--qt | --big-picture] [ROM | URL]\n"
+"       rfe --mappings\n"
+"       rfe --update-databases\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
 "downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.\n"
@@ -1567,22 +1707,24 @@ msgid ""
 "  --update-databases  download the latest game databases\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding\n"
-"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu.\n"
+"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu\n"
+"(adjustable in the settings).\n"
 "\n"
 "Files:\n"
-"  $XDG_CONFIG_HOME/zanzodo           settings.json, layouts.json, mappings.json (custom mappings),\n"
+"  $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),\n"
 "                                     cores, system (BIOS), saves, states, shaders (.glslp)\n"
-"  $XDG_CACHE_HOME/zanzodo/remote     cache of remote games (4 GiB by default)\n"
-"  $XDG_CACHE_HOME/zanzodo/databases  downloaded game databases\n"
-"  $XDG_DATA_HOME/zanzodo/kept        remote games with \"Keep\" enabled\n"
+"  $XDG_CACHE_HOME/rfe/remote     cache of remote games (4 GiB by default)\n"
+"  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
+"  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
+"  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
-"ZANZODO_VERBOSE=1 prints the core's log and frame timing."
+"RFE_VERBOSE=1 prints the core's log and frame timing."
 msgstr ""
-"usage: zanzodo [--qt | --big-picture] [ROM | URL]\n"
-"       zanzodo --mappings\n"
-"       zanzodo --update-databases\n"
+"usage: rfe [--qt | --big-picture] [ROM | URL]\n"
+"       rfe --mappings\n"
+"       rfe --update-databases\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
 "downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.\n"
@@ -1594,18 +1736,20 @@ msgstr ""
 "  --update-databases  download the latest game databases\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding\n"
-"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu.\n"
+"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu\n"
+"(adjustable in the settings).\n"
 "\n"
 "Files:\n"
-"  $XDG_CONFIG_HOME/zanzodo           settings.json, layouts.json, mappings.json (custom mappings),\n"
+"  $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),\n"
 "                                     cores, system (BIOS), saves, states, shaders (.glslp)\n"
-"  $XDG_CACHE_HOME/zanzodo/remote     cache of remote games (4 GiB by default)\n"
-"  $XDG_CACHE_HOME/zanzodo/databases  downloaded game databases\n"
-"  $XDG_DATA_HOME/zanzodo/kept        remote games with \"Keep\" enabled\n"
+"  $XDG_CACHE_HOME/rfe/remote     cache of remote games (4 GiB by default)\n"
+"  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
+"  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
+"  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
-"ZANZODO_VERBOSE=1 prints the core's log and frame timing."
+"RFE_VERBOSE=1 prints the core's log and frame timing."
 
 #: src/main.rs
 #, fuzzy
@@ -1826,6 +1970,16 @@ msgstr "choose"
 msgid "back"
 msgstr "back"
 
+#: src/menu.rs
+#, fuzzy
+msgid "Emulated"
+msgstr "Emulated"
+
+#: src/menu.rs
+#, fuzzy
+msgid "Physical"
+msgstr "Physical"
+
 #: src/menu.rs src/qt/game_page.rs src/qt/pause.rs
 #, fuzzy
 msgid "Restore defaults"
@@ -1848,6 +2002,21 @@ msgstr "MULTITAP"
 
 #: src/menu.rs
 #, fuzzy
+msgid "{back}: end test"
+msgstr "{back}: end test"
+
+#: src/menu.rs
+#, fuzzy
+msgid "Hold {back} to end test"
+msgstr "Hold {back} to end test"
+
+#: src/menu.rs
+#, fuzzy
+msgid "Input Test"
+msgstr "Input Test"
+
+#: src/menu.rs
+#, fuzzy
 msgid "Letters"
 msgstr "Letters"
 
@@ -1855,6 +2024,11 @@ msgstr "Letters"
 #, fuzzy
 msgid "Hide"
 msgstr "Hide"
+
+#: src/multitap.rs
+#, fuzzy
+msgid "{multitap} (compatible)"
+msgstr "{multitap} (compatible)"
 
 #: src/multitap.rs
 #, fuzzy
@@ -1876,6 +2050,288 @@ msgstr "Famicom 4-player adapter"
 msgid "6Player adapter"
 msgstr "6Player adapter"
 
+#: src/partial.rs
+#, fuzzy
+msgid "cannot write to {folder}: {e}"
+msgstr "cannot write to {folder}: {e}"
+
+#: src/partial.rs
+#, fuzzy
+msgid "{path}: incomplete transfer ({size} of {all} bytes)"
+msgstr "{path}: incomplete transfer ({size} of {all} bytes)"
+
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/shader.rs
+#, fuzzy
+msgid "On"
+msgstr "On"
+
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt.cpp src/settings.rs src/shader.rs
+#, fuzzy
+msgid "Off"
+msgstr "Off"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Not sent yet"
+msgstr "Not sent yet"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Unlocked"
+msgstr "Unlocked"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Not supported"
+msgstr "Not supported"
+
+#: src/qt/achievements.rs src/qt/pause.rs
+#, fuzzy
+msgid "Active"
+msgstr "Active"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "{n} point"
+msgid_plural "{n} points"
+msgstr[0] "{n} point"
+msgstr[1] "{n} points"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Missable"
+msgstr "Missable"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Progression"
+msgstr "Progression"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Win condition"
+msgstr "Win condition"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Hardcore"
+msgstr "Hardcore"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "{percent}% of players"
+msgstr "{percent}% of players"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Unavailable"
+msgstr "Unavailable"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Connecting..."
+msgstr "Connecting..."
+
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
+#, fuzzy
+msgid "None"
+msgstr "None"
+
+#: src/qt/achievements.rs src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "Achievements"
+msgstr "Achievements"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Sign-in required"
+msgstr "Sign-in required"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Unlock achievements while playing"
+msgstr "Unlock achievements while playing"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Account"
+msgstr "Account"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Signed in"
+msgstr "Signed in"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Sign in..."
+msgstr "Sign in..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "RetroAchievements username and password"
+msgstr "RetroAchievements username and password"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Hardcore mode"
+msgstr "Hardcore mode"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Disables Load State. Turning it on restarts the game"
+msgstr "Disables Load State. Turning it on restarts the game"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Indicators"
+msgstr "Indicators"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Challenges, progress and leaderboard timers during play"
+msgstr "Challenges, progress and leaderboard timers during play"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "API key"
+msgstr "API key"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "For series and badges. Set"
+msgstr "For series and badges. Set"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "For series and badges. Not set"
+msgstr "For series and badges. Not set"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Clear API key"
+msgstr "Clear API key"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Delete the stored key"
+msgstr "Delete the stored key"
+
+#: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp
+#, fuzzy
+msgid "Cancel"
+msgstr "Cancel"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Sign out"
+msgstr "Sign out"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Signed in as {user}"
+msgstr "Signed in as {user}"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "RetroAchievements API key"
+msgstr "RetroAchievements API key"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "From retroachievements.org/settings"
+msgstr "From retroachievements.org/settings"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Sign in to RetroAchievements"
+msgstr "Sign in to RetroAchievements"
+
+#: src/qt/achievements.rs src/qt/servers.rs
+#, fuzzy
+msgid "Username"
+msgstr "Username"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Password for {user}"
+msgstr "Password for {user}"
+
+#: src/qt/achievements.rs src/qt.cpp
+#, fuzzy
+msgid "Signing in..."
+msgstr "Signing in..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Download required to identify the game."
+msgstr "Download required to identify the game."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Loading achievements..."
+msgstr "Loading achievements..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Connecting to RetroAchievements..."
+msgstr "Connecting to RetroAchievements..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Retrying every 30 seconds."
+msgstr "Retrying every 30 seconds."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "RetroAchievements has no achievements for this file."
+msgstr "RetroAchievements has no achievements for this file."
+
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/servers.rs src/qt.rs
+#, fuzzy
+msgid "OK"
+msgstr "OK"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "{done} of {all} achievements, {points} of {of} points"
+msgstr "{done} of {all} achievements, {points} of {of} points"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Leaderboards..."
+msgstr "Leaderboards..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Leaderboards"
+msgstr "Leaderboards"
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "Loading leaderboard..."
+msgstr "Loading leaderboard..."
+
+#: src/qt/achievements.rs
+#, fuzzy
+msgid "No entries"
+msgstr "No entries"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Update & Launch"
+msgstr "Update & Launch"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Launch"
+msgstr "Launch"
+
+#: src/qt/game_page.rs src/qt.cpp
+#, fuzzy
+msgid "* Update available"
+msgstr "* Update available"
+
 #: src/qt/game_page.rs src/qt.cpp
 #, fuzzy
 msgid "* Download required"
@@ -1883,20 +2339,20 @@ msgstr "* Download required"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Launch"
-msgstr "Launch"
-
-#: src/qt/game_page.rs
-#, fuzzy
 msgid "* Downloading"
 msgstr "* Downloading"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt.cpp
+#, fuzzy
+msgid "Current version, without updating"
+msgstr "Current version, without updating"
+
+#: src/qt/game_page.rs src/qt/home.rs
 #, fuzzy
 msgid "Stored permanently"
 msgstr "Stored permanently"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/home.rs
 #, fuzzy
 msgid "Stored permanently once downloaded"
 msgstr "Stored permanently once downloaded"
@@ -1906,12 +2362,12 @@ msgstr "Stored permanently once downloaded"
 msgid "Exceeds the cache size: removed on exit"
 msgstr "Exceeds the cache size: removed on exit"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/home.rs
 #, fuzzy
 msgid "Cached: may be removed when the cache is full"
 msgstr "Cached: may be removed when the cache is full"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/home.rs
 #, fuzzy
 msgid "* Downloads now"
 msgstr "* Downloads now"
@@ -1921,17 +2377,27 @@ msgstr "* Downloads now"
 msgid "Keep"
 msgstr "Keep"
 
-#: src/qt/game_page.rs src/qt/home.rs src/shader.rs
+#: src/qt/game_page.rs src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "On"
-msgstr "On"
+msgid "Remove"
+msgstr "Remove"
 
-#: src/qt/game_page.rs src/qt/home.rs src/shader.rs
+#: src/qt/game_page.rs src/qt.cpp
 #, fuzzy
-msgid "Off"
-msgstr "Off"
+msgid "Delete the downloaded game. Saves are kept."
+msgstr "Delete the downloaded game. Saves are kept."
 
-#: src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Achievements..."
+msgstr "Achievements..."
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Progress and leaderboards"
+msgstr "Progress and leaderboards"
+
+#: src/qt/game_page.rs
 #, fuzzy
 msgid "Not set"
 msgstr "Not set"
@@ -1958,18 +2424,8 @@ msgstr "Metadata..."
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Title, series, publisher, release"
-msgstr "Title, series, publisher, release"
-
-#: src/qt/game_page.rs
-#, fuzzy
-msgid "Header..."
-msgstr "Header..."
-
-#: src/qt/game_page.rs
-#, fuzzy
-msgid "Fields of the ROM or disc header"
-msgstr "Fields of the ROM or disc header"
+msgid "Title, series, publisher, release, header"
+msgstr "Title, series, publisher, release, header"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -1981,12 +2437,32 @@ msgstr "Inspect Contents..."
 msgid "Tracks, files, system area"
 msgstr "Tracks, files, system area"
 
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Can't launch early -- {kind} files cannot be streamed"
+msgstr "Can't launch early -- {kind} files cannot be streamed"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Can't launch early -- no core installed"
+msgstr "Can't launch early -- no core installed"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Can't launch early -- core does not support vfs (disc streaming)"
+msgstr "Can't launch early -- core does not support vfs (disc streaming)"
+
+#: src/qt/game_page.rs src/qt/servers.rs
+#, fuzzy
+msgid "launch now (disc streaming)"
+msgstr "launch now (disc streaming)"
+
 #: src/qt/game_page.rs src/warm.rs
 #, fuzzy
 msgid "Not a remote game."
 msgstr "Not a remote game."
 
-#: src/qt/game_page.rs src/qt/servers.rs
+#: src/qt/game_page.rs src/qt/inspect.rs src/qt/servers.rs
 #, fuzzy
 msgid "Downloading {name}"
 msgstr "Downloading {name}"
@@ -2000,6 +2476,11 @@ msgstr "download in background"
 #, fuzzy
 msgid "Downloading {name}: {done} of {total} MiB"
 msgstr "Downloading {name}: {done} of {total} MiB"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "{title}: update failed"
+msgstr "{title}: update failed"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2031,11 +2512,6 @@ msgstr "Download"
 msgid "Download failed: {e}"
 msgstr "Download failed: {e}"
 
-#: src/qt/game_page.rs src/qt/home.rs src/qt/servers.rs src/qt.rs
-#, fuzzy
-msgid "OK"
-msgstr "OK"
-
 #: src/qt/game_page.rs src/qt/pause.rs
 #, fuzzy
 msgid "Next Value"
@@ -2051,11 +2527,6 @@ msgstr "Choose"
 msgid "Loading {core} options..."
 msgstr "Loading {core} options..."
 
-#: src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
-#, fuzzy
-msgid "None"
-msgstr "None"
-
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Default ({value})"
@@ -2070,6 +2541,11 @@ msgstr "Shader"
 #, fuzzy
 msgid "Core options require an installed core."
 msgstr "Core options require an installed core."
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Header..."
+msgstr "Header..."
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2100,6 +2576,11 @@ msgstr "Colours"
 #, fuzzy
 msgid "Sounds"
 msgstr "Sounds"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Pause Menu"
+msgstr "Pause Menu"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2138,6 +2619,11 @@ msgstr "No games folders.<br>Press {button} to add one in the settings."
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Scanning for games…<br>View details in Settings &gt; Library &gt; Scan in Progress..."
+msgstr "Scanning for games…<br>View details in Settings &gt; Library &gt; Scan in Progress..."
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "No games found.<br>Press {button} for settings."
 msgstr "No games found.<br>Press {button} for settings."
 
@@ -2163,18 +2649,18 @@ msgstr "Games folders, box art, scanning and the server cache"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Colours and sounds"
-msgstr "Colours and sounds"
+msgid "Colours, sounds, pause menu"
+msgstr "Colours, sounds, pause menu"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "API key"
-msgstr "API key"
+msgid "Achievements, account, API key"
+msgstr "Achievements, account, API key"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Exit zanzodo"
-msgstr "Exit zanzodo"
+msgid "Exit"
+msgstr "Exit"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2193,8 +2679,18 @@ msgstr "Local and remote folders"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Scan in Progress..."
+msgstr "Scan in Progress..."
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Rescan"
 msgstr "Rescan"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "View details"
+msgstr "View details"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2241,6 +2737,16 @@ msgstr "Progress bar for background scans"
 msgid "Local copies of remote games"
 msgstr "Local copies of remote games"
 
+#: src/qt/home.rs
+#, fuzzy
+msgid "BIOS Files"
+msgstr "BIOS Files"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "BIOS files in the games folders"
+msgstr "BIOS files in the games folders"
+
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Disk Usage"
@@ -2260,6 +2766,11 @@ msgstr "Windows, background, players"
 #, fuzzy
 msgid "Volume of each sound"
 msgstr "Volume of each sound"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "What opens it during play"
+msgstr "What opens it during play"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -2331,30 +2842,60 @@ msgstr "Cursor"
 msgid "Confirm"
 msgstr "Confirm"
 
-#: src/qt/home.rs src/qt/servers.rs src/qt.cpp
-#, fuzzy
-msgid "Cancel"
-msgstr "Cancel"
-
 #: src/qt/home.rs
 #, fuzzy
 msgid "Save"
 msgstr "Save"
 
-#: src/qt/home.rs src/qt/pause.rs
+#: src/qt/home.rs
 #, fuzzy
-msgid "Set"
-msgstr "Set"
+msgid "Hold Select + Start"
+msgstr "Hold Select + Start"
 
-#: src/qt/home.rs src/qt/pause.rs
+#: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "Clear API key"
-msgstr "Clear API key"
+msgid "{n} s"
+msgstr "{n} s"
 
-#: src/qt/home.rs src/qt/pause.rs
+#: src/qt/home.rs
 #, fuzzy
-msgid "Delete the stored key"
-msgstr "Delete the stored key"
+msgid "On any gamepad"
+msgstr "On any gamepad"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Guide button"
+msgstr "Guide button"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Unavailable: used by Steam"
+msgstr "Unavailable: used by Steam"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Unavailable when started from Steam"
+msgstr "Unavailable when started from Steam"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "On focus loss"
+msgstr "On focus loss"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "When the Steam overlay or another window opens"
+msgstr "When the Steam overlay or another window opens"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "On gamepad disconnect"
+msgstr "On gamepad disconnect"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Single Player: when no player's gamepad remains"
+msgstr "Single Player: when no player's gamepad remains"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2370,6 +2911,11 @@ msgstr "User Interface: colours"
 #, fuzzy
 msgid "User Interface: sounds"
 msgstr "User Interface: sounds"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "User Interface: pause menu"
+msgstr "User Interface: pause menu"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2429,11 +2975,6 @@ msgstr ""
 "\n"
 "No files are deleted."
 
-#: src/qt/home.rs src/qt.cpp
-#, fuzzy
-msgid "Remove"
-msgstr "Remove"
-
 #: src/qt/home.rs
 #, fuzzy
 msgid "Reconnect"
@@ -2461,6 +3002,11 @@ msgstr "Disk usage: cached games"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "No BIOS files in the games folders"
+msgstr "No BIOS files in the games folders"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Delete copy"
 msgstr "Delete copy"
 
@@ -2479,15 +3025,20 @@ msgstr "Move to cache"
 msgid "May be removed when the cache is full"
 msgstr "May be removed when the cache is full"
 
-#: src/qt/home.rs src/qt/pause.rs
+#: src/qt/home.rs
 #, fuzzy
-msgid "RetroAchievements API key"
-msgstr "RetroAchievements API key"
+msgid "Local"
+msgstr "Local"
 
-#: src/qt/home.rs src/qt/pause.rs
+#: src/qt/home.rs
 #, fuzzy
-msgid "From retroachievements.org/settings"
-msgstr "From retroachievements.org/settings"
+msgid "Keep: on"
+msgstr "Keep: on"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Keep: off"
+msgstr "Keep: off"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2628,6 +3179,11 @@ msgstr "Load from a slot"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "RetroAchievements"
+msgstr "RetroAchievements"
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Gamepads"
 msgstr "Gamepads"
 
@@ -2651,7 +3207,7 @@ msgstr "Emulator settings"
 msgid "Display filters"
 msgstr "Display filters"
 
-#: src/qt/pause.rs
+#: src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Reset"
 msgstr "Reset"
@@ -2694,6 +3250,11 @@ msgstr[1] "{n} days ago"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "Disc streaming: server connection lost"
+msgstr "Disc streaming: server connection lost"
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Paused"
 msgstr "Paused"
 
@@ -2719,11 +3280,6 @@ msgstr "No options"
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "Active"
-msgstr "Active"
-
-#: src/qt/pause.rs
-#, fuzzy
 msgid "Unfiltered"
 msgstr "Unfiltered"
 
@@ -2739,6 +3295,21 @@ msgstr "Parameters of the active shader"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "Reset the game?"
+msgstr "Reset the game?"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Exit the game?"
+msgstr "Exit the game?"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Unsaved progress will be lost."
+msgstr "Unsaved progress will be lost."
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Use"
 msgstr "Use"
 
@@ -2746,6 +3317,11 @@ msgstr "Use"
 #, fuzzy
 msgid "Slot {n} is empty."
 msgstr "Slot {n} is empty."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Not allowed in hardcore mode."
+msgstr "Not allowed in hardcore mode."
 
 #: src/qt/servers.rs
 #, fuzzy
@@ -2874,11 +3450,6 @@ msgstr "Leave blank for anonymous"
 
 #: src/qt/servers.rs
 #, fuzzy
-msgid "Username"
-msgstr "Username"
-
-#: src/qt/servers.rs
-#, fuzzy
 msgid "Server"
 msgstr "Server"
 
@@ -2931,6 +3502,11 @@ msgstr "Cached like a remote folder, for slow disks"
 #, fuzzy
 msgid "Add a server"
 msgstr "Add a server"
+
+#: src/qt/servers.rs src/qt.rs
+#, fuzzy
+msgid "Loading {name}"
+msgstr "Loading {name}"
 
 #: src/qt.cpp
 #, fuzzy
@@ -3004,8 +3580,18 @@ msgstr "Remote: downloaded on launch"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Kept"
+msgstr "Kept"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Cached"
 msgstr "Cached"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "&Update && Launch"
+msgstr "&Update && Launch"
 
 #: src/qt.cpp
 #, fuzzy
@@ -3024,6 +3610,16 @@ msgstr "Store permanently, outside the cache"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "&Remove"
+msgstr "&Remove"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "&Achievements…"
+msgstr "&Achievements…"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Set &Core…"
 msgstr "Set &Core…"
 
@@ -3036,11 +3632,6 @@ msgstr "&Settings…"
 #, fuzzy
 msgid "&Metadata…"
 msgstr "&Metadata…"
-
-#: src/qt.cpp
-#, fuzzy
-msgid "&Header…"
-msgstr "&Header…"
 
 #: src/qt.cpp
 #, fuzzy
@@ -3114,6 +3705,11 @@ msgstr "&Reset"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Reset the game? Unsaved progress will be lost."
+msgstr "Reset the game? Unsaved progress will be lost."
+
+#: src/qt.cpp
+#, fuzzy
 msgid "&Gamepads…"
 msgstr "&Gamepads…"
 
@@ -3174,6 +3770,21 @@ msgstr "Move to Cache"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Sign In"
+msgstr "Sign In"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Username:"
+msgstr "Username:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Password:"
+msgstr "Password:"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
 msgstr "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
 
@@ -3226,6 +3837,51 @@ msgstr "Small game limit:"
 #, fuzzy
 msgid "Disk &Usage…"
 msgstr "Disk &Usage…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Hold Select + Start:"
+msgstr "Hold Select + Start:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "On focus loss (Big Picture)"
+msgstr "On focus loss (Big Picture)"
+
+#: src/qt.cpp src/settings.rs
+#, fuzzy
+msgid "Single Player"
+msgstr "Single Player"
+
+#: src/qt.cpp src/settings.rs
+#, fuzzy
+msgid "Always"
+msgstr "Always"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "On gamepad disconnect:"
+msgstr "On gamepad disconnect:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Account:"
+msgstr "Account:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Not signed in"
+msgstr "Not signed in"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Sign In…"
+msgstr "Sign In…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Sign Out"
+msgstr "Sign Out"
 
 #: src/qt.cpp
 #, fuzzy
@@ -3289,6 +3945,16 @@ msgstr "start the game"
 
 #: src/qt.rs
 #, fuzzy
+msgid "test inputs"
+msgstr "test inputs"
+
+#: src/qt.rs
+#, fuzzy
+msgid "test"
+msgstr "test"
+
+#: src/qt.rs
+#, fuzzy
 msgid "multitap"
 msgstr "multitap"
 
@@ -3324,13 +3990,23 @@ msgstr "Press any button to join. {back}: back to the game."
 
 #: src/qt.rs
 #, fuzzy
-msgid "Press any button to join."
-msgstr "Press any button to join."
+msgid "Press any button to join. Hold {back}: back to the game."
+msgstr "Press any button to join. Hold {back}: back to the game."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Press {back} to go back."
+msgstr "Press any button to join. Press {back} to go back."
 
 #: src/qt.rs
 #, fuzzy
 msgid "Press any button to join. Press {back} to quit."
 msgstr "Press any button to join. Press {back} to quit."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Hold {back} to go back."
+msgstr "Press any button to join. Hold {back} to go back."
 
 #: src/qt.rs
 #, fuzzy
@@ -3466,6 +4142,11 @@ msgstr "unexpected response"
 #, fuzzy
 msgid "{file}: invalid data (line {line})"
 msgstr "{file}: invalid data (line {line})"
+
+#: src/settings.rs
+#, fuzzy
+msgid "At least one way to open the pause menu must stay on."
+msgstr "At least one way to open the pause menu must stay on."
 
 #: src/setup.rs
 #, fuzzy
@@ -3609,11 +4290,6 @@ msgstr "Misc"
 
 #: src/warm.rs
 #, fuzzy
-msgid "cannot access the cache folder: {e}"
-msgstr "cannot access the cache folder: {e}"
-
-#: src/warm.rs
-#, fuzzy
 msgid "Cannot delete the file."
 msgstr "Cannot delete the file."
 
@@ -3626,16 +4302,6 @@ msgstr "Incomplete download."
 #, fuzzy
 msgid "Not enough disk space: {need} GiB required, {free} GiB available."
 msgstr "Not enough disk space: {need} GiB required, {free} GiB available."
-
-#: src/warm.rs
-#, fuzzy
-msgid "cannot write to {folder}: {e}"
-msgstr "cannot write to {folder}: {e}"
-
-#: src/warm.rs
-#, fuzzy
-msgid "{path}: incomplete transfer ({size} of {all} bytes)"
-msgstr "{path}: incomplete transfer ({size} of {all} bytes)"
 
 #: src/warm.rs
 #, fuzzy

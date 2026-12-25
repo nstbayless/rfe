@@ -103,7 +103,7 @@ pub fn known_buttons(system: &str) -> Vec<(usize, String)> {
         "3ds" => &[(8, "A"), (0, "B"), (9, "X"), (1, "Y"), (10, "L"), (11, "R"), (12, "ZL"), (13, "ZR"), (2, "Select"), (3, "Start")],
         "n64" => &[(0, "A"), (1, "B"), (12, "Z"), (10, "L"), (11, "R"), (3, "Start")],
         "gc" => &[(8, "A"), (0, "B"), (9, "X"), (1, "Y"), (11, "Z"), (12, "L"), (13, "R"), (3, "Start")],
-        "wii" => &[(8, "A"), (0, "B"), (1, "1"), (9, "2"), (2, "-"), (3, "+")],
+        "wii" => &[(8, "A"), (0, "B"), (9, "1"), (1, "2"), (2, "-"), (3, "+")],
         "dreamcast" => &[(0, "A"), (8, "B"), (1, "X"), (9, "Y"), (12, "L"), (13, "R"), (3, "Start")],
         "xbox" => &[(0, "A"), (8, "B"), (1, "X"), (9, "Y"), (12, "LT"), (13, "RT"), (10, "White"), (11, "Black"), (2, "Back"), (3, "Start"), (14, "L3"), (15, "R3")],
         "psx" | "ps2" => &[
@@ -208,6 +208,8 @@ fn pad_type(system: &str, device: u32, name: &str, all: &[(usize, String)], anal
         if lower.contains("auto") {
             t.drawing = drawing!("a2600auto");
         }
+    } else if system == "wii" && has(&["wiimote", "gamecube"]) {
+        t.become_wiis(&lower);
     } else if has(&["mouse"]) {
         t.drawing = drawing!("mouse");
         t.targets = aimed(&[(0, "Left button"), (8, "Right button")]);
@@ -233,6 +235,46 @@ fn pad_type(system: &str, device: u32, name: &str, all: &[(usize, String)], anal
 }
 
 impl PadType {
+    /// What Dolphin has on each of its Wii pads. It only says that of the one that is plugged in.
+    fn become_wiis(&mut self, name: &str) {
+        let classic = name.contains("classic");
+        let remote = [(15, "Home"), (13, "Shake")];
+        let (drawing, buttons, sticks): (_, &[(usize, &str)], &[&str]) = if name.contains("gamecube") {
+            self.system = "gc".into();
+            (self.targets, self.drawing) = (known_buttons("gc"), drawing!("gc"));
+            return;
+        } else if classic && name.contains("pro") {
+            (drawing!("classicpro"), &[(8, "A"), (0, "B"), (9, "X"), (1, "Y"), (10, "L"), (11, "R"), (12, "ZL"), (13, "ZR"), (2, "-"), (3, "+"), (15, "Home")], &["Left stick", "Right stick"])
+        } else if classic {
+            (drawing!("classicpro"), &[(8, "A"), (0, "B"), (9, "X"), (1, "Y"), (12, "L"), (13, "R"), (10, "ZL"), (11, "ZR"), (2, "-"), (3, "+"), (15, "Home")], &["Left stick", "Right stick"])
+        } else if name.contains("nunchuk") {
+            (drawing!("wii"), &[(8, "A"), (0, "B"), (9, "C"), (1, "Z"), (3, "1"), (2, "2"), (10, "-"), (11, "+"), (12, "Shake Nunchuk")], &["Stick", "Pointer"])
+        } else if name.contains("sideways") {
+            (drawing!("wiisideways"), &[(0, "1"), (8, "2"), (9, "A"), (1, "B"), (2, "-"), (3, "+")], &[])
+        } else {
+            (drawing!("wiimote"), &[(8, "A"), (0, "B"), (9, "1"), (1, "2"), (2, "-"), (3, "+")], &["Tilt", "Pointer"])
+        };
+        self.drawing = drawing;
+        self.targets = buttons.iter().chain(remote.iter().filter(|_| !classic)).map(|(t, name)| (*t, name.to_string())).collect();
+        self.targets.extend(WAYS.iter().zip([6, 7, 4, 5]).map(|(way, t)| (t, format!("D-pad {way}"))));
+        for (i, stick) in sticks.iter().enumerate() {
+            self.targets.extend(WAYS.iter().enumerate().map(|(way, name)| (16 + i * 4 + way, format!("{stick} {name}"))));
+        }
+    }
+
+    /// Under which names mappings.json may have it, instead of only that of the system
+    pub fn list<'a>(&self, system: &'a str) -> Vec<&'a str> {
+        let has = |name: &str| self.targets.iter().any(|t| t.1 == name);
+        match system {
+            "megadrive" | "segacd" | "32x" if has("C") && !has("X") => vec!["megadrive3", system],
+            "wii" if self.drawing == drawing!("wiisideways") => vec!["wiisideways"],
+            "wii" if self.drawing == drawing!("classicpro") => vec!["wiiclassic"],
+            "wii" if has("Z") && self.system == "wii" => vec!["wiinunchuk", system],
+            "wii" if self.system == "gc" => vec!["gc"],
+            _ => vec![system],
+        }
+    }
+
     fn become_paddle(&mut self) {
         self.turns = true;
         self.targets.retain(|(target, _)| matches!(target, 0 | 2 | 3));
@@ -319,11 +361,16 @@ impl Setup {
     }
 }
 
-/// A line of a mapping as shown: the player's button, then what it does.
-pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32) -> String) -> Vec<(Glyph, Glyph)> {
+/// The lines of a mapping as shown: all of the player's buttons for something, then what they do.
+pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32) -> String) -> Vec<(Vec<Glyph>, Glyph)> {
     use Source::{Axis as A, Button as B};
     let host = |source: Source| glyphs::host(model, source, &if let Source::Key(k) = source { key_name(k) } else { String::new() });
-    let mut out = Vec::new();
+    let mut out: Vec<(Vec<Glyph>, Glyph)> = Vec::new();
+    let mut add = |from: Glyph, to: Glyph| match out.iter_mut().find(|line| line.1 == to) {
+        Some((all, _)) if all.contains(&from) => {}
+        Some((all, _)) => all.push(from),
+        None => out.push((vec![from], to)),
+    };
     // A cross or stick is one line if all of it is on one.
     let cross = |first: usize| -> [usize; 4] { if first == 4 { [6, 7, 4, 5] } else { [first, first + 1, first + 2, first + 3] } };
     let whole = |first: usize| -> Vec<([Source; 4], char)> {
@@ -339,7 +386,7 @@ pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32
     };
     if pad.turns {
         let sticks = [(Axis::LeftX, glyphs::LEFT_STICK), (Axis::RightX, glyphs::right_stick(model))];
-        out.extend(sticks.into_iter().filter(|s| model.has(A(s.0, false))).map(|s| (Glyph::Icon(s.1), Glyph::Framed(t!("Turn").into()))));
+        sticks.into_iter().filter(|s| model.has(A(s.0, false))).for_each(|s| add(Glyph::Icon(s.1), Glyph::Framed(t!("Turn").into())));
     }
     for (target, name) in &pad.targets {
         let first = match target {
@@ -351,17 +398,14 @@ pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32
         let crosses = if first < TARGETS { whole(first) } else { Vec::new() };
         for (_, from) in &crosses {
             // Whichever of the four is listed first
-            let line = (Glyph::Icon(*from), match first {
+            add(Glyph::Icon(*from), match first {
                 4 => Glyph::Icon(glyphs::whole_dpad_of_system(&pad.system)),
                 20 if glyphs::c_button(name) => Glyph::Yellow(glyphs::C_BUTTONS),
                 _ => Glyph::Framed(WAYS.iter().find_map(|w| name.strip_suffix(w)).unwrap_or(name).trim().into()),
             });
-            if !out.contains(&line) {
-                out.push(line);
-            }
         }
         for source in layout[*target].iter().filter(|s| !crosses.iter().any(|(four, _)| four.contains(s))) {
-            out.push((host(*source), glyphs::emulated(&pad.system, *target, name)));
+            add(host(*source), glyphs::emulated(&pad.system, *target, name));
         }
     }
     out
@@ -487,7 +531,7 @@ mod tests {
         assert_eq!((s.ports[0][0].turns, s.ports[0][1].turns, s.ports[1][0].turns), (true, false, false));
         let (all, chosen) = mappings("a2600", Kind::Xbox360.into(), &s.ports[0][0], None);
         let shown = lines(Kind::Xbox360.into(), &s.ports[0][0], &all[chosen].layout, &|_| String::new());
-        assert!(shown.contains(&(Glyph::Icon(glyphs::LEFT_STICK), Glyph::Framed("Turn".into()))) && all[chosen].warnings.is_empty(), "{shown:?} {:?}", all[chosen].warnings);
+        assert!(shown.iter().any(|(from, to)| from.contains(&Glyph::Icon(glyphs::LEFT_STICK)) && *to == Glyph::Framed("Turn".into())) && all[chosen].warnings.is_empty(), "{shown:?} {:?}", all[chosen].warnings);
     }
 
     #[test]
@@ -496,12 +540,17 @@ mod tests {
         let (all, chosen) = mappings("n64", Kind::Xbox360.into(), &pad, None);
         let shown = lines(Kind::Xbox360.into(), &pad, &all[chosen].layout, &|_| String::new());
         assert_eq!(shown.len(), 6 + 3, "{shown:?}");
-        assert!(shown.contains(&(Glyph::Icon(glyphs::right_stick(Kind::Xbox360.into())), Glyph::Yellow(glyphs::C_BUTTONS))));
+        assert!(shown.contains(&(vec![Glyph::Icon(glyphs::right_stick(Kind::Xbox360.into()))], Glyph::Yellow(glyphs::C_BUTTONS))));
+        // Another button for the same is on the same line.
+        let mut layout = all[chosen].layout.clone();
+        layout[0].push(Source::Button(Button::LeftStick));
+        let more = lines(Kind::Xbox360.into(), &pad, &layout, &|_| String::new());
+        assert!(more.len() == shown.len() && more.iter().any(|line| line.0.len() == 2), "{more:?}");
     }
 
     #[test]
     fn keeping_layouts() {
-        let path = std::env::temp_dir().join(format!("zanzodo-layouts-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rfe-layouts-{}", std::process::id()));
         let l = Layouts { path: path.clone() };
         let pad = setup("n64").ports[0][0].clone();
         let get = |system, kind| l.get(system, &pad, kind);

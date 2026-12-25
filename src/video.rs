@@ -7,7 +7,9 @@
 use crate::core::{Frame, HwRender, State};
 use crate::shader::{Chain, Destination, Parameter, Preset};
 use glow::HasContext;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
+use std::sync::Arc;
 
 pub type ProcAddress = unsafe extern "C" fn(*const c_char) -> *const c_void;
 
@@ -174,7 +176,23 @@ impl<'a> Picture<'a> {
     }
 }
 
+/// Something over the picture
+pub struct Layer {
+    /// Another picture has another one.
+    pub id: u64,
+    pub size: (u32, u32),
+    /// RGBA lines from the top, multiplied by their alpha
+    pub pixels: Arc<Vec<u8>>,
+    /// In the window, from its top left
+    pub at: (i32, i32),
+    pub alpha: f32,
+}
+
 pub struct Video {
+    layers: Vec<Layer>,
+    /// Those of the layers, by their ids
+    layer_textures: HashMap<u64, glow::Texture>,
+    layer_program: Option<glow::Program>,
     gl: glow::Context,
     surface: Box<dyn Surface>,
     has_core_context: bool,
@@ -211,6 +229,12 @@ void main() {
     COLOR = vec4(SAMPLE(picture, texel / texture_size).rgb, 1.0);
 }";
 
+const LAYER: &str = "
+IN vec2 at;
+uniform sampler2D picture;
+uniform float alpha;
+void main() { COLOR = SAMPLE(picture, at) * alpha; }";
+
 impl Video {
     pub fn new(surface: Box<dyn Surface>, request: &GlRequest) -> Result<Video, String> {
         surface.make_current(Context::Window)?;
@@ -232,9 +256,9 @@ impl Video {
             (false, true) => "#define IN attribute\n#define OUT varying\n",
             (false, false) => "#define IN varying\n#define SAMPLE texture2D\n#define COLOR gl_FragColor\n",
         };
-        let (program, vertices, texture) = unsafe {
+        let build = |fragment: &str| unsafe {
             let program = gl.create_program()?;
-            for (kind, body) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
+            for (kind, body) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, fragment)] {
                 let shader = gl.create_shader(kind)?;
                 gl.shader_source(shader, &format!("{header}{}{body}", defines(kind == glow::VERTEX_SHADER)));
                 gl.compile_shader(shader);
@@ -249,6 +273,12 @@ impl Video {
             if !gl.get_program_link_status(program) {
                 return Err(format!("shader: {}", gl.get_program_info_log(program)));
             }
+            Ok(program)
+        };
+        // Without it there are just no notices.
+        let layer_program = build(LAYER).map_err(|e| eprintln!("{e}")).ok();
+        let (program, vertices, texture) = unsafe {
+            let program = build(FRAGMENT)?;
             gl.use_program(Some(program));
             // This context is ours alone, so all of this stays bound.
             if modern {
@@ -267,7 +297,7 @@ impl Video {
             }
             (program, vertices, texture)
         };
-        Ok(Video { gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chain: None, version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1) })
+        Ok(Video { layers: Vec::new(), layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chain: None, version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1) })
     }
 
     /// Leaves the core's context current.
@@ -328,8 +358,72 @@ impl Video {
     pub fn show(&mut self, p: &Picture, again: bool) -> Result<(), String> {
         self.finish_core(p)?;
         self.viewport = self.paint(p, self.surface.size(), None, again);
+        self.paint_layers(self.surface.size());
         self.surface.swap();
         Ok(())
+    }
+
+    /// The window's size, in pixels
+    pub fn size(&self) -> (u32, u32) {
+        self.surface.size()
+    }
+
+    /// What `show` puts over the picture from now on, the last on top
+    /// How much of the window is empty left of the game
+    pub fn beside(&self) -> u32 {
+        self.viewport.0.max(0) as u32
+    }
+
+    pub fn set_layers(&mut self, layers: Vec<Layer>) {
+        self.layers = layers;
+    }
+
+    fn paint_layers(&mut self, (win_w, win_h): (u32, u32)) {
+        let gl = &self.gl;
+        let layers = &self.layers;
+        self.layer_textures.retain(|id, texture| {
+            let used = layers.iter().any(|l| l.id == *id);
+            if !used {
+                unsafe { gl.delete_texture(*texture) };
+            }
+            used
+        });
+        let Some(program) = self.layer_program.filter(|_| !layers.is_empty()) else { return };
+        unsafe {
+            gl.use_program(Some(program));
+            gl.viewport(0, 0, win_w as i32, win_h as i32);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            for layer in layers {
+                let texture = match self.layer_textures.get(&layer.id) {
+                    Some(texture) => *texture,
+                    None => {
+                        let Ok(texture) = gl.create_texture() else { continue };
+                        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                        let (w, h) = (layer.size.0 as i32, layer.size.1 as i32);
+                        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&layer.pixels)));
+                        for (key, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                            gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
+                        }
+                        self.layer_textures.insert(layer.id, texture);
+                        texture
+                    }
+                };
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.uniform_1_f32(gl.get_uniform_location(program, "alpha").as_ref(), layer.alpha);
+                // From the window's pixels to -1..1, upwards
+                let x = |x: i32| x as f32 * 2.0 / win_w.max(1) as f32 - 1.0;
+                let y = |y: i32| 1.0 - y as f32 * 2.0 / win_h.max(1) as f32;
+                let (left, top) = (x(layer.at.0), y(layer.at.1));
+                let (right, bottom) = (x(layer.at.0 + layer.size.0 as i32), y(layer.at.1 + layer.size.1 as i32));
+                let corners = [left, top, 0.0, 0.0, left, bottom, 0.0, 1.0, right, top, 1.0, 0.0, right, bottom, 1.0, 1.0f32];
+                let data: Vec<u8> = corners.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+            gl.disable(glow::BLEND);
+        }
+        self.restore();
     }
 
     /// Submits the core's drawing, so that the window's context, which is current then, sees it.

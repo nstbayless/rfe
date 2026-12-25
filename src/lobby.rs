@@ -27,6 +27,7 @@ pub enum Press {
     Back,
     /// Select or the top button
     Customize,
+    Delete,
     Other,
 }
 
@@ -67,6 +68,8 @@ impl Seat {
 }
 
 pub struct Lobby {
+    /// What everyone presses only lights up.
+    pub testing: bool,
     pub setup: Setup,
     pub layouts: Layouts,
     /// In the order they came
@@ -92,7 +95,7 @@ pub struct Plugged {
 
 impl Lobby {
     pub fn new(setup: Setup, layouts: Layouts) -> Lobby {
-        Lobby { types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new() }
+        Lobby { testing: false, types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new() }
     }
 
     pub fn pad(&self, port: usize) -> &PadType {
@@ -237,6 +240,17 @@ impl Lobby {
         !self.seats.is_empty() && self.seats.iter().all(|s| s.step == Step::Ready)
     }
 
+    /// Has anyone confirmed their slot? From then on it takes more than a press to leave the setup.
+    pub fn is_settled(&self) -> bool {
+        self.seats.iter().any(|s| s.step > Step::Port)
+    }
+
+    /// Does going back leave the setup, if it is this gamepad that does? Among several, those who have
+    /// joined only give up their own place.
+    pub fn is_way_out(&self, id: u32) -> bool {
+        !self.setup.in_game && !self.is_settled() && (self.seat(id).is_none() || self.seats.len() == 1)
+    }
+
     pub fn press(&mut self, host: &Host, press: Press) -> Outcome {
         let Some(at) = self.seat(host.id) else {
             let at = self.join(host.clone());
@@ -274,6 +288,11 @@ impl Lobby {
                 self.seats[at].mapping = turn(self.seats[at].mapping, self.seats[at].mappings.len());
                 return Outcome::Moved;
             }
+            // The button for deleting has nothing else to do here.
+            (Press::Customize, Step::Ready) | (Press::Delete, _) => {
+                self.testing = true;
+                return Outcome::Confirmed;
+            }
             (Press::Customize, Step::Mapping) => {
                 self.seats[at].edit = Some(Edit::default());
                 return Outcome::Confirmed;
@@ -294,7 +313,7 @@ impl Lobby {
             (Press::Down, _) => edit.line = (line + 1) % (count + 1),
             (Press::Accept, Some(_)) => edit.waiting = Some(Instant::now()),
             (Press::Accept, None) => self.keep(at, None),
-            (Press::Customize, Some(target)) => {
+            (Press::Customize | Press::Delete, Some(target)) => {
                 let mut layout = self.seats[at].mapping().layout.clone();
                 layout[target].clear();
                 self.keep(at, Some(&layout));
@@ -337,6 +356,7 @@ impl Lobby {
         let mut changed = before != self.seats.len();
         if changed {
             self.settle(self.seats.len());
+            self.testing &= !self.seats.is_empty();
         }
         for at in 0..self.seats.len() {
             let now = there.iter().find(|h| h.id == self.seats[at].host.id && **h != self.seats[at].host);
@@ -439,7 +459,7 @@ mod tests {
     use Press::*;
 
     fn host(id: u32, kind: Kind) -> Host {
-        Host { id, model: kind.into(), name: String::new(), bus: Bus::Usb, address: id.to_string() }
+        Host { id, model: kind.into(), name: String::new(), bus: Bus::Usb, steams: false, address: id.to_string() }
     }
 
     fn lobby(types: &[(u32, &str)]) -> Lobby {
@@ -454,6 +474,26 @@ mod tests {
 
     fn run(l: &mut Lobby, host: &Host, presses: &[Press]) -> Outcome {
         presses.iter().map(|p| l.press(host, *p)).last().unwrap()
+    }
+
+    #[test]
+    fn way_out() {
+        let mut l = lobby(&[(1, "Auto"), (513, "Gamepad")]);
+        let (a, b) = (host(1, Kind::Xbox360), host(2, Kind::Ps4));
+        assert!(l.is_way_out(1));
+        // It has joined, but not confirmed its slot.
+        run(&mut l, &a, &[Other]);
+        assert!(l.is_way_out(1) && !l.is_settled());
+        // Of two, each only leaves.
+        run(&mut l, &b, &[Other]);
+        assert!(!l.is_way_out(1) && !l.is_way_out(2));
+        run(&mut l, &b, &[Back]);
+        run(&mut l, &a, &[Accept]);
+        assert!(l.is_settled() && !l.is_way_out(1) && !l.is_way_out(2));
+        run(&mut l, &a, &[Back]);
+        assert!(l.is_way_out(1));
+        l.setup.in_game = true;
+        assert!(!l.is_way_out(1));
     }
 
     #[test]
@@ -573,5 +613,25 @@ mod tests {
         assert_eq!((l.open(), l.plugged().devices), (4, vec![(0, 1281), (1, 1281)]));
         l.update(&hosts[..2]);
         assert_eq!((l.open(), l.plugged().devices), (2, vec![(0, 1), (1, 1)]));
+    }
+
+    #[test]
+    fn testing_inputs() {
+        let mut l = lobby(&[(1, "Gamepad")]);
+        let pad = host(1, Kind::Standard);
+        // To join with it is only that.
+        l.press(&pad, Press::Delete);
+        assert!(!l.testing && l.seats.len() == 1);
+        // While a port is being chosen, and once ready, with either button
+        assert_eq!(l.press(&pad, Press::Customize), Outcome::Nothing);
+        assert_eq!((l.press(&pad, Press::Delete), l.testing, l.seats[0].step), (Outcome::Confirmed, true, Step::Port));
+        l.testing = false;
+        while !l.ready() {
+            l.press(&pad, Press::Accept);
+        }
+        assert_eq!((l.press(&pad, Press::Customize), l.testing, l.ready()), (Outcome::Confirmed, true, true));
+        // Without players there is nothing to test.
+        l.update(&[]);
+        assert!(!l.testing);
     }
 }

@@ -1,9 +1,18 @@
 {
   "gamepads": {
     "standard": {
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y", "Select"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"] },
       "mappings": {
-        "*": ["automatic"]
+        "*": ["automatic"],
+        "wiisideways": [{ "name": "standard", "buttons": { "1": "right", "2": "bottom", "A": "left", "B": "top" } }],
+        "megadrive, segacd, 32x": [
+          { "name": "standard", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left", "X": ["L1", "L2"], "Y": "top", "Z": ["R1", "R2"] } },
+          "nominal"
+        ],
+        "megadrive3": [
+          "nominal",
+          { "name": "standard", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left" } }
+        ]
       }
     },
 
@@ -14,7 +23,12 @@
     "steam2": { "base": "xbox360" },
     "steamdeck": { "base": "xbox360" },
 
-    "ps3": { "base": "standard" },
+    "ps3": {
+      "base": "standard",
+      "mappings": {
+        "megadrive, segacd, 32x, megadrive3": ["automatic"]
+      }
+    },
     "ps1": { "base": "ps3" },
     "ps2": { "base": "ps3" },
     "ps4": { "base": "ps3" },
@@ -22,7 +36,7 @@
 
     "switchpro": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["+"], "cancel": ["B"], "alt": ["X", "-"] }
+      "ui": { "confirm": ["A"], "finish": ["+"], "cancel": ["B"], "alt": ["top", "-"], "delete": ["left"] }
     },
     "switch2pro": { "base": "switchpro" },
     "joyconpair": { "base": "switchpro" },
@@ -30,7 +44,7 @@
     "wiiclassic": { "base": "switchpro" },
     "joyconleft": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["X"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top"], "delete": ["left"] },
       "mappings": {
         "n64": [
           { "name": "standard", "buttons": { "A": "B", "B": "Y", "Z": "SL", "R": "SR", "C left": "X", "C right": "A" } }
@@ -42,7 +56,7 @@
 
     "snes": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["X", "Select"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"] },
       "mappings": {
         "n64": [
           { "name": "standard", "buttons": { "A": "B", "B": "Y", "Z": ["ZL", "L"], "R": "R", "L": ["L", "Select"], "C left": "X", "C right": "A" } },
@@ -78,7 +92,7 @@
 
     "n64": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["C up"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["C up"], "delete": ["C left"] },
       "positions": {
         "bottom": "A", "left": "B", "right": "C down", "top": "C left",
         "L1": "L", "R1": "R", "L2": "Z", "R2": "C right", "select": "C up"
@@ -115,7 +129,7 @@
 
     "gamecube": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y", "Z"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y", "Z"], "delete": ["X"] },
       "positions": {
         "bottom": "A", "left": "B", "right": "X", "top": "Y",
         "L1": "L", "R1": "R", "L2": null, "R2": null, "select": "Z"
@@ -149,7 +163,7 @@
 
     "genesis": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y", "Mode", "C"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y", "Mode", "C"], "delete": ["X"] },
       "positions": {
         "left": "A", "bottom": "B", "right": "C", "top": "Y",
         "L1": ["L", "X"], "R1": ["R", "Z"], "L2": "X", "R2": "Z", "select": "Mode"
@@ -186,12 +200,11 @@
 
     "dreamcast": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Y"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top"], "delete": ["left"] },
       "mappings": {
         "n64": [{ "name": "standard", "buttons": { "A": "A", "B": "X", "Z": "L", "R": "R", "C left": "Y", "C right": "B" } }, "nominal"],
         "psx, ps2": [{ "name": "standard", "buttons": { "L1": "L", "R1": "R" } }, "transposed"],
         "3ds": [{ "name": "nominal", "buttons": { "A": "A", "B": "B", "X": "X", "Y": "Y", "L": "L", "R": "R" } }],
-        "megadrive, segacd, 32x": ["positional", "nominal"],
         "saturn": [{ "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "R", "X": "X", "Y": "Y", "Z": "L" } }]
       }
     },
@@ -199,7 +212,7 @@
     "wii": {
       "base": "standard",
       "ui": {
-        "confirm": ["2", "A"], "finish": ["+"], "cancel": ["1", "B"], "alt": ["-"],
+        "confirm": ["2", "A"], "finish": ["+"], "cancel": ["1", "B"], "alt": ["-"], "delete": [],
         "up": ["D-pad right"], "down": ["D-pad left"], "left": ["D-pad up"], "right": ["D-pad down"]
       },
       "positions": {
@@ -209,6 +222,7 @@
       "mappings": {
         "*": ["positional", "nominal"],
         "wii": [{ "name": "original", "buttons": { "A": "A", "B": "B", "1": "1", "2": "2", "-": "-", "+": "+", "D-pad": "D-pad" } }],
+        "wiisideways": [{ "name": "original", "buttons": { "1": "1", "2": "2", "A": "A", "B": "B", "-": "-", "+": "+" } }],
         "nes, fds, gb, pokemini, lynx, ws": [{ "name": "sideways", "buttons": { "B": "1", "A": "2" } }],
         "gba, vb": [{ "name": "sideways", "buttons": { "B": "1", "A": "2", "L": "A", "R": "B" } }],
         "sms, gg, sg1000, a7800": [{ "name": "sideways", "buttons": { "1": "1", "2": "2" } }],
@@ -222,7 +236,7 @@
     },
     "wiinunchuk": {
       "base": "standard",
-      "ui": { "confirm": ["A"], "finish": ["+"], "cancel": ["B"], "alt": ["-"] },
+      "ui": { "confirm": ["A"], "finish": ["+"], "cancel": ["B"], "alt": ["-"], "delete": ["C"] },
       "positions": {
         "bottom": "A", "left": "B", "right": "D-pad right", "top": "D-pad up",
         "L1": "Z", "R1": "C", "L2": "1", "R2": "2", "select": "-", "start": "+",
@@ -236,7 +250,9 @@
         "pce": [{ "name": "standard", "buttons": { "II": "B", "I": "A" } }],
         "megadrive, segacd, 32x, saturn, 3do": [{ "name": "standard", "buttons": { "A": "B", "B": "A", "C": "C" } }],
         "n64": [{ "name": "standard", "buttons": { "A": "A", "B": "B", "Z": "Z", "R": "C", "L": "-", "C": "D-pad" } }],
-        "wii": [{ "name": "original", "buttons": { "A": "A", "B": "B", "1": "1", "2": "2", "-": "-", "+": "+", "D-pad": "D-pad" } }]
+        "wii": [{ "name": "original", "buttons": { "A": "A", "B": "B", "1": "1", "2": "2", "-": "-", "+": "+", "D-pad": "D-pad" } }],
+        "wiinunchuk": [{ "name": "original", "buttons": { "A": "A", "B": "B", "1": "1", "2": "2", "-": "-", "+": "+", "C": "C", "Z": "Z", "D-pad": "D-pad" } }],
+        "wiisideways": [{ "name": "standard", "buttons": { "2": "A", "1": "B", "A": "C", "B": "Z" } }]
       }
     }
   }

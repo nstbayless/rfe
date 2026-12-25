@@ -1,9 +1,9 @@
-//! Which of the player's buttons does what: on an emulated pad, and in zanzodo's own menus.
+//! Which of the player's buttons does what: on an emulated pad, and in rfe's own menus.
 //!
-//! What is particular to a gamepad is in a file, mappings.json. The one that comes with zanzodo is
+//! What is particular to a gamepad is in a file, mappings.json. The one that comes with rfe is
 //! `SHIPPED`; what is in the player's own goes before it. `assets/gamepads/README.md` describes it.
 //! Anything a file leaves open is worked out here, and what cannot be done well gets a warning.
-use crate::input::{Kind, Layout, Model, Source, KEYS, TARGETS};
+use crate::input::{Faces, Kind, Layout, Model, Source, KEYS, TARGETS};
 use crate::sdl::{Axis, Button};
 use crate::setup::{known_buttons, PadType, Setup, WAYS};
 use serde_json::{json, Map, Value};
@@ -21,15 +21,15 @@ pub struct Mapping {
     pub warnings: Vec<String>,
 }
 
-/// In the files, a Mega Drive's pad with only A, B and C; without it, the system's own list counts.
-const THREE_BUTTONS: &str = "megadrive3";
+/// What the files can say apart from systems: see `PadType::list`
+const SPECIAL: [&str; 4] = ["megadrive3", "wiisideways", "wiiclassic", "wiinunchuk"];
 
 /// The one a player made in the program (see `setup::Layouts`)
 pub const CUSTOM: &str = mark!("custom");
-/// What the others that zanzodo makes are called. They have these names in mappings.json too.
+/// What the others that rfe makes are called. They have these names in mappings.json too.
 pub const NAMES: [&str; 4] = [mark!("standard"), mark!("nominal"), mark!("positional"), mark!("transposed")];
 
-/// zanzodo's own menus. Of several, the first is the one to be shown.
+/// rfe's own menus. Of several, the first is the one to be shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Controls {
     pub confirm: Vec<Source>,
@@ -38,6 +38,8 @@ pub struct Controls {
     pub cancel: Vec<Source>,
     /// Whatever else there is to do, like customizing a layout; with Start, the pause menu
     pub alt: Vec<Source>,
+    /// To delete with. Those with too few buttons have none, and `alt` does it there.
+    pub delete: Vec<Source>,
     /// Up, down, left, right
     pub ways: [Vec<Source>; 4],
 }
@@ -104,7 +106,7 @@ fn mistakes(own: &Map<String, Value>) -> Vec<String> {
             found.push(t!("unknown “{part}” in “{key}”", part, key));
         }
         for (systems, list) in pad.get("mappings").and_then(Value::as_object).into_iter().flatten() {
-            for system in names(systems).filter(|s| !["*", THREE_BUTTONS].contains(s) && !gamechecker::systems::SYSTEMS.iter().any(|k| k.id == *s)) {
+            for system in names(systems).filter(|s| *s != "*" && !SPECIAL.contains(s) && !gamechecker::systems::SYSTEMS.iter().any(|k| k.id == *s)) {
                 found.push(t!("unknown system “{system}”", system));
             }
             for one in each(list) {
@@ -248,6 +250,7 @@ impl Book {
             finish: list("finish").unwrap_or_default(),
             cancel: list("cancel").unwrap_or_default(),
             alt: list("alt").unwrap_or_default(),
+            delete: list("delete").unwrap_or_default(),
             ways: [
                 way("up", Button::DPadUp, Axis::LeftY, true), way("down", Button::DPadDown, Axis::LeftY, false),
                 way("left", Button::DPadLeft, Axis::LeftX, true), way("right", Button::DPadRight, Axis::LeftX, false),
@@ -270,6 +273,10 @@ pub fn kind_for(ids: (u16, u16)) -> Option<Kind> {
 /// Is it worth a warning if there is no button for this? Not for what the core has added, nor for
 /// what most games did without.
 fn matters(system: &str, pad: &PadType, target: usize, name: &str) -> bool {
+    // Not all games want a Wii Remote moved, and none is played with Home.
+    if system == "wii" && ["Home", "Shake", "Tilt", "Pointer"].iter().any(|n| name.starts_with(n)) {
+        return false;
+    }
     let lower = name.to_lowercase();
     let extra = [
         "turbo", "difficulty", "solar", "toggle", "color", "black/white", "numpad", "reset", "rotate", "mode switch", "coin", "console", "a+b", "disk", "power",
@@ -382,7 +389,9 @@ impl Builder<'_> {
         // Some adapters make a stick of a cross.
         let real = on_pad(&left) && !model.stick_is_cross();
         let cross = cross.or((on_pad(&left) && (!real || !self.has(16))).then_some(left));
-        self.set_four(CROSSES[1], if real { Some(left) } else { cross });
+        // A cross would tilt a Wii Remote with every press.
+        let tilts = self.pad.targets.iter().any(|t| t.0 == 16 && t.1.starts_with("Tilt"));
+        self.set_four(CROSSES[1], if real { Some(left) } else { cross.filter(|_| !tilts) });
         let taken = real && cross.is_some_and(|c| c != left && c.iter().any(|s| self.layout.contains(&Some(*s))));
         self.set_four(CROSSES[0], cross.filter(|_| !taken));
         // An N64 pad's C buttons are no stick, even if an adapter says so.
@@ -507,9 +516,11 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
     let on_pad = |name: &str| pad.targets.iter().any(|t| t.1 == name);
     let on_host = |name: &str| labelled(model, name).is_some();
     let nominal = ["A", "B"].iter().all(|n| on_pad(n) && on_host(n));
-    let three = matches!(system, "megadrive" | "segacd" | "32x") && on_pad("C") && !on_pad("X");
-    let (list, written_for) = book.list(model, &[THREE_BUTTONS, system][!three as usize..]);
-    let list = if model.kind == Kind::Keyboard || pad.aims { vec!["automatic".into()] } else { list };
+    let (list, written_for) = book.list(model, &pad.list(system));
+    let mut list = if model.kind == Kind::Keyboard || pad.aims { vec!["automatic".into()] } else { list };
+    // What goes by where Xbox's letters are is not what a gamepad with Nintendo's should begin with.
+    let elsewhere = |one: &Value| nominal && model.faces == Faces::Bayx && one.get("letters").is_some_and(|l| l == "xbox");
+    list.sort_by_key(elsewhere);
     for one in &list {
         let words: &[&str] = match one.as_str() {
             Some("automatic") if nominal && !pad.aims => &["nominal", "positional"],
@@ -520,7 +531,8 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
                 let mut b = builder();
                 let mut warnings: Vec<String> = one.get("warning").and_then(Value::as_str).map(String::from).into_iter().collect();
                 warnings.extend(b.follow(buttons, written_for).into_iter().map(|p| format!("mappings.json: {p}")));
-                add(one.get("name").and_then(Value::as_str).unwrap_or(mark!("unnamed")), b.finish(By::Place), warnings);
+                let name = if elsewhere(one) { "transposed" } else { one.get("name").and_then(Value::as_str).unwrap_or(mark!("unnamed")) };
+                add(name, b.finish(By::Place), warnings);
                 continue;
             }
         };
@@ -621,8 +633,8 @@ pub fn everything() -> String {
         let model: Model = kind.into();
         let labels = |list: &[Source]| -> Vec<&str> { list.iter().map(|s| s.label(model)).collect() };
         let mut systems = Map::new();
-        for entry in gamechecker::systems::SYSTEMS.iter().map(|s| s.id.as_str()).chain([THREE_BUTTONS]) {
-            let (system, pads) = if entry == THREE_BUTTONS { ("megadrive", vec![vec![(257, "MD Joypad 3 Button".to_string())]]) } else { (entry, Vec::new()) };
+        for entry in gamechecker::systems::SYSTEMS.iter().map(|s| s.id.as_str()).chain(["megadrive3"]) {
+            let (system, pads) = if entry == "megadrive3" { ("megadrive", vec![vec![(257, "MD Joypad 3 Button".to_string())]]) } else { (entry, Vec::new()) };
             let pad = Setup::new(system, "", &[], &pads).ports[0][0].clone();
             let list: Vec<Value> = mappings(system, model, &pad, None).0.into_iter().map(|m| {
                 let mut buttons = Map::new();
@@ -649,7 +661,7 @@ pub fn everything() -> String {
         }
         let ui = book.ui(model);
         pads.insert(kind.id().into(), json!({
-            "ui": { "confirm": labels(&ui.confirm), "finish": labels(&ui.finish), "cancel": labels(&ui.cancel), "alt": labels(&ui.alt) },
+            "ui": { "confirm": labels(&ui.confirm), "finish": labels(&ui.finish), "cancel": labels(&ui.cancel), "alt": labels(&ui.alt), "delete": labels(&ui.delete) },
             "mappings": systems,
         }));
     }
@@ -695,6 +707,19 @@ mod tests {
         assert_eq!(on("snes", Xbox360, &m[0], &["A", "B", "X", "Y"]), ["A", "B", "X", "Y"]);
         let m = all("megadrive", SwitchPro);
         assert_eq!(on("megadrive", SwitchPro, &m[0], &["A", "B", "X", "Y", "C", "Z"]), ["A", "B", "X", "Y", "L", "R"]);
+        for kind in [Standard, Xbox, Xbox360, XboxOne, Steam2, Dreamcast] {
+            let m = all("megadrive", kind);
+            assert_eq!(names(&m), ["standard", "nominal"], "{kind:?}");
+            let shoulders = if kind == Dreamcast { ["L", "R"] } else { [Button::LeftShoulder, Button::RightShoulder].map(|b| Source::Button(b).label(kind.into())) };
+            assert_eq!(on("megadrive", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "X", shoulders[0], "Y", shoulders[1]], "{kind:?}");
+        }
+        // Nintendo's: also as on an Xbox gamepad
+        for kind in [SwitchPro, WiiUPro, Snes, JoyConPair] {
+            assert_eq!(names(&all("megadrive", kind)), ["nominal", "transposed"], "{kind:?}");
+        }
+        assert_eq!(on("megadrive", SwitchPro, &all("megadrive", SwitchPro)[1], &["A", "B", "X", "Y", "C", "Z"]), ["B", "A", "L", "X", "Y", "R"]);
+        assert_eq!(all("megadrive", SwitchPro)[1].layout, all("megadrive", Xbox360)[0].layout);
+        assert_eq!(names(&all("megadrive", Ps5)), ["standard", "transposed"]);
         // PlayStation on either side: by place
         let m = all("snes", Ps5);
         assert_eq!((names(&m), on("snes", Ps5, &m[0], &["B"])), (vec!["standard", "transposed"], vec!["Cross"]));
@@ -826,6 +851,31 @@ mod tests {
         assert_eq!(book.ui(Kind::Ps5.into()).finish, [Source::Button(Button::Start)]);
     }
 
+    /// Where the buttons of a Wii Remote held sideways are, on other gamepads
+    #[test]
+    fn sideways_remotes() {
+        let types = [(1, "WiiMote (upright)"), (513, "WiiMote (sideways)"), (769, "WiiMote + Nunchuk"), (1025, "WiiMote + Classic Controller"), (1281, "WiiMote + Classic Controller Pro"), (1537, "GameCube Controller"), (2049, "WiiMote + MotionPlus (sideways)")];
+        let types: Vec<_> = types.iter().map(|t| (t.0, t.1.to_string())).collect();
+        let setup = Setup::new("wii", "", &[], &[types]);
+        let on = |kind: Kind, at: usize, names: &[&str]| -> Vec<&'static str> {
+            let pad = &setup.ports[0][at];
+            let all = mappings("wii", kind.into(), pad, None).0;
+            assert!(all.iter().all(|m| !m.warnings.iter().any(|w| w.contains("mappings.json"))), "{kind:?} {at} {:?}", all[0].warnings);
+            names.iter().map(|n| all[0].layout[pad.targets.iter().find(|t| t.1 == *n).unwrap().0].first().map_or("-", |s| s.label(kind.into()))).collect()
+        };
+        for at in [1, 6] {
+            assert_eq!(on(Kind::Xbox360, at, &["1", "2", "A", "B"]), ["B", "A", "X", "Y"]);
+            for kind in [Kind::SwitchPro, Kind::Snes] {
+                assert_eq!(on(kind, at, &["1", "2", "A", "B"]), ["A", "B", "Y", "X"], "{kind:?}");
+            }
+            assert_eq!(on(Kind::Wii, at, &["1", "2", "A", "B", "D-pad up"]), ["1", "2", "A", "B", "D-pad right"]);
+        }
+        assert_eq!(on(Kind::Wii, 0, &["1", "2", "A", "B", "D-pad up"]), ["1", "2", "A", "B", "D-pad up"]);
+        assert_eq!(on(Kind::WiiNunchuk, 2, &["A", "B", "C", "Z", "1", "-", "Stick up"]), ["A", "B", "C", "Z", "1", "-", "Stick up"]);
+        assert_eq!(on(Kind::Xbox360, 3, &["A", "B", "ZL", "L"]), ["A", "B", "LB", "LT"]);
+        assert_eq!(on(Kind::GameCube, 5, &["A", "B", "X", "Y"]), ["A", "B", "X", "Y"]);
+    }
+
     #[test]
     fn menus() {
         let ui = |kind: Kind| book().ui(kind.into());
@@ -836,6 +886,20 @@ mod tests {
             let ui = ui(kind);
             assert!(!ui.confirm.is_empty() && ui.finish == [Source::Button(Button::Start)] && !ui.cancel.is_empty() && !ui.alt.is_empty(), "{kind:?}");
             assert!(!ui.confirm.iter().any(|s| ui.cancel.contains(s) || ui.alt.contains(s)) && !ui.cancel.iter().any(|s| ui.alt.contains(s)), "{kind:?}");
+        }
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Keyboard) {
+            let ui = ui(kind);
+            let others = [&ui.confirm, &ui.finish, &ui.cancel, &ui.alt].into_iter().chain(&ui.ways);
+            assert!(!others.flatten().any(|s| ui.delete.contains(s)), "{kind:?}");
+        }
+        assert_eq!([Kind::Xbox360, Kind::Ps5, Kind::SwitchPro, Kind::Snes].map(|k| ui(k).delete), [(); 4].map(|_| vec![Source::Button(Button::West)]));
+        assert!(ui(Kind::Nes).delete.is_empty() && !ui(Kind::GameCube).delete.is_empty() && !ui(Kind::N64).delete.is_empty() && !ui(Kind::WiiNunchuk).delete.is_empty());
+        // Also where the top button is not Y
+        let mut nintendo = Model::from(Kind::Standard);
+        nintendo.faces = Faces::Bayx;
+        for model in [Kind::Standard.into(), nintendo, Kind::SwitchPro.into(), Kind::Snes.into()] {
+            let ui = book().ui(model);
+            assert_eq!((ui.alt[0], ui.delete[0]), (Source::Button(Button::North), Source::Button(Button::West)), "{model:?}");
         }
         // By number, as SDL counts
         let (book, _) = with(r#"{"gamepads": {"ps4": {"ui": {"confirm": [1, "Options"], "cancel": 0}}}}"#, Kind::Ps4.into(), "nes");

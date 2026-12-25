@@ -8,10 +8,11 @@ use std::time::SystemTime;
 /// While a shader is chosen or adjusted, it moves in the background this often.
 const PREVIEW: Duration = Duration::from_millis(180);
 
-const MAIN: [(&str, &str); 9] = [
+const MAIN: [(&str, &str); 10] = [
     (mark!("Resume"), ""),
     (mark!("Save State"), mark!("Save to a slot")),
     (mark!("Load State"), mark!("Load from a slot")),
+    (mark!("Achievements"), mark!("RetroAchievements")),
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Shader"), mark!("Display filters")),
@@ -21,7 +22,7 @@ const MAIN: [(&str, &str); 9] = [
 ];
 
 /// "5 minutes ago"
-fn ago(then: SystemTime) -> String {
+pub(super) fn ago(then: SystemTime) -> String {
     let seconds = then.elapsed().unwrap_or_default().as_secs();
     match seconds {
         0..=59 => t!("Just now").into(),
@@ -113,16 +114,17 @@ impl Qt {
     fn backdrop(&mut self, moving: bool) {
         let (Some(menu), Some(video)) = (&mut self.menu, &mut self.video) else { return };
         let mut size = (1, 1);
-        unsafe { zq_menu_size(&mut size.0, &mut size.1) };
+        unsafe { rfq_menu_size(&mut size.0, &mut size.1) };
         let s = state();
         match video.snapshot(&Picture::of(&s, &s.frame, false), size, !moving) {
-            Ok(rgba) => menu.set_backdrop(Some((rgba, size))),
+            Ok(rgba) => menu.set_game_backdrop(rgba, size),
             Err(e) => eprintln!("{e}"),
         }
     }
 
-    fn show_place(&mut self, game: &dyn Game, place: &Place, line: usize, problem: &str) {
+    fn show_place(&mut self, game: &mut dyn Game, place: &Place, line: usize, problem: &str) {
         let system = game.system().to_string();
+        let problem = if problem.is_empty() && crate::stream::is_cut_off() { t!("Disc streaming: server connection lost") } else { problem };
         let mut subtitle: String;
         let mut text = "";
         let (mut turns, mut beside) = (false, false);
@@ -130,7 +132,13 @@ impl Qt {
             Place::Main => {
                 subtitle = t!("Paused").into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
-                self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), if name == "Shader" { &shader } else { "" }, crate::text::of(note))).collect()
+                let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
+                let value = |name| match name {
+                    "Shader" => shader.as_str(),
+                    "Achievements" => &status,
+                    _ => "",
+                };
+                self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), crate::text::of(note))).collect()
             }
             Place::Save | Place::Load => {
                 subtitle = if *place == Place::Save { t!("Save State") } else { t!("Load State") }.into();
@@ -178,22 +186,16 @@ impl Qt {
                 lines
             }
             Place::Settings => {
-                subtitle = t!("Settings").into();
-                let saved = !self.secrets.get(RETROACHIEVEMENTS).is_empty();
-                let mut lines = vec![Line::new(t!("RetroAchievements API key"), "", if saved { t!("Set") } else { t!("Not set") })];
-                if saved {
-                    lines.push(Line::new(t!("Clear API key"), "", t!("Delete the stored key")));
-                }
-                lines
+                (subtitle, turns) = ("RetroAchievements".into(), true);
+                self.ra_lines().into_iter().map(|l| Line::new(l.name, l.value, l.note)).collect()
             }
-            Place::Key => {
-                if let Some(menu) = &mut self.menu {
-                    menu.show(&Page {
-                        title: t!("RetroAchievements API key"), subtitle: t!("From retroachievements.org/settings"), keyboard: true, ..Default::default()
-                    });
-                }
-                return;
+            Place::Reset | Place::Exit => {
+                let (question, name) = if *place == Place::Reset { (t!("Reset the game?"), t!("Reset")) } else { (t!("Exit the game?"), t!("Exit Game")) };
+                (subtitle, text) = (question.into(), t!("Unsaved progress will be lost."));
+                vec![Line::new(t!("Cancel"), "", ""), Line::new(name, "", "")]
             }
+            // Has pages of its own
+            Place::Achievements => return,
         };
         self.answers.clear();
         if self.menu.is_none() {
@@ -202,8 +204,8 @@ impl Qt {
             let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
             let button = if *place == Place::Shaders { t!("Use") } else if turns { t!("Next Value") } else { t!("Choose") };
             self.show(&format!("{}\n{subtitle}", self.title), text, problem, items, Some(button));
-            unsafe { zq_turns(turns) };
-            unsafe { zq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
+            unsafe { rfq_turns(turns) };
+            unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
             let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
@@ -213,8 +215,8 @@ impl Qt {
 
     /// The desktop window has its settings in a window of their own.
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        let desktop = self.menu.is_none();
-        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings"))
+        let (desktop, achieving) = (self.menu.is_none(), self.achieving);
+        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings" || !achieving && l.0 == "Achievements"))
     }
 
     pub(super) fn save_key(&mut self, key: &str) -> Result<(), String> {
@@ -236,6 +238,7 @@ impl Qt {
                     let states = game.states();
                     Step::Show(Place::Load, (0..states.len()).max_by_key(|i| (states[*i], std::cmp::Reverse(*i))).unwrap_or(0))
                 }
+                "Achievements" => Step::Show(Place::Achievements, line),
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Shader" => {
@@ -243,8 +246,8 @@ impl Qt {
                     Step::Show(Place::Shaders, self.shaders.list(&system).iter().position(|e| now.as_ref() == Some(&e.id)).map_or(0, |i| i + 1))
                 }
                 "Settings" => Step::Show(Place::Settings, 0),
-                "Reset" => Step::Leave(After::Reset),
-                "Exit Game" => Step::Quit,
+                "Reset" => Step::Show(Place::Reset, 0),
+                "Exit Game" => Step::Show(Place::Exit, 0),
                 _ => Step::Leave(After::Resume),
             },
             Place::Save => {
@@ -272,6 +275,9 @@ impl Qt {
                 match shown.get(line - categories.len()) {
                     Some(option) => {
                         let new = turned(option, &state().option_value(&option.key), turn.unwrap_or(true));
+                        if game.achievements().is_some_and(|s| !s.allows(&option.key, &new)) {
+                            return Err(t!("Not allowed in hardcore mode.").into());
+                        }
                         state().choose_option(&option.key, Some(&new));
                         self.settings.set_option(game.core(), &option.key, Some(&new))?;
                     }
@@ -323,12 +329,16 @@ impl Qt {
                 }
                 Step::Show(Place::Shader, line)
             }
-            Place::Settings if line == 0 => Step::Show(Place::Key, 0),
             Place::Settings => {
-                self.save_key("")?;
-                Step::Show(Place::Settings, 0)
+                if let Some(what) = self.ra_lines().get(line).map(|l| l.what).filter(|w| turn.is_none() || w.turns()) {
+                    self.change_ra(what)?;
+                }
+                Step::Show(Place::Settings, line)
             }
-            Place::Key => Step::Show(Place::Settings, 0),
+            Place::Achievements => Step::Show(Place::Main, 0),
+            Place::Reset if line == 1 => Step::Leave(After::Reset),
+            Place::Exit if line == 1 => Step::Quit,
+            Place::Reset | Place::Exit => self.back(place, &Place::Main),
         })
     }
 
@@ -338,23 +348,41 @@ impl Qt {
         match place {
             Place::Options(Some(c)) => Step::Show(Place::Options(None), categories().iter().position(|k| k.0 == *c).unwrap_or(0)),
             Place::Shader => Step::Show(Place::Shaders, usize::MAX),
-            Place::Key => Step::Show(Place::Settings, 0),
             place if place == start || *place == Place::Main => Step::Leave(After::Resume),
             Place::Save => Step::Show(Place::Main, at("Save State")),
             Place::Load => Step::Show(Place::Main, at("Load State")),
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
             Place::Shaders => Step::Show(Place::Main, at("Shader")),
+            Place::Achievements => Step::Show(Place::Main, at("Achievements")),
+            Place::Reset => Step::Show(Place::Main, at("Reset")),
+            Place::Exit => Step::Show(Place::Main, at("Exit Game")),
             Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings")),
         }
     }
 
     pub(super) fn run_pause(&mut self, game: &mut dyn Game, mut start: Place) -> Choice<After> {
         let mut place = start.clone();
+        self.achieving = game.achievements().is_some();
+        self.passed_on = None;
         self.backdrop(false);
         self.show_place(game, &place, 0, "");
         let mut previewed = Instant::now();
         loop {
-            let events = self.poll();
+            if place == Place::Achievements {
+                self.show_achievements(game);
+                if self.passed_on.is_none() && !self.closing {
+                    if start == Place::Achievements {
+                        return Choice::Picked(After::Resume);
+                    }
+                    place = Place::Main;
+                    let line = self.main_lines().position(|l| l.0 == "Achievements").unwrap_or(0);
+                    self.show_place(game, &place, line, "");
+                }
+            }
+            let events = self.passed_on.take().unwrap_or_else(|| self.poll());
+            if let Some(session) = game.achievements() {
+                session.go_on(false);
+            }
             if events.quit {
                 return Choice::Quit;
             }
@@ -377,19 +405,13 @@ impl Qt {
                 previewed = Instant::now();
             }
             let (step, line) = match self.answer() {
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Alt | Answer::Remove(_)) => {
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Alt | Answer::Remove(_) | Answer::Text(_)) => {
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }
                 Some(Answer::Back) => (Ok(self.back(&place, &start)), 0),
                 Some(Answer::Line(n)) => (self.choose(game, &place, n, None), n),
                 Some(Answer::Turn(n, up)) => (self.choose(game, &place, n, Some(up)), n),
-                Some(Answer::Text(key)) => {
-                    // Nothing entered: nothing changed.
-                    let saved = if key.trim().is_empty() { Ok(()) } else { self.save_key(&key) };
-                    place = Place::Settings;
-                    (saved.map(|()| Step::Show(Place::Settings, 0)), 0)
-                }
             };
             match step {
                 Ok(Step::Show(next, line)) => {

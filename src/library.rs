@@ -7,8 +7,8 @@ use crate::cores::{self, write_atomic, Dirs};
 use crate::remote::{self, Address, Failure, Server};
 use crate::secrets::Secrets;
 use crate::settings::{game_key, Settings};
-use crate::warm::{Known as InLibrary, Room, Skeleton, Warm};
-use crate::tree::Tags;
+use crate::warm::{Known as InLibrary, Room, Skeleton, Visit, Warm};
+use crate::tree::{launch, Date, Tags};
 use gamechecker::{names, readers, systems, Checker};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,6 +26,8 @@ pub struct Entry {
     pub tags: Tags,
     /// "USA", "Japan, Rev 1"
     pub release: String,
+    /// When it came out there
+    pub year: Option<u16>,
     /// Which disc of a game it is
     pub disc: Option<u32>,
     /// Where its box may be found, the best first
@@ -41,9 +43,16 @@ struct Found {
     version: u64,
     done: usize,
     total: usize,
-    /// Which stage it is at, of how many, and how far the listing of its folders is; 1: over
+    /// Which stage it is at, of how many, whether its folders are being listed, and how far that is or got
     stage: (usize, usize),
+    listing: bool,
     listed: f64,
+    /// Folders that were listed, of those known of, and what the listing is at, for the user
+    visited: usize,
+    discovered: usize,
+    /// The games folder that they are in
+    top: String,
+    at: String,
     /// `done` and `total` before this stage
     before: (usize, usize),
     finished: bool,
@@ -54,33 +63,52 @@ struct Found {
 }
 
 /// How far a search is
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Progress {
     /// Files that were looked at, of so many
     pub done: usize,
     pub all: usize,
     /// Folders are being listed.
     pub listing: bool,
+    /// What the listing is at
+    pub at: String,
     /// Of everything, from 0 to 1. That is no more than a guess.
     pub part: f64,
 }
 
 impl Progress {
     pub fn text(&self) -> String {
-        if self.listing || self.all == 0 { t!("Scanning folders…").into() } else { t!("Scanning file {n} of {all}", n = (self.done + 1).min(self.all), all = self.all) }
+        if self.listing && !self.at.is_empty() {
+            self.at.clone()
+        } else if self.listing || self.all == 0 {
+            t!("Scanning folders…").into()
+        } else {
+            t!("Scanning file {n} of {all}", n = (self.done + 1).min(self.all), all = self.all)
+        }
     }
 }
 
-/// How much of the bar is for listing a stage's folders
+/// The end of a path, short enough for a line with other things in it
+fn end_of(path: &str) -> String {
+    const LONGEST: usize = 48;
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let end = parts[parts.len().saturating_sub(2)..].join("/");
+    let long = end.chars().count();
+    if long <= LONGEST { end } else { format!("…{}", end.chars().skip(long - LONGEST + 1).collect::<String>()) }
+}
+
+/// How much of the bar is for listing a stage's folders, at the most
 const LISTING: f64 = 0.1;
 
 impl Found {
     fn progress(&self) -> Progress {
-        let listing = self.listed < 1.0;
+        let listing = self.listing;
         let (done, all) = (self.done - self.before.0, self.total - self.before.1);
         let files = if listing { 0.0 } else if all == 0 { 1.0 } else { done as f64 / all as f64 };
-        let part = (self.stage.0 as f64 + LISTING * self.listed + (1.0 - LISTING) * files) / self.stage.1.max(1) as f64;
-        Progress { done: self.done, all: self.total, listing, part: part.min(1.0) }
+        // The files go on from where the listing got.
+        let listed = LISTING * self.listed;
+        let part = (self.stage.0 as f64 + listed + (1.0 - listed) * files) / self.stage.1.max(1) as f64;
+        Progress { done: self.done, all: self.total, listing, at: self.at.clone(), part: part.min(1.0) }
     }
 
     fn note(&mut self, line: String) {
@@ -89,6 +117,28 @@ impl Found {
             self.log.pop_front();
         }
         self.log.push_back(line);
+    }
+
+    fn visit(&mut self, visit: Visit) {
+        match visit {
+            Visit::Top(folder, inside) => {
+                self.top = folder.into();
+                self.visited += 1;
+                self.discovered += 1 + inside;
+            }
+            Visit::Folder(folder, inside) => {
+                self.visited += 1;
+                self.discovered += inside;
+                self.at = t!("Scanning directory {n} of {all} discovered", n = self.visited, all = self.discovered);
+                // By the slash at its end this is known as a folder.
+                self.note(format!("{}/", folder.strip_prefix(&self.top).unwrap_or(folder).trim_matches('/')));
+            }
+            Visit::Closed(folder, e) => {
+                self.visited += 1;
+                self.note(format!("! {folder}: {e}"));
+            }
+            Visit::Sheet(file) => self.at = t!("Reading {file}", file = end_of(file)),
+        }
     }
 
     fn problem(&mut self, text: String) {
@@ -124,6 +174,14 @@ pub const EDITS: [(&str, &str, &str); 5] = [
 ];
 
 impl Entry {
+    /// "Japan - 1998". If it is not known when it came out there, the year is that of the first release.
+    pub fn released(&self) -> String {
+        let year = self.year.or(self.tags.date.map(|d| d.0)).map(|y| y.to_string());
+        // One for the Pokémon Mini was on a GameCube disc.
+        let release = self.release.split(", ").map(|r| if r == "GameCube" { t!("via {console}", console = r) } else { r.into() }).collect::<Vec<_>>().join(", ");
+        [Some(release).filter(|r| !r.is_empty()), year].into_iter().flatten().collect::<Vec<_>>().join(" - ")
+    }
+
     pub fn shown(&self, what: &str) -> String {
         match what {
             "title" => self.tags.title.clone(),
@@ -158,20 +216,60 @@ pub enum Scan {
     Asked,
     /// In the background, and what has changed is told at the end
     Quiet,
-    /// It was done already since zanzodo was started. (Unless nothing is known yet)
+    /// It was done already since rfe was started. (Unless nothing is known yet)
     Never,
 }
 
 /// A search has got to its end in this process.
 pub static FINISHED: AtomicBool = AtomicBool::new(false);
 /// This variable tells the next process so.
-pub const SCANNED: &str = "ZANZODO_SCANNED";
+pub const SCANNED: &str = "RFE_SCANNED";
 
+
+/// A search was begun and neither ended nor was cancelled, in this process or the one before.
+static UNFINISHED: AtomicBool = AtomicBool::new(false);
+/// This variable tells the next process so.
+pub const SCANNING: &str = "RFE_SCANNING";
+/// The one that goes on while a game is prepared
+static MEANWHILE: Mutex<Option<Library>> = Mutex::new(None);
+
+pub fn is_unfinished() -> bool {
+    UNFINISHED.load(Relaxed)
+}
+
+/// Each game has a process of its own, which goes on with what the main screen's had begun, until `rest`.
+pub fn go_on(dirs: &Dirs) {
+    if std::env::var_os(SCANNING).is_some() {
+        tidy_up(dirs);
+        let folders = Settings::new(dirs.settings.clone()).folders();
+        *MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Library::search(dirs.clone(), folders, Scan::Quiet));
+    }
+}
+
+/// The game runs, and has the machine for itself.
+pub fn rest() {
+    drop(MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()).take());
+}
 
 /// Dropping it stops the search.
 pub struct Library {
     found: Arc<Mutex<Found>>,
     stop: Arc<AtomicBool>,
+}
+
+pub struct Glance {
+    found: Arc<Mutex<Found>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Glance {
+    pub fn is_running(&self) -> bool {
+        !self.found.lock().unwrap_or_else(|e| e.into_inner()).finished
+    }
+
+    pub fn is_complete(&self) -> bool {
+        !self.stop.load(Relaxed) && !self.is_running()
+    }
 }
 
 /// The format of library.json, and of what is taken from the databases
@@ -183,6 +281,7 @@ const KEEP: Duration = Duration::from_secs(10);
 impl Library {
     pub fn search(dirs: Dirs, folders: Vec<PathBuf>, scan: Scan) -> Library {
         let (found, stop) = (Arc::new(Mutex::new(Found::default())), Arc::new(AtomicBool::new(false)));
+        UNFINISHED.store(scan != Scan::Never, Relaxed);
         let shared = (found.clone(), stop.clone());
         std::thread::spawn(move || {
             run(&dirs, &folders, scan, &shared.0, &shared.1);
@@ -212,18 +311,24 @@ impl Library {
 
     /// Has it got to its end?
     pub fn is_complete(&self) -> bool {
-        !self.stop.load(Relaxed) && self.progress().is_none()
+        self.glance().is_complete()
+    }
+
+    /// To see how it is from elsewhere. The search ends with the `Library`, not with this.
+    pub fn glance(&self) -> Glance {
+        Glance { found: self.found.clone(), stop: self.stop.clone() }
     }
 
     /// Ends the search. What it has found stays.
     pub fn cancel(&self) {
+        UNFINISHED.store(false, Relaxed);
         self.stop.store(true, Relaxed);
     }
 
     /// What went wrong since the last call
     pub fn problems(&self) -> Vec<String> {
         let problems = std::mem::take(&mut self.found.lock().unwrap_or_else(|e| e.into_inner()).problems);
-        problems.iter().for_each(|p| eprintln!("zanzodo: {p}"));
+        problems.iter().for_each(|p| eprintln!("rfe: {p}"));
         problems
     }
 
@@ -271,20 +376,24 @@ fn candidate(path: &Path) -> bool {
     ["zip", "7z"].contains(&ext.as_str()) || readers::DISC_EXTS.contains(&ext.as_str()) || systems::by_file(&name, &mut |n| readers::Source::read_at(&readers::FileSrc(path.into()), 0, n)).0.is_some()
 }
 
-/// Playlists stand for the discs they name.
-fn files(folder: &Path, candidate: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = readers::walk_roms(folder, &[]).into_iter().map(|p| folder.join(p)).filter(|p| p.is_file() && candidate(p)).collect();
+/// Playlists stand for the discs they name. `visit` is told of each folder.
+fn files(folder: &Path, candidate: &dyn Fn(&Path) -> bool, visit: &dyn Fn(Visit)) -> Vec<PathBuf> {
     let mut playlists = Vec::new();
     let mut stack = vec![folder.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let before = stack.len();
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             match e.file_type() {
                 Ok(t) if t.is_dir() => stack.push(e.path()),
                 Ok(_) if readers::ext_of(&e.file_name().to_string_lossy()) == "m3u" => playlists.push(e.path()),
                 _ => {}
             }
         }
+        let inside = stack.len() - before;
+        let name = dir.to_string_lossy();
+        visit(if dir == folder { Visit::Top(&name, inside) } else { Visit::Folder(&name, inside) });
     }
+    let mut all: Vec<PathBuf> = readers::walk_roms(folder, &[]).into_iter().map(|p| folder.join(p)).filter(|p| p.is_file() && candidate(p)).collect();
     let named: HashSet<PathBuf> = playlists.iter().flat_map(|p| in_playlist(p)).collect();
     playlists.retain(|p| !in_playlist(p).is_empty());
     all.retain(|p| !named.contains(p));
@@ -307,6 +416,11 @@ pub fn known_of(dirs: &Dirs, path: &Path) -> InLibrary {
     })
 }
 
+/// A game as it was recognised
+pub fn entry_of(dirs: &Dirs, path: &Path) -> Option<Entry> {
+    load(&dirs.cache.join("library.json")).remove(path)?.entry
+}
+
 /// A folder on a server during a search
 struct Remote {
     address: Address,
@@ -323,6 +437,9 @@ const SMALL: u64 = 4_000_000;
 /// the end, where archives have their list of files. More of it is only read if that was not enough:
 /// a connection may well be a thousand times slower than a disk.
 const ENDS: [(u64, u64); 2] = [(256 << 10, 64 << 10), (2 << 20, 512 << 10)];
+/// The first look at a small one, if it is one file: that may have a header with the game's name. All of it is read
+/// after the others have been looked at.
+const HEADER: (u64, u64) = gamechecker::identify::QUICK;
 /// So many files of a disc are looked into: a GD-ROM's third is the one with the game.
 const FILES: usize = 5;
 
@@ -330,27 +447,42 @@ type There = Vec<(PathBuf, String)>;
 
 impl Remote {
     /// With which files there are, and the folders that cannot be read
-    fn walk(dirs: &Dirs, folder: &Path, stop: &AtomicBool, at: &dyn Fn(f64)) -> Result<(Remote, There, Vec<PathBuf>), String> {
+    fn walk(dirs: &Dirs, folder: &Path, stop: &AtomicBool, at: &dyn Fn(f64), visit: &dyn Fn(Visit)) -> Result<(Remote, There, Vec<PathBuf>, Firmware), String> {
         let address = Address::of(folder).ok_or_else(|| t!("Invalid server address: {folder}", folder = folder.display()))?;
         let settings = Settings::new(dirs.settings.clone());
         let failed = |e: Failure| format!("{}: {e}", address.server());
         let mut server = remote::connect(&address, &Secrets { path: dirs.secrets.clone() }, &settings, None).map_err(|e| e.explain(&address))?;
         let mut skeleton = Skeleton::new(dirs).map_err(failed)?;
-        let closed = skeleton.list_all(server.as_mut(), &address.path, &|| stop.load(Relaxed), at).map_err(failed)?;
+        let closed = skeleton.list_all(server.as_mut(), &address.path, &|| stop.load(Relaxed), at, visit).map_err(failed)?;
         let there = files(&skeleton.local(&address.path), &|p| {
             let name = p.to_string_lossy();
             let ext = readers::ext_of(&name);
             ["zip", "7z"].contains(&ext.as_str()) || readers::DISC_EXTS.contains(&ext.as_str()) || systems::could_be_game(&name)
-        });
-        let there = there.iter().filter_map(|p| skeleton.remote(p)).filter_map(|p| Some((address.at(&p).to_path(), skeleton.items.get(&p)?.signature()))).collect();
+        }, &|_| ());
+        let bios: Firmware = skeleton.items.iter().filter(|(p, i)| crate::bios::is_known(Path::new(p), || i.size)).map(|(p, i)| (address.at(p).to_path(), i.size)).collect();
+        let there: There = there.iter().filter_map(|p| skeleton.remote(p)).filter_map(|p| Some((address.at(&p).to_path(), skeleton.items.get(&p)?.signature()))).filter(|f| !bios.iter().any(|b| b.0 == f.0)).collect();
         let closed = closed.iter().map(|p| address.at(p).to_path()).collect();
         let warm = Warm::new(dirs, settings.cache_limits());
         let room = warm.room();
-        Ok((Remote { address, server, skeleton, warm, room }, there, closed))
+        Ok((Remote { address, server, skeleton, warm, room }, there, closed, bios))
     }
 
     fn is_warm(&self, path: &Path) -> bool {
         Address::of(path).is_some_and(|a| self.skeleton.items.get(&a.path).is_some_and(|i| self.warm.has(&a, i)))
+    }
+
+    /// Which of these games are here, but not as they are there now
+    fn updates(&mut self, there: &There) -> Vec<crate::updates::Found> {
+        let mut found = Vec::new();
+        for (game, _) in there.iter().filter(|f| self.warm.is_here(&f.0)) {
+            let Some(address) = Address::of(game) else { continue };
+            // If the connection is lost, the next search will tell.
+            let parts = self.skeleton.parts(self.server.as_mut(), &address.path).unwrap_or_default();
+            if parts.iter().any(|p| !self.warm.has_beside(game, &self.address.at(p), &self.skeleton.items[p])) {
+                found.push((game.clone(), parts.iter().map(|p| (self.address.at(p).to_path(), self.skeleton.items[p].size, self.skeleton.items[p].time)).collect()));
+            }
+        }
+        found
     }
 
     /// How much there is to a game. The parts are known after `walk`, unless they are elsewhere.
@@ -361,7 +493,8 @@ impl Remote {
     }
 
     /// As `identify`. With: was it only looked at in part? Err: with whether the connection is gone
-    fn identify(&mut self, checker: &Checker, path: &Path) -> Result<(Option<(Entry, bool)>, bool), Failure> {
+    /// `quick`: the header of a small one is enough, if it says which game it is.
+    fn identify(&mut self, checker: &Checker, path: &Path, quick: bool) -> Result<(Option<(Entry, bool)>, bool), Failure> {
         let game = Address::of(path).map(|a| a.path).unwrap_or_default();
         let parts = self.skeleton.parts(self.server.as_mut(), &game)?;
         let item = |p: &String| &self.skeleton.items[p];
@@ -384,6 +517,18 @@ impl Remote {
         }
         let size: u64 = parts.iter().map(|p| item(p).size).sum();
         let whole = size <= SMALL;
+        if let ([only], true) = (&parts[..], quick && whole && size > HEADER.0 + HEADER.1) {
+            self.skeleton.fill(self.server.as_mut(), only, Some(HEADER))?;
+            let local = self.skeleton.local(only);
+            let by_header = catch_unwind(AssertUnwindSafe(|| checker.identify_part(&local).is_ok_and(|g| g.is_by_contents())));
+            if by_header.unwrap_or(false) {
+                let found = look(&local, true);
+                if matches!(found, Ok((Some(_), _))) {
+                    self.skeleton.clear(only);
+                    return found;
+                }
+            }
+        }
         let mut found = Ok((None, true));
         for ends in if whole { vec![None] } else { ENDS.map(Some).to_vec() } {
             for part in parts.iter().take(if whole { usize::MAX } else { FILES }) {
@@ -413,13 +558,25 @@ impl Remote {
 }
 
 /// Which files are there now, and which of the folders cannot be read
-fn walk(folders: &[PathBuf]) -> (There, Vec<PathBuf>) {
+/// BIOS files with their sizes
+type Firmware = Vec<(PathBuf, u64)>;
+
+fn walk(folders: &[PathBuf], visit: &dyn Fn(Visit)) -> (There, Vec<PathBuf>, Firmware) {
     let (there, missing): (Vec<PathBuf>, Vec<PathBuf>) = folders.iter().cloned().partition(|f| f.read_dir().is_ok());
-    let mut paths: Vec<PathBuf> = there.iter().flat_map(|f| files(f, &candidate)).collect();
+    let bios = std::cell::RefCell::new(Firmware::new());
+    let size = |p: &Path| p.metadata().map_or(0, |m| m.len());
+    let wanted = |p: &Path| {
+        let is_bios = crate::bios::is_known(p, || size(p));
+        if is_bios {
+            bios.borrow_mut().push((p.into(), size(p)));
+        }
+        !is_bios && candidate(p)
+    };
+    let mut paths: Vec<PathBuf> = there.iter().flat_map(|f| files(f, &wanted, visit)).collect();
     paths.sort();
     paths.dedup();
     let signature = |p: &Path| p.metadata().map(|m| format!("{}-{}", m.len(), changed(&m))).unwrap_or_default();
-    (paths.into_iter().map(|p| { let s = signature(&p); (p, s) }).collect(), missing)
+    (paths.into_iter().map(|p| { let s = signature(&p); (p, s) }).collect(), missing, bios.take())
 }
 
 /// The folders in the order in which they are searched: those that are here at once, then each that
@@ -430,10 +587,15 @@ fn stages(folders: &[PathBuf]) -> Vec<Vec<PathBuf>> {
     [here].into_iter().chain(far.into_iter().chain(remote).map(|f| vec![f])).filter(|s| !s.is_empty()).collect()
 }
 
-fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop: &AtomicBool) {
-    let lock = || found.lock().unwrap_or_else(|e| e.into_inner());
+/// Once, before this process has anything there
+fn tidy_up(dirs: &Dirs) {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| Warm::tidy(dirs));
+}
+
+fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop: &AtomicBool) {
+    let lock = || found.lock().unwrap_or_else(|e| e.into_inner());
+    tidy_up(dirs);
     let store = dirs.cache.join("library.json");
     let mut known = load(&store);
     // Those here that cannot be read. (Games on a server are shown even if it is not there now: some
@@ -458,6 +620,30 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
     };
     // What was there the last time is shown at once.
     show(&known);
+    let mut databases = None;
+    let mut unsaved = false;
+    // From before there were dates
+    if known.values().any(|s| !s.dated) {
+        let (checker, _) = databases.get_or_insert_with(|| (crate::databases::open(dirs), stamp(dirs)));
+        if let Some(checker) = checker {
+            for seen in known.values_mut().filter(|s| !s.dated) {
+                seen.dated = true;
+                if let Some(e) = &mut seen.entry {
+                    if e.tags.date.is_none() {
+                        e.tags.date = date_of(checker, &e.tags.title, &e.system, "");
+                    }
+                    e.year = date_of(checker, &e.tags.title, &e.system, &e.release).map(|d| d.0);
+                }
+            }
+            unsaved = true;
+        }
+        if unsaved {
+            show(&known);
+            if let Err(e) = keep(&store, &known) {
+                lock().problem(t!("Cannot save the game list: {e}", e));
+            }
+        }
+    }
     let nothing_yet = lock().entries.is_empty();
     if scan == Scan::Never && !nothing_yet {
         return;
@@ -467,30 +653,34 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
     let before = known.len();
     known.retain(|p, _| folders.iter().any(|f| p.starts_with(f)));
     let (mut gone, mut new, mut all, mut again) = (before - known.len(), 0, 0, 0);
-    let mut unsaved = gone > 0;
+    unsaved = gone > 0;
     let mut broken: Vec<PathBuf> = Vec::new();
-    let mut databases = None;
     let stages = stages(folders);
     let count = stages.len();
     for (number, stage) in stages.into_iter().enumerate() {
         {
             let mut f = lock();
-            (f.stage, f.listed, f.before) = ((number, count), 0.0, (f.done, f.total));
+            (f.stage, f.listing, f.listed, f.before) = ((number, count), true, 0.0, (f.done, f.total));
+            f.at = t!("Scanning {folder}", folder = end_of(&stage[0].to_string_lossy()));
         }
         // First what has come and gone. A folder that cannot be read may only be on a disk that is not
         // connected, so what is known of it is kept.
         let mut server = None;
         stage.iter().for_each(|f| lock().note(t!("Scanning {folder}", folder = f.display())));
-        let (there, closed) = if remote::is_remote(&stage[0]) {
-            match Remote::walk(dirs, &stage[0], stop, &|part| lock().listed = part.min(0.99)) {
+        let (there, closed, bios) = if remote::is_remote(&stage[0]) {
+            match Remote::walk(dirs, &stage[0], stop, &|part| lock().listed = part, &|v| lock().visit(v)) {
                 // A disk there may only not be connected. This would forget all of its games.
-                Ok((_, there, _)) if there.is_empty() && known.keys().any(|p| p.starts_with(&stage[0])) => {
+                Ok((_, there, ..)) if there.is_empty() && known.keys().any(|p| p.starts_with(&stage[0])) => {
                     lock().problem(t!("{folder} is empty. Its games remain listed.", folder = stage[0].display()));
                     continue;
                 }
-                Ok((remote, there, closed)) => {
+                Ok((mut remote, there, closed, bios)) => {
+                    let updates = remote.updates(&there);
+                    if let Err(e) = crate::updates::set(dirs, &stage, &closed, updates) {
+                        lock().problem(e);
+                    }
                     server = Some(remote);
-                    (there, closed)
+                    (there, closed, bios)
                 }
                 Err(e) => {
                     lock().problem(e);
@@ -498,12 +688,15 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 }
             }
         } else {
-            let (there, closed) = walk(&stage);
+            let (there, closed, bios) = walk(&stage, &|v| lock().visit(v));
             closed.iter().for_each(|m| lock().problem(t!("Cannot read games folder: {folder}", folder = m.display())));
-            (there, closed)
+            (there, closed, bios)
         };
         if stop.load(Relaxed) {
             break;
+        }
+        if let Err(e) = crate::bios::set(dirs, &stage, &closed, bios) {
+            lock().problem(e);
         }
         let paths: HashSet<&PathBuf> = there.iter().map(|f| &f.0).collect();
         let before = known.len();
@@ -530,9 +723,14 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
             // A hundred cartridges take as long as one disc.
             wanted.sort_by_cached_key(|f| server.size(&f.0));
         }
+        // Of small ones on a server that were only looked at in part, what is left is read last.
+        let mut later: Vec<(PathBuf, String)> = Vec::new();
+        if let Some(server) = &mut server {
+            later.extend(there.iter().filter(|f| !wanted.iter().any(|w| w.0 == f.0) && known.get(&f.0).is_some_and(|k| k.part) && server.size(&f.0) <= SMALL).cloned());
+        }
         {
             let mut f = lock();
-            (f.total, f.listed) = (f.total + wanted.len(), 1.0);
+            (f.total, f.listing) = (f.total + wanted.len() + later.len(), false);
         }
         lock().note(t!("{all} files: {new} new or changed, {gone} removed", all = there.len(), new = wanted.len(), gone = before.saturating_sub(kept_of_before)));
         let Some(checker) = checker else {
@@ -540,13 +738,16 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
             return;
         };
         let (mut shown, mut kept) = (Instant::now(), Instant::now());
-        for (path, signature) in wanted {
+        let mut queue: VecDeque<(PathBuf, String, bool)> = wanted.into_iter().cloned().map(|(p, s)| (p, s, true)).collect();
+        queue.extend(later.into_iter().map(|(p, s)| (p, s, false)));
+        while let Some((path, signature, quick)) = queue.pop_front() {
+            let path = &path;
             if stop.load(Relaxed) {
                 break;
             }
             // A broken file may be more than a reader of some format was made for.
             let result = match &mut server {
-                Some(server) => server.identify(checker, path),
+                Some(server) => server.identify(checker, path, quick),
                 None => catch_unwind(AssertUnwindSafe(|| identify(checker, path, false))).unwrap_or_else(|_| Err(t!("invalid data").into()))
                     .map(|found| (found, false)).map_err(|text| Failure { lost: false, text }),
             };
@@ -560,7 +761,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 }
                 Err(e) => {
                     lock().note(format!("! {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
-                    eprintln!("zanzodo: {}: {e}", path.display());
+                    eprintln!("rfe: {}: {e}", path.display());
                     broken.push(path.clone());
                     if server.is_some() {
                         // That may have been the server's fault, so it is tried again the next time.
@@ -574,7 +775,11 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 Some(e) => format!("{name}: {} ({})", e.tags.title, e.tags.console),
                 None => t!("{name}: not identified", name),
             });
-            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, entry });
+            if part && quick && server.as_mut().is_some_and(|s| s.size(path) <= SMALL) {
+                queue.push_back((path.clone(), signature.clone(), false));
+                lock().total += 1;
+            }
+            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, dated: true, entry });
             unsaved = true;
             lock().done += 1;
             if live && shown.elapsed() > UPDATE {
@@ -583,7 +788,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
             }
             if kept.elapsed() > KEEP {
                 if let Err(e) = keep(&store, &known) {
-                    eprintln!("zanzodo: {e}");
+                    eprintln!("rfe: {e}");
                 }
                 kept = Instant::now();
             }
@@ -614,15 +819,16 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
             more => t!("Cannot read {file} and {more} more", file, more),
         });
     }
-    if std::env::var_os("ZANZODO_VERBOSE").is_some() {
-        eprintln!("zanzodo: games: {all} files, {new} new, {again} looked at again, {gone} gone");
+    if std::env::var_os("RFE_VERBOSE").is_some() {
+        eprintln!("rfe: games: {all} files, {new} new, {again} looked at again, {gone} gone");
     }
     show(&known);
     Warm::new(dirs, Settings::new(dirs.settings.clone()).cache_limits()).clean();
     FINISHED.store(true, Relaxed);
+    UNFINISHED.store(false, Relaxed);
 }
 
-/// Err: it could not be read. None: it is no game that zanzodo can start. With: was it recognised
+/// Err: it could not be read. None: it is no game that rfe can start. With: was it recognised
 /// by its contents, so that no other databases would know better? `part`: only its ends are there.
 fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry, bool)>, String> {
     let file = if readers::ext_of(&path.to_string_lossy()) == "m3u" { in_playlist(path).into_iter().next() } else { Some(path.to_path_buf()) };
@@ -654,11 +860,27 @@ fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry,
     let publisher = game.publishers.first().cloned().or_else(|| game.metadata.get("publisher")?.as_str().map(String::from)).filter(|p| !p.trim().is_empty());
     let art = checker.artwork(&game).into_iter().find(|a| a.0 == "boxart").map(|a| a.1.into_iter().map(|a| a.url).collect()).unwrap_or_default();
     let console = systems::name_of(&system);
+    // A hack goes with its original.
+    let original = game.based_on.as_deref().map(names::title);
+    let date_in = |region: &str| date_of(checker, &title, &system, region).or_else(|| date_of(checker, original.as_deref()?, &system, region));
+    let (date, year) = (date_in(""), date_in(&release.join(", ")).map(|d| d.0));
+    let launch = launch(&system);
     let entry = Entry {
-        path: path.into(), release: release.join(", "), disc, art, badges, system,
-        tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher },
+        path: path.into(), release: release.join(", "), year, disc, art, badges, system,
+        tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher, date, launch },
     };
     Ok(Some((entry, game.matched_bytes > 0)))
+}
+
+/// When a game first came out for this system. `release`: in one of the regions that this begins with;
+/// if it is empty, anywhere
+fn date_of(checker: &Checker, title: &str, system: &str, release: &str) -> Option<Date> {
+    let number = |r: &gamechecker::database::Record, key: &str| -> Option<u16> {
+        let v = r.meta.get(key)?;
+        v.as_u64().map(|n| n as u16).or_else(|| v.as_str()?.trim().parse().ok())
+    };
+    let dates = checker.db.by_title(title, system).into_iter().filter(|r| release.is_empty() || release.split(", ").any(|place| r.regions.iter().any(|region| region == place))).filter_map(|r| Some((number(&r, "releaseyear").filter(|y| *y > 1970)?, number(&r, "releasemonth").filter(|m| (1..=12).contains(m)).unwrap_or(13) as u8)));
+    dates.min()
 }
 
 /// "En,Fr,De"
@@ -707,6 +929,8 @@ struct Seen {
     exact: bool,
     /// Only its ends were looked at, as it is on a server.
     part: bool,
+    /// Its date was looked for.
+    dated: bool,
     /// None: not a game
     entry: Option<Entry>,
 }
@@ -725,14 +949,16 @@ fn load(store: &Path) -> Known {
         let path = PathBuf::from(path);
         let g = &file["game"];
         let entry = g.is_object().then(|| Entry {
-            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]),
+            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]),
             tags: Tags {
                 title: text(&g["title"]), console: text(&g["console"]), series: strings(&g["series"]), licenses: strings(&g["licenses"]),
                 publisher: g["publisher"].as_str().map(String::from),
                 subseries: pairs(&g["subseries"]),
+                date: g["date"][0].as_u64().zip(g["date"][1].as_u64()).map(|(y, m)| (y as u16, m as u8)),
+                launch: launch(&text(&g["system"])),
             },
         });
-        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, entry })
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), entry })
     }).collect()
 }
 
@@ -740,9 +966,11 @@ fn load(store: &Path) -> Known {
 fn keep(store: &Path, known: &Known) -> Result<(), String> {
     let files: serde_json::Map<String, Value> = known.iter().filter_map(|(path, seen)| {
         let game = seen.entry.as_ref().map(|e| json!({
-            "system": e.system, "release": e.release, "disc": e.disc, "art": e.art, "badges": e.badges, "title": e.tags.title, "console": e.tags.console, "series": e.tags.series,
-            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher,
+            "system": e.system, "release": e.release, "year": e.year, "disc": e.disc, "art": e.art, "badges": e.badges, "title": e.tags.title, "console": e.tags.console, "series": e.tags.series,
+            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher, "date": e.tags.date,
         }));
+        // Not yet looked for: that is seen by there being none.
+        let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); } g });
         Some((path.to_str()?.to_string(), json!({ "signature": seen.signature, "databases": seen.databases, "exact": seen.exact, "part": seen.part, "game": game })))
     }).collect();
     let text = serde_json::to_vec(&json!({ "version": VERSION, "files": files })).unwrap_or_default();
@@ -818,7 +1046,7 @@ impl Boxes {
                                 return;
                             }
                         }
-                        Some(Err(e)) => eprintln!("zanzodo: no box: {e}"),
+                        Some(Err(e)) => eprintln!("rfe: no box: {e}"),
                     }
                 });
             }
@@ -850,6 +1078,23 @@ impl Boxes {
     pub fn news(&self) -> bool {
         self.got.try_iter().count() > 0
     }
+}
+
+/// The picture at this address, if it was downloaded before
+pub fn picture_there(folder: &Path, url: &str) -> Option<PathBuf> {
+    let file = folder.join(format!("{:08x}", crc32fast::hash(url.as_bytes())));
+    file.metadata().is_ok_and(|m| m.len() > 0).then_some(file)
+}
+
+/// The same, but it is downloaded if need be, which takes its time.
+pub fn picture_now(folder: &Path, url: &str) -> Option<PathBuf> {
+    let file = folder.join(format!("{:08x}", crc32fast::hash(url.as_bytes())));
+    if let Ok(there) = file.metadata() {
+        return (there.len() > 0).then_some(file);
+    }
+    let picture = fetch(url).map_err(|e| eprintln!("rfe: no picture: {e}")).ok()?.map(shrink).unwrap_or_default();
+    std::fs::create_dir_all(folder).and_then(|()| write_atomic(&file, &picture)).ok()?;
+    (!picture.is_empty()).then_some(file)
 }
 
 /// Ok(None): there is no such picture.
@@ -895,21 +1140,50 @@ mod tests {
     }
 
     #[test]
+    fn a_glance_stops_nothing() {
+        let library = Library { found: Default::default(), stop: Default::default() };
+        let glance = library.glance();
+        assert!(glance.is_running() && !glance.is_complete());
+        drop(glance);
+        assert!(!library.stop.load(Relaxed));
+        library.found.lock().unwrap().finished = true;
+        assert!(library.is_complete());
+    }
+
+    #[test]
     fn progress_of_all() {
-        let mut f = Found { stage: (0, 2), ..Default::default() };
+        let mut f = Found { stage: (0, 2), listing: true, ..Default::default() };
         let mut parts = Vec::new();
-        for (stage, listed, before, done, total) in [(0, 0.0, (0, 0), 0, 0), (0, 0.5, (0, 0), 0, 0), (0, 1.0, (0, 0), 0, 4), (0, 1.0, (0, 0), 3, 4), (1, 0.0, (4, 4), 4, 4), (1, 1.0, (4, 4), 5, 6), (1, 1.0, (4, 4), 6, 6)] {
-            (f.stage.0, f.listed, f.before, f.done, f.total) = (stage, listed, before, done, total);
+        for (stage, listing, listed, before, done, total) in [(0, true, 0.0, (0, 0), 0, 0), (0, true, 0.5, (0, 0), 0, 0), (0, false, 0.5, (0, 0), 0, 4), (0, false, 0.5, (0, 0), 3, 4), (1, true, 0.0, (4, 4), 4, 4), (1, false, 1.0, (4, 4), 5, 6), (1, false, 1.0, (4, 4), 6, 6)] {
+            (f.stage.0, f.listing, f.listed, f.before, f.done, f.total) = (stage, listing, listed, before, done, total);
             parts.push((f.progress().part * 1000.0).round() / 1000.0);
         }
-        assert_eq!(parts, [0.0, 0.025, 0.05, 0.388, 0.5, 0.775, 1.0]);
+        assert_eq!(parts, [0.0, 0.025, 0.025, 0.381, 0.5, 0.775, 1.0]);
         // Nothing new: that stage is over once it was listed.
         assert_eq!(Found { stage: (0, 1), listed: 1.0, ..Default::default() }.progress().part, 1.0);
     }
 
     #[test]
+    fn says_which_folders() {
+        let folder = std::env::temp_dir().join(format!("rfe-visits-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("NES/Hacks")).unwrap();
+        let found = Mutex::new(Found { stage: (0, 1), listing: true, ..Default::default() });
+        walk(&[folder.clone()], &|v| found.lock().unwrap().visit(v));
+        let mut found = found.into_inner().unwrap();
+        assert_eq!(found.log, ["NES/", "NES/Hacks/"]);
+        assert_eq!(found.progress().text(), "Scanning directory 3 of 3 discovered");
+        found.visit(Visit::Closed("/g/x", &Failure { lost: false, text: "denied".into() }));
+        assert_eq!(found.log.back().unwrap(), "! /g/x: denied");
+        found.listing = false;
+        found.total = 3;
+        assert_eq!(found.progress().text(), "Scanning file 1 of 3");
+        assert_eq!(end_of(&format!("/a/{}", "é".repeat(60))).chars().count(), 48);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn small_pictures() {
-        let folder = std::env::temp_dir().join(format!("zanzodo-boxes-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("rfe-boxes-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let picture = |alpha: u8| image::RgbaImage::from_fn(500, 700, |x, y| image::Rgba([(x * y % 251) as u8, (x / 2) as u8, (y / 3) as u8, if x < 9 { alpha } else { 255 }]));
         picture(255).save(folder.join("1.png")).unwrap();
@@ -928,7 +1202,7 @@ mod tests {
 
     #[test]
     fn finding() {
-        let root = std::env::temp_dir().join(format!("zanzodo-library-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-library-{}", std::process::id()));
         let games = root.join("games");
         std::fs::create_dir_all(games.join("deeper")).unwrap();
         let mut nes = b"NES\x1a\x10\x10\x40\0\0\0\0\0\0\0\0\0".to_vec();

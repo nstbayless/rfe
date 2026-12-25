@@ -33,7 +33,9 @@ impl Secrets {
             value => drop(all.insert(name.into(), value.into())),
         }
         let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
-        write_atomic_as(&self.path, &text, 0o600).map_err(|e| format!("{}: {e}", self.path.display()))
+        write_atomic_as(&self.path, &text, 0o600).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        crate::settings::changed();
+        Ok(())
     }
 }
 
@@ -44,7 +46,7 @@ mod tests {
 
     #[test]
     fn keeping_secrets() {
-        let secrets = Secrets { path: std::env::temp_dir().join(format!("zanzodo-secrets-{}.json", std::process::id())) };
+        let secrets = Secrets { path: std::env::temp_dir().join(format!("rfe-secrets-{}.json", std::process::id())) };
         assert_eq!(secrets.get("a"), "");
         secrets.set("a", " one\n").unwrap();
         secrets.set("b", "two").unwrap();

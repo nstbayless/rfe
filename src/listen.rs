@@ -1,7 +1,7 @@
 //! Plays the sound that is on discs: that of CDs, common files, and two simple formats of consoles.
 use crate::inspect::Stream;
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +34,25 @@ trait Decoder {
     fn seek(&mut self, to: f64) -> Result<(), String>;
 }
 
-struct Cd(Stream);
+struct Cd {
+    stream: Stream,
+    /// Whether its bytes are the other way round than the disc's description says. None: not known yet
+    swapped: Option<bool>,
+}
+
+/// Some images were made with swapped bytes, which their cue sheet does not tell. Sound is smooth, and noise
+/// the wrong way round. None: not clear, as when it is quiet
+fn swapped(samples: &[i16]) -> Option<bool> {
+    let rough = |of: fn(i16) -> i16| {
+        let left: Vec<f64> = samples.iter().step_by(2).map(|s| of(*s) as f64).collect();
+        let power: f64 = left.iter().map(|v| v * v).sum();
+        (left.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f64>() / power.max(1.0), power / left.len().max(1) as f64)
+    };
+    let (here, there) = (rough(|s| s), rough(i16::swap_bytes));
+    // Of both, as the quietest sound is loud when swapped
+    let clear = here.1.min(there.1) > 1000.0 && here.0.max(there.0) > 1.0 && here.0.min(there.0) < here.0.max(there.0) / 3.0;
+    clear.then_some(there.0 < here.0)
+}
 
 impl Decoder for Cd {
     fn rate(&self) -> f64 {
@@ -42,17 +60,22 @@ impl Decoder for Cd {
     }
 
     fn length(&self) -> Option<f64> {
-        Some(self.0.size as f64 / 176400.0)
+        Some(self.stream.size as f64 / 176400.0)
     }
 
     fn next(&mut self) -> Result<Option<Vec<i16>>, String> {
         let mut part = Vec::new();
-        (&mut self.0).take(2352).read_to_end(&mut part).map_err(|e| e.to_string())?;
-        Ok((part.len() >= 4).then(|| part.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()))
+        (&mut self.stream).take(2352).read_to_end(&mut part).map_err(|e| e.to_string())?;
+        let mut samples: Vec<i16> = part.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        self.swapped = self.swapped.or_else(|| swapped(&samples));
+        if self.swapped == Some(true) {
+            samples.iter_mut().for_each(|s| *s = s.swap_bytes());
+        }
+        Ok((part.len() >= 4).then_some(samples))
     }
 
     fn seek(&mut self, to: f64) -> Result<(), String> {
-        self.0.seek(SeekFrom::Start((to * 75.0) as u64 * 2352)).map(drop).map_err(|e| e.to_string())
+        self.stream.seek(SeekFrom::Start((to * 75.0) as u64 * 2352)).map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -263,10 +286,26 @@ struct Part {
     jump: u32,
 }
 
+/// So many parts are decoded ahead, about ten seconds: a server may take a while. And so many have to be
+/// there before it starts, as it would stutter otherwise.
+const BUFFER: usize = 750;
+const START: usize = 75;
+
+#[derive(Default)]
+struct Buffer {
+    /// Decoded, but not played yet
+    parts: AtomicUsize,
+    /// There will not be more.
+    over: AtomicBool,
+}
+
 pub struct Player {
     pub rate: f64,
     pub length: Option<f64>,
     parts: mpsc::Receiver<Result<Part, String>>,
+    there: Arc<Buffer>,
+    /// It ran dry, and goes on when there is enough again.
+    waiting: bool,
     /// The number of the last jump, and where it went to, in milliseconds
     target: Arc<AtomicU64>,
     jumps: u32,
@@ -285,12 +324,14 @@ impl Player {
     /// Takes as long as reading the start of the file does.
     pub fn open(format: Format, stream: Stream) -> Result<Player, String> {
         let (ready, opened) = mpsc::channel();
-        let (send, parts) = mpsc::sync_channel(24);
+        let (send, parts) = mpsc::sync_channel(BUFFER);
+        let there = Arc::new(Buffer::default());
+        let filled = there.clone();
         let target = Arc::new(AtomicU64::new(0));
         let wanted = target.clone();
         std::thread::spawn(move || {
             let decoder: Result<Box<dyn Decoder>, String> = match format {
-                Format::Cd => Ok(Box::new(Cd(stream))),
+                Format::Cd => Ok(Box::new(Cd { stream, swapped: None })),
                 Format::File => File::open(stream).map(|d| Box::new(d) as _),
                 Format::Vag | Format::Adx => Blocks::open(format, stream).map(|d| Box::new(d) as _),
             };
@@ -316,6 +357,8 @@ impl Player {
                     Err(e) => Err(e),
                 };
                 let (over, failed) = (part.as_ref().is_ok_and(|p| p.samples.is_empty()), part.is_err());
+                filled.over.store(over || failed, Relaxed);
+                filled.parts.fetch_add(1, Relaxed);
                 if send.send(part).is_err() || failed {
                     return;
                 }
@@ -328,7 +371,12 @@ impl Player {
             }
         });
         let (rate, length) = opened.recv().map_err(|e| e.to_string())??;
-        Ok(Player { rate, length, parts, target, jumps: 0, at: 0.0 })
+        Ok(Player { rate, length, parts, there, waiting: true, target, jumps: 0, at: 0.0 })
+    }
+
+    /// While `next` says to wait: how much of what it takes to go on is there, in percent
+    pub fn filled(&self) -> f64 {
+        (self.there.parts.load(Relaxed) * 100 / START).min(100) as f64
     }
 
     /// In seconds
@@ -339,21 +387,31 @@ impl Player {
     pub fn jump(&mut self, to: f64) {
         let to = to.clamp(0.0, self.length.map_or(4e6, |l| (l - 0.5).max(0.0)));
         self.jumps += 1;
+        self.waiting = true;
         self.at = to * self.rate;
         self.target.store((self.jumps as u64) << 32 | (to * 1000.0) as u64, Relaxed);
     }
 
     pub fn next(&mut self) -> Result<Next, String> {
         loop {
-            match self.parts.try_recv() {
+            // Those from before a jump do not count.
+            let next = if self.waiting && self.there.parts.load(Relaxed) < START && !self.there.over.load(Relaxed) { Err(mpsc::TryRecvError::Empty) } else { self.parts.try_recv() };
+            if next.is_ok() {
+                self.there.parts.fetch_sub(1, Relaxed);
+            }
+            match next {
                 Ok(Ok(part)) if part.jump != self.jumps => {}
                 Ok(Ok(part)) if part.samples.is_empty() => return Ok(Next::End),
                 Ok(Ok(part)) => {
+                    self.waiting = false;
                     self.at += part.samples.len() as f64 / 2.0;
                     return Ok(Next::Samples(part.samples));
                 }
                 Ok(Err(e)) => return Err(e),
-                Err(mpsc::TryRecvError::Empty) => return Ok(Next::Wait),
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.waiting = true;
+                    return Ok(Next::Wait);
+                }
                 Err(mpsc::TryRecvError::Disconnected) => return Ok(Next::End),
             }
         }
@@ -385,6 +443,24 @@ mod tests {
                 Next::End => return out,
             }
         }
+    }
+
+    #[test]
+    fn swapped_cds() {
+        let samples: Vec<i16> = (0..44100i32).flat_map(|i| {
+            // Silent at first
+            let v = if i < 5000 { 0.0 } else { (i as f64 * 0.06).sin() * 9000.0 + (i as f64 * 0.31).sin() * 2000.0 };
+            [v as i16, (v / 2.0) as i16]
+        }).collect();
+        for (name, bytes) in [("listen-le", i16::to_le_bytes as fn(i16) -> [u8; 2]), ("listen-be", i16::to_be_bytes)] {
+            let (root, s) = stream(name, &samples.iter().flat_map(|s| bytes(*s)).collect::<Vec<_>>());
+            assert!(all(&mut Player::open(Format::Cd, s).unwrap()) == samples, "{name}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        // Noise says nothing.
+        let mut seed = 1u32;
+        let noise: Vec<i16> = (0..1176).map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 16) as i16 }).collect();
+        assert!(swapped(&noise).is_none() && swapped(&[0; 1176]).is_none());
     }
 
     #[test]

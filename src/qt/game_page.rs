@@ -20,18 +20,24 @@ pub enum What {
     Core,
     Settings,
     Edit,
-    Header,
     Contents,
+    Achievements,
+    /// Its copy, not its saves
+    Remove,
+    /// The version that is here, though there is a newer one
+    LaunchOld,
 }
 
 impl What {
     pub fn of(number: c_int) -> Option<What> {
-        [What::Keep, What::Core, What::Settings, What::Edit, What::Header, What::Contents].into_iter().find(|w| *w as c_int == number)
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld].into_iter().find(|w| *w as c_int == number)
     }
 }
 
 pub enum Done {
     Nothing,
+    /// It is to be played now.
+    Launch,
     Edited,
 }
 
@@ -55,6 +61,8 @@ pub(super) enum Download {
     Done,
     /// In the background
     GoesOn,
+    /// It is to be played while the rest comes.
+    Stream,
     Cancelled,
 }
 
@@ -85,31 +93,44 @@ impl Qt {
 
     pub(super) fn game_lines(&self, dirs: &Dirs, game: &Entry) -> Vec<(What, Line)> {
         let line = |what, name: &str, value: String, note: &str| (what, Line { name: name.into(), value, note: note.into(), ..Default::default() });
-        let (star, first) = if Warm::new(dirs, 0).is_here(&game.path) { ("", "") } else { ("*", t!("* Download required")) };
+        let old = crate::updates::is_outdated(dirs, &game.path);
+        let launch = if old { t!("Update & Launch") } else { t!("Launch") };
+        let (star, first) = match Warm::new(dirs, 0).is_here(&game.path) {
+            true if old => ("*", t!("* Update available")),
+            true => ("", ""),
+            false => ("*", t!("* Download required")),
+        };
         let mut lines = vec![match self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()) {
-            Some(fetch) => line(What::Launch, &format!("{}{star}", t!("Launch")), format!("{:.0}%", fetch.part() * 100.0), t!("* Downloading")),
-            None => line(What::Launch, &format!("{}{star}", t!("Launch")), String::new(), first),
+            Some(fetch) => line(What::Launch, &format!("{launch}{star}"), format!("{:.0}%", fetch.part() * 100.0), t!("* Downloading")),
+            None => line(What::Launch, &format!("{launch}{star}"), String::new(), first),
         }];
+        if old {
+            lines.push(line(What::LaunchOld, t!("Launch"), String::new(), t!("Current version, without updating")));
+        }
         if is_remote(&game.path) {
             let on = self.keeps(dirs, &game.path);
             let note = match (on, star) {
+                (true, _) if old => t!("* Update available"),
                 (true, "") => t!("Stored permanently"),
                 (true, _) => t!("Stored permanently once downloaded"),
                 (false, "") if Warm::new(dirs, self.cache_limit()).is_too_large(&game.path) => t!("Exceeds the cache size: removed on exit"),
                 (false, "") => t!("Cached: may be removed when the cache is full"),
                 (false, _) => t!("* Downloads now"),
             };
-            let mut keep = line(What::Keep, &format!("{}{}", t!("Keep"), if on { "" } else { star }), if on { t!("On") } else { t!("Off") }.into(), note);
+            let mut keep = line(What::Keep, &format!("{}{}", t!("Keep"), if on && !old { "" } else { star }), if on { t!("On") } else { t!("Off") }.into(), note);
             keep.1.turns = true;
             lines.push(keep);
+            if Warm::new(dirs, 0).has_any(&game.path) {
+                lines.push(line(What::Remove, t!("Remove"), String::new(), t!("Delete the downloaded game. Saves are kept.")));
+            }
+        }
+        if self.settings.achievements() && crate::achievements::covers(&game.system) {
+            lines.push(line(What::Achievements, t!("Achievements..."), String::new(), t!("Progress and leaderboards")));
         }
         let core = self.core_of(dirs, game).map_or(t!("Not set"), |c| c.name);
         lines.push(line(What::Core, t!("Set Core"), core.into(), t!("Emulator core for this game")));
         lines.push(line(What::Settings, t!("Settings"), String::new(), t!("Settings for this game only")));
-        lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release")));
-        if crate::inspect::has_header(&game.system, &game.path) {
-            lines.push(line(What::Header, t!("Header..."), String::new(), t!("Fields of the ROM or disc header")));
-        }
+        lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
         }
@@ -125,8 +146,29 @@ impl Qt {
         }
     }
 
+    /// Can its core start before all of the disc is here? None: it is not on a disc. Err: why not
+    pub(super) fn can_stream(&self, dirs: &Dirs, game: &Entry) -> Option<Result<(), String>> {
+        if !crate::inspect::is_on_disc(&game.system, &game.path) {
+            return None;
+        }
+        // No core can change that.
+        if !crate::stream::is_kind(&game.path) {
+            let kind = game.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            return Some(Err(t!("Can't launch early -- {kind} files cannot be streamed", kind)));
+        }
+        Some(match self.core_of(dirs, game).map(|c| crate::cores::streams(c.id)) {
+            None => Err(t!("Can't launch early -- no core installed").into()),
+            Some(None) => Err(t!("Can't launch early -- core does not support vfs (disc streaming)").into()),
+            Some(_) => Ok(()),
+        })
+    }
+
     /// Gets a game from its server, before it is played.
-    pub(super) fn download(&mut self, dirs: &Dirs, game: &Path) -> Result<Download, String> {
+    pub(super) fn download(&mut self, dirs: &Dirs, entry: &Entry) -> Result<Download, String> {
+        let game = entry.path.as_path();
+        let can = self.can_stream(dirs, entry);
+        let now = can.as_ref().is_some_and(|c| c.is_ok()).then(|| t!("launch now (disc streaming)"));
+        let not_now = can.as_ref().and_then(|c| c.as_ref().err()).map(String::as_str);
         let address = Address::of(game).ok_or(t!("Not a remote game."))?;
         let mut fetch = match fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
             Some(fetch) => fetch,
@@ -141,7 +183,7 @@ impl Qt {
         let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
         self.answers.clear();
         if let Some(menu) = &mut self.menu {
-            menu.show(&Page { title: &t!("Downloading {name}", name), progress: Some(0.0), alt: Some(t!("download in background")), ..Default::default() });
+            menu.show(&Page { title: &t!("Downloading {name}", name), progress: Some(fetch.part() * 100.0), background: Some(t!("download in background")), now, not_now, ..Default::default() });
         }
         loop {
             if self.poll().quit {
@@ -149,11 +191,17 @@ impl Qt {
                 return Ok(Download::Cancelled);
             }
             match self.answer() {
-                Some(Answer::Back) => {
+                Some(Answer::Line(_)) if now.is_some() => {
+                    fetch.cancel();
+                    self.how = format!("{}{}", crate::STREAM, entry.system);
+                    return Ok(Download::Stream);
+                }
+                // The desktop window has a button to cancel.
+                Some(Answer::Back) if self.menu.is_some() => return Ok(Download::GoesOn),
+                Some(Answer::Alt | Answer::Back) => {
                     fetch.cancel();
                     return Ok(Download::Cancelled);
                 }
-                Some(Answer::Alt) => return Ok(Download::GoesOn),
                 _ => {}
             }
             fetch.look();
@@ -179,9 +227,12 @@ impl Qt {
             // Those that were only tried again say nothing.
             let quiet = end.is_err() && self.retried.contains(&fetch.game);
             let title = games.iter().find(|g| g.path == fetch.game).map_or_else(|| fetch.game.file_name().unwrap_or_default().to_string_lossy().into_owned(), |g| self.title_of(g));
+            let path = fetch.game.clone();
             let result = finish(dirs, &self.settings, fetch, end);
             if !quiet {
                 news.push(match result {
+                    // The server could not be reached, and the older one is still there.
+                    Ok(()) if crate::updates::is_outdated(dirs, &path) => t!("{title}: update failed", title),
                     Ok(()) => t!("{title}: download complete", title),
                     Err(e) => t!("{title}: download failed: {e}", title, e),
                 });
@@ -196,7 +247,17 @@ impl Qt {
         if !self.fetching.is_empty() {
             return;
         }
-        let Some(game) = self.settings.wanted().into_iter().find(|w| !self.retried.contains(w)) else { return };
+        let Some(game) = self.settings.wanted().into_iter().find(|w| !self.retried.contains(w)) else {
+            // Then those with a newer version. Their copies stay until all of that is here.
+            if let Some(game) = crate::updates::outdated(dirs).into_iter().find(|g| !self.retried.contains(g)) {
+                self.retried.insert(game.clone());
+                match fetches::start(dirs, &game, false) {
+                    Ok(fetch) => self.fetching.push(fetch),
+                    Err(e) => eprintln!("rfe: {}: {e}", game.display()),
+                }
+            }
+            return;
+        };
         self.retried.insert(game.clone());
         let warm = Warm::new(dirs, self.cache_limit());
         let done = if warm.is_kept(&game) || warm.is_here(&game) && warm.keep(&game, true).is_ok() {
@@ -205,7 +266,7 @@ impl Qt {
             fetches::start(dirs, &game, true).map(|f| self.fetching.push(f))
         };
         if let Err(e) = done {
-            eprintln!("zanzodo: {}: {e}", game.display());
+            eprintln!("rfe: {}: {e}", game.display());
         }
     }
 
@@ -218,17 +279,36 @@ impl Qt {
     pub(super) fn do_with_game(&mut self, dirs: &Dirs, game: &Entry, what: What) -> Result<Done, String> {
         match what {
             What::Launch => Ok(Done::Nothing),
+            What::LaunchOld => {
+                // Its files must not be replaced while it is played.
+                self.cancel_fetch(dirs, &game.path);
+                self.how = crate::AS_IS.into();
+                Ok(Done::Launch)
+            }
+            What::Remove => self.remove(dirs, &game.path).map(|()| Done::Nothing),
             What::Keep => self.keep(dirs, &game.path),
             What::Core => self.set_core(dirs, game).map(|()| Done::Nothing),
             What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
-            What::Edit => self.edit(game),
-            What::Header => self.show_header(dirs, game).map(|()| Done::Nothing),
+            What::Edit => self.edit(dirs, game),
             What::Contents => self.show_contents(dirs, game).map(|()| Done::Nothing),
+            What::Achievements => self.show_achievements_of(dirs, game).map(|()| Done::Nothing),
         }
     }
 
     pub(super) fn title_of(&self, game: &Entry) -> String {
         edited(vec![game.clone()], &self.settings).pop().map_or(String::new(), |g| g.tags.title)
+    }
+
+    fn cancel_fetch(&mut self, dirs: &Dirs, game: &Path) {
+        fetches::all(dirs).into_iter().filter(|f| f.game == game && f.end.is_none()).for_each(fetches::Fetch::cancel);
+        self.fetching.retain(|f| f.game != game);
+    }
+
+    /// Deletes what is here of a game from a server. It is not to be kept then, either.
+    fn remove(&mut self, dirs: &Dirs, game: &Path) -> Result<(), String> {
+        self.cancel_fetch(dirs, game);
+        self.settings.set_wanted(game, false)?;
+        Warm::new(dirs, self.cache_limit()).forget(game)
     }
 
     /// In the desktop window, which shows a download until it is over
@@ -311,17 +391,17 @@ impl Qt {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), ..Default::default() }).collect();
-            menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, ..Default::default() });
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), fixed: self.reading, ..Default::default() }).collect();
+            menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {
             // There the value is next to the name.
             let names: Vec<String> = lines.iter().map(|l| if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) }).collect();
             let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
             self.show(title, text, problem, items, Some(if self.mono { t!("OK") } else if turns { t!("Next Value") } else { t!("Choose") }));
-            unsafe { zq_turns(turns) };
-            unsafe { zq_mono(self.mono) };
-            unsafe { zq_select(at.min(lines.len().saturating_sub(1)) as c_int) };
+            unsafe { rfq_turns(turns) };
+            unsafe { rfq_mono(self.mono) };
+            unsafe { rfq_select(at.min(lines.len().saturating_sub(1)) as c_int) };
         }
         loop {
             let events = self.poll();
@@ -426,19 +506,24 @@ impl Qt {
         }
     }
 
-    fn edit(&mut self, game: &Entry) -> Result<Done, String> {
+    fn edit(&mut self, dirs: &Dirs, game: &Entry) -> Result<Done, String> {
         let key = game_key(&game.system, &game.path);
         let mut at = 0;
         let mut changed = false;
+        let mut problem = String::new();
         loop {
             let now = edited(vec![game.clone()], &self.settings).pop().unwrap_or_default();
             let mut lines: Vec<(String, String)> = EDITS.iter().map(|e| (crate::text::of(e.1).to_string(), now.shown(e.0))).collect();
+            let header = crate::inspect::has_header(&game.system, &game.path);
+            if header {
+                lines.push((t!("Header...").into(), String::new()));
+            }
             let own = EDITS.iter().any(|e| self.settings.of_game(&key, e.0).is_some());
             if own {
                 lines.push((t!("Reset all").into(), String::new()));
             }
             let file = game.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let picked = self.pick_at(&format!("{}\n{}", now.tags.title, t!("Metadata")), &file, "", &plain(&lines), at, false);
+            let picked = self.pick_at(&format!("{}\n{}", now.tags.title, t!("Metadata")), &file, &std::mem::take(&mut problem), &plain(&lines), at, false);
             let Some((n, _)) = picked else { return Ok(if changed { Done::Edited } else { Done::Nothing }) };
             at = n;
             match EDITS.get(n) {
@@ -448,6 +533,13 @@ impl Qt {
                     // A game without a title could not be told from others.
                     let same = text == game.shown(what) || *what == "title" && text.is_empty();
                     self.settings.set_of_game(&key, what, Some(text).filter(|_| !same))?;
+                }
+                None if header && n == EDITS.len() => {
+                    problem = self.show_header(dirs, game).err().unwrap_or_default();
+                    if self.closing {
+                        return Ok(Done::Nothing);
+                    }
+                    continue;
                 }
                 None => EDITS.iter().try_for_each(|e| self.settings.set_of_game(&key, e.0, None))?,
             }

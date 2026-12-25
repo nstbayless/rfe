@@ -6,7 +6,7 @@ use crate::glyphs::{self, Glyph};
 use crate::input::Bus;
 use crate::sdl::{Effects, Sdl};
 use crate::scheme::{self, Scheme};
-use crate::stage::Stage;
+use crate::stage::{Pressed, Stage};
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{qual_name, DocumentConfig, FontContext, LocalName, NodeId, QualName};
@@ -14,6 +14,9 @@ use blitz_html::HtmlDocument;
 use blitz_traits::net::{NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +37,10 @@ impl NetProvider for Assets {
             "/fonts/press-start-2p-400.woff2" => asset!("fonts/press-start-2p-400.woff2").to_vec(),
             "/fonts/promptfont.ttf" => glyphs::FONTS[0].to_vec(),
             "/fonts/kenney.ttf" => glyphs::FONTS[1].to_vec(),
+            path if path.starts_with(PICTURES) => match std::fs::read(picture_file(&path[PICTURES.len()..])) {
+                Ok(data) => data,
+                Err(e) => return handler.error(url, e.to_string()),
+            },
             path => match path.split_once(";base64,") {
                 Some((_, data)) if request.url.scheme() == "data" => from_base64(data),
                 _ => return handler.error(url, "not part of materia-ui".into()),
@@ -41,6 +48,19 @@ impl NetProvider for Assets {
         };
         handler.bytes(url, data.into());
     }
+}
+
+const PICTURES: &str = "/picture/";
+
+/// What a page calls a picture that is in a file
+pub fn picture_address(file: &Path) -> String {
+    let name: String = file.as_os_str().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{PICTURES}{name}")
+}
+
+fn picture_file(name: &str) -> PathBuf {
+    let bytes = (0..name.len() / 2).filter_map(|i| u8::from_str_radix(name.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+    OsString::from_vec(bytes).into()
 }
 
 fn from_base64(text: &str) -> Vec<u8> {
@@ -110,7 +130,7 @@ impl Ground {
 /// How much of the background's light there is behind pages
 const PAGE_LIGHT: f64 = 90.0 / 256.0;
 
-struct Sounds {
+pub struct Sounds {
     output: Effects,
     samples: [Vec<f32>; 5],
 }
@@ -125,12 +145,22 @@ enum Sound {
 }
 
 impl Sounds {
-    fn load(sdl: &Sdl) -> Result<Sounds, String> {
+    pub fn load(sdl: &Sdl) -> Result<Sounds, String> {
         let samples = [
             decode(asset!("sounds/cursor.mp3"))?, decode(asset!("sounds/confirm.mp3"))?, decode(asset!("sounds/cancel.mp3"))?,
             decode(asset!("sounds/error.mp3"))?, decode(asset!("sounds/save.mp3"))?,
         ];
         Ok(Sounds { output: Effects::open(sdl, SOUND_RATE)?, samples })
+    }
+
+    fn play(&self, sound: Sound) {
+        // materia-ui's default volume
+        self.output.play(&self.samples[sound as usize], 0.38 * look::now().volume(sound as usize));
+    }
+
+    /// Something was unlocked.
+    pub fn chime(&self) {
+        self.play(Sound::Save);
     }
 }
 
@@ -166,8 +196,13 @@ pub struct Page<'a> {
     pub actions: usize,
     /// Percent; shown instead of a list.
     pub progress: Option<f64>,
-    /// What the Alt button does, beside cancelling: it gives `Answer::Alt`. Only with `progress`
-    pub alt: Option<&'a str>,
+    /// It can go on in the background, which is what Back does then, called this. Alt cancels it: `Answer::Alt`.
+    /// Only with `progress`
+    pub background: Option<&'a str>,
+    /// What it is for need not wait for its end: Accept does that, called this. `Answer::Line(0)`. Only with `progress`
+    pub now: Option<&'a str>,
+    /// Why it has to wait, instead
+    pub not_now: Option<&'a str>,
     /// With room for a log below the progress
     pub log: bool,
     /// A line to type in, with a keyboard to do it on, instead of a list.
@@ -185,8 +220,17 @@ pub struct Page<'a> {
     pub volumes: bool,
     /// Keeps to one side, to leave the game in sight.
     pub beside: bool,
+    /// There is a picture before each line.
+    pub pictures: bool,
     /// Above the list, how large each of its lines is in relation to the others: a bar in their `colour`s
     pub shares: Vec<f64>,
+}
+
+impl Page<'_> {
+    /// How many lines a list has room for
+    fn visible(&self) -> usize {
+        if self.mono { VISIBLE_SMALL } else if self.pictures { VISIBLE_PICTURES } else { VISIBLE }
+    }
 }
 
 #[derive(Default)]
@@ -197,8 +241,10 @@ pub struct Item<'a> {
     pub value: String,
     /// A red "!" after the name: something is to be done.
     pub mark: bool,
-    /// The Alt button removes it: `Answer::Remove`
+    /// The delete button removes it, or Alt: `Answer::Remove`
     pub removable: bool,
+    /// It is only there to be read: it cannot be chosen.
+    pub fixed: bool,
     /// One of `look::COLOURS`, shown before the value
     pub swatch: Option<usize>,
     /// The colour of its part of the bar
@@ -207,6 +253,8 @@ pub struct Item<'a> {
     pub level: Option<u32>,
     /// Before the name, and before the value
     pub glyphs: (Option<Glyph>, Vec<Glyph>),
+    /// A page has room for these before all names if there is one. It may come later: `Menu::set_picture`
+    pub picture: Option<PathBuf>,
 }
 
 /// The gamepad setup. Everyone's part of it goes with `Stage::cells`.
@@ -232,11 +280,13 @@ pub struct PlayerPart {
     /// Buttons and what they do now
     pub prompts: Vec<(Glyph, &'static str)>,
     /// The mapping, while it is being chosen
-    pub mapping: Vec<(Glyph, Glyph)>,
+    pub mapping: Vec<(Vec<Glyph>, Glyph)>,
     /// What is wrong with that mapping
     pub warnings: Vec<String>,
     /// Instead of it, while they change it
     pub edit: Option<EditPart>,
+    /// While what they press only lights up: the button that ends this
+    pub testing: Option<Glyph>,
 }
 
 pub struct EditPart {
@@ -315,6 +365,7 @@ pub struct Menu {
     visible: usize,
     /// The parts of the bar above them
     shares: Vec<NodeId>,
+    bar: Bar,
     selected: usize,
     keyboard: Option<Keyboard>,
     /// How many of the lines are above the list
@@ -322,11 +373,18 @@ pub struct Menu {
     columns: usize,
     turns: bool,
     volumes: bool,
+    toast: Option<(Sprite, Instant)>,
     alt: bool,
+    now: bool,
     /// Which lines are
     removable: Vec<bool>,
+    /// See `Item::fixed`
+    fixed: Vec<bool>,
     /// The game, behind the menu: RGBA, and its size
     backdrop: Option<(Vec<u8>, (u32, u32))>,
+    /// The backdrop is a paused game: how that looks behind the pages, once it was needed. A page
+    /// `beside` it shows it as it is.
+    paused: Option<Option<Vec<u8>>>,
     /// Noise in the user's colours, or for the gamepad setup in dark ones: behind all that has no `backdrop`
     ground: Ground,
     beside: bool,
@@ -344,12 +402,36 @@ pub struct Menu {
     sounds: Option<Sounds>,
 }
 
+/// A progress bar's way to where it should be: most of it fast, the rest slowly but surely
+pub fn towards(now: f64, to: f64, seconds: f64) -> f64 {
+    // Left after a second, and what is added in one
+    const LEFT: f64 = 0.03;
+    const STEADY: f64 = 0.01;
+    let rest = (to - now) * LEFT.powf(seconds);
+    let steady = STEADY * seconds;
+    if rest.abs() <= steady { to } else { to - rest + steady.copysign(rest) }
+}
+
+/// Where a progress bar is. It starts at the first place that it is given.
+#[derive(Default)]
+pub struct Bar(Option<(f64, Instant)>);
+
+impl Bar {
+    pub fn at(&mut self, part: f64) -> f64 {
+        let part = self.0.map_or(part, |(now, then)| towards(now, part, then.elapsed().as_secs_f64()));
+        self.0 = Some((part, Instant::now()));
+        part
+    }
+}
+
 /// The hand moves this often.
 const STEP: Duration = Duration::from_millis(200);
 /// The place for the next letter is seen this long, and then not.
 const BLINK: Duration = Duration::from_millis(500);
 /// Longer lists scroll.
 const VISIBLE: usize = 11;
+/// The same on a page with `pictures`
+const VISIBLE_PICTURES: usize = 8;
 /// The same on a page with `mono`
 const VISIBLE_SMALL: usize = 20;
 /// So many lines of a log are seen (its height is in menu.css).
@@ -363,8 +445,6 @@ const MAPPING_LINES: usize = 5;
 const ROW: usize = 30;
 /// How many of them the large window has room for
 const LARGE_LINES: usize = 17;
-/// In menu.css
-const COLOURS: usize = 8;
 
 /// Fewer with warnings above, or they would cover the gamepad's name. `wide`: how many times the
 /// screen's height a player has.
@@ -471,7 +551,7 @@ fn markup(p: &Page) -> String {
             out += &format!(r#"<div class="mako-window"><div class="shares">{parts}</div></div>"#);
         }
         // Only the part that scrolls has a bar beside it.
-        let scrolls = p.columns < 2 && p.items.len() > if p.mono { VISIBLE_SMALL } else { VISIBLE };
+        let scrolls = p.columns < 2 && p.items.len() > p.visible();
         let start = if scrolls { r#"<div class="rows scrolls"><div class="mako-list">"# } else { r#"<div class="mako-list">"# };
         out += &match p.columns {
             0 | 1 if p.actions > 0 => r#"<div class="mako-window"><div class="mako-list actions">"#.to_string(),
@@ -484,14 +564,15 @@ fn markup(p: &Page) -> String {
                 out += start;
             }
             let before = item.colour.map(|c| format!(r#"<span class="key" style="background: {c}"></span>"#)).unwrap_or_default();
-            let before = before + &item.glyphs.0.as_ref().map(glyph).unwrap_or_default();
+            let picture = if p.pictures { format!(r#"<img id="picture{i}" src="{}">"#, item.picture.as_deref().map(picture_address).unwrap_or_default()) } else { String::new() };
+            let before = before + &picture + &item.glyphs.0.as_ref().map(glyph).unwrap_or_default();
             let after: String = item.glyphs.1.iter().map(glyph).collect();
             let mark = if item.mark { r#"<span class="mark">!</span>"# } else { "" };
             let swatch = item.swatch.map(|c| format!(r#"<span class="swatch" style="background: {}"></span>"#, look::gradient(c))).unwrap_or_default();
             let slider = item.level.map(|l| format!(r#"<span class="slider"><span class="level" style="width: {}%"></span></span>"#, l.min(100))).unwrap_or_default();
             let value = match item.value.as_str() {
                 "" => String::new(),
-                value if p.turns && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
+                value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
             out += &format!(r#"<div class="mako-list-item">{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
@@ -505,16 +586,21 @@ fn markup(p: &Page) -> String {
             out += r#"<div class="mako-window mako-window--compact" id="note">-</div>"#;
         }
         let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
-        let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["alt"], t!("delete"))) } else { String::new() };
-        out += &format!("<footer>{}{fine}{remove}{}</footer>", badge(&["accept"], t!("choose")), badge(&["back"], t!("back")));
+        let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["erase"], t!("delete"))) } else { String::new() };
+        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{remove}{}</footer>"#, badge(&["accept"], t!("choose")), badge(&["back"], t!("back")));
     } else {
-        let alt = p.alt.map(|what| badge(&["alt"], what)).unwrap_or_default();
+        let (alt, back) = match p.background {
+            Some(what) => (badge(&["alt"], t!("cancel")), what),
+            None => (String::new(), t!("cancel")),
+        };
         if p.log {
             out += r#"<div class="mako-window"><div id="log">-</div></div>"#;
         }
-        out += &format!("<footer>{alt}{}</footer>", badge(&["back"], t!("cancel")));
+        let not_now = p.not_now.map(|why| format!(r#"<span class="not-now">{}</span>"#, escape(why))).unwrap_or_default();
+        let now = p.now.map_or(not_now, |what| badge(&["accept"], what));
+        out += &format!("<footer>{now}{alt}{}</footer>", badge(&["back"], back));
     }
-    let class = if p.beside { "beside" } else if p.mono { "mono" } else { "" };
+    let class = if p.beside { "beside" } else if p.mono { "mono" } else if p.pictures { "pictures" } else { "" };
     document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent")
 }
 
@@ -528,6 +614,21 @@ fn document(body: &str, style: &str) -> String {
 pub fn glyph(glyph: &Glyph) -> String {
     let (class, text) = shown(glyph);
     format!(r#"<span class="{class}">{}</span>"#, escape(&text))
+}
+
+/// One that has to be held, with a ring for how long it has been: see `Menu::hold`
+pub fn held_glyph(what: &Glyph) -> String {
+    held_by(what, "")
+}
+
+/// `who`: whose it is, if there are several
+fn held_by(what: &Glyph, who: &str) -> String {
+    format!(r#"<span class="hold" id="hold{who}" style="background: {}"><span class="hole"></span>{}</span>"#, ring(0.0), glyph(what))
+}
+
+fn ring(part: f64) -> String {
+    let degrees = part.clamp(0.0, 1.0) * 360.0;
+    format!("conic-gradient(#fff 0deg {degrees:.1}deg, #444 {degrees:.1}deg 360deg)")
 }
 
 /// What is on the keyboard at this place. None: it is further down.
@@ -608,8 +709,35 @@ fn rolling(rows: &str, id: u32, at: f64, shown: usize, count: usize) -> String {
     )
 }
 
+/// About how wide one is in a mapping, with what is between them, in the style sheet's pixels
+fn glyph_width(glyph: &Glyph) -> f64 {
+    match glyph {
+        Glyph::Icon(_) => 27.0,
+        Glyph::Small(_) | Glyph::Yellow(_) => 22.0,
+        Glyph::Framed(text) | Glyph::Word(text) => 20.0 + 9.0 * text.chars().count() as f64,
+    }
+}
+
+/// As many as there is room for, but always one
+fn fitting(glyphs: &[Glyph], room: f64) -> String {
+    const MORE: f64 = 16.0;
+    let widths = |n: usize| glyphs[..n].iter().map(glyph_width).sum::<f64>();
+    let count = glyphs.len();
+    if count < 2 || widths(count) <= room {
+        return glyphs.iter().map(glyph).collect();
+    }
+    let shown = (1..count).rev().find(|n| widths(*n) + MORE <= room).unwrap_or(1);
+    glyphs[..shown].iter().map(glyph).collect::<String>() + "…"
+}
+
+/// What the two columns of a mapping are
+fn columns() -> String {
+    format!(r#"<div class="columns"><span>{}</span><span class="way"><span class="tip">◀</span><span class="line-of-it"></span></span><span>{}</span></div>"#, t!("Emulated"), t!("Physical"))
+}
+
 /// A player changes what their buttons do. With few players there is `large`: room for words.
-fn edit_rows(edit: &EditPart, shown: usize, large: bool) -> String {
+fn edit_rows(edit: &EditPart, shown: usize, large: bool, room: f64) -> String {
+    let words = |text: &str| 12.0 * text.chars().count() as f64;
     let count = edit.rows.len() + 1;
     let first = edit.line.saturating_sub(shown / 2).min(count.saturating_sub(shown));
     let rows: String = (first..count.min(first + shown)).map(|i| {
@@ -620,8 +748,12 @@ fn edit_rows(edit: &EditPart, shown: usize, large: bool) -> String {
         let from = match edit.waiting.filter(|_| i == edit.line) {
             Some(left) => t!("press… {left}", left),
             None if sources.is_empty() => "-".into(),
-            // The words first, so that the pictures line up at the edge
-            None => (if large { format!("{} ", escape(names)) } else { String::new() }) + &sources.iter().map(glyph).collect::<String>(),
+            None => {
+                let room = room - glyph_width(target) - if large { words(name) } else { 0.0 };
+                let all = words(names) + sources.iter().map(glyph_width).sum::<f64>();
+                // The words first, so that the pictures line up at the edge
+                (if large && all <= room { format!("{} ", escape(names)) } else { String::new() }) + &fitting(sources, room)
+            }
         };
         let to = if large && !matches!(target, Glyph::Framed(_) | Glyph::Word(_)) { format!("{} {}", glyph(target), escape(name)) } else { glyph(target) };
         format!(r#"<div class="{class}"><span>{to}</span><span>{from}</span></div>"#)
@@ -644,13 +776,13 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
             out += &format!(r#"<div class="{class}" style="{place}">P{}<br>{what}</div>"#, port + 1);
         }
     }
-    for (cell, player) in stage.cells.iter().zip(&page.players) {
+    for ((cell, player), own) in stage.cells.iter().zip(&page.players).zip(stage.colours()) {
         let (left, width) = stage.cell(cell, size);
         let lines = mapping_lines(&player.warnings, width * size.0 as f64 / size.1.max(1) as f64);
         let place = place((left, width));
         let choice = escape(&player.choice);
         let choice = match (player.ready, player.more) {
-            (true, _) => format!(r#"<span class="mako-badge">{choice}</span>"#),
+            (true, _) => format!(r#"<span class="mako-badge player{}">{choice}</span>"#, own + 1),
             (_, true) => format!(r#"<span class="turn">◀</span>&nbsp;&nbsp; {choice} &nbsp;&nbsp;<span class="turn">▶</span>"#),
             _ => choice,
         };
@@ -659,7 +791,9 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
         let warnings = if warnings.is_empty() { warnings } else { format!(r#"<div class="warning">{warnings}</div>"#) };
         // Every player has a colour. With six or more there is little room.
         let narrow = if width * (size.0 as f64) < 0.32 * size.1 as f64 { " narrow" } else { "" };
-        let colour = format!("player{}{narrow}", cell.port % COLOURS + 1);
+        let colour = format!("player{}{narrow}", own + 1);
+        // For a line, without what is around it
+        let room = |width: f64| width * size.0 as f64 / size.1.max(1) as f64 * 800.0 - if narrow.is_empty() { 126.0 } else { 78.0 };
         if let Some(edit) = &player.edit {
             // The room above is this player's own, and a single player has all of it.
             let wide = if stage.cells.len() == 1 { (0.75 * size.1 as f64 / size.0 as f64).min(0.98).max(width) } else { width };
@@ -667,26 +801,32 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
             let shown = LARGE_LINES - if warnings.is_empty() { 0 } else { MAPPING_LINES - lines };
             let place = format!("left: {:.3}%; width: {:.3}%", left * 100.0, wide * 100.0);
             large += &format!(
-                r#"<div class="mapping large {colour}" style="{place}"><div class="mako-window"><div class="head">{choice}</div><div class="head small">{prompts}</div>{warnings}{}</div></div>"#,
-                edit_rows(edit, shown, wide * size.0 as f64 / size.1.max(1) as f64 > 0.5)
+                r#"<div class="mapping large {colour}" style="{place}"><div class="mako-window"><div class="head">{choice}</div><div class="head small">{prompts}</div>{warnings}{}{}</div></div>"#,
+                columns(), edit_rows(edit, shown, wide * size.0 as f64 / size.1.max(1) as f64 > 0.5, room(wide))
             );
         } else {
             out += &format!(r#"<div class="choice" style="{place}">{choice}</div><div class="prompts{narrow}" style="{place}">{prompts}</div>"#);
         }
         let class = match cell.host.bus {
             Bus::Bluetooth => "host bluetooth",
-            Bus::Usb => "host",
-            Bus::Wireless | Bus::BuiltIn | Bus::Other => "host plain",
+            Bus::Usb | Bus::Wireless => "host",
+            // Steam's sign is there.
+            _ if cell.host.steams => "host",
+            Bus::BuiltIn | Bus::Other => "host plain",
         };
         out += &format!(r#"<div class="{class}" style="{place}">{}<br>{}</div>"#, escape(&cell.host.address), escape(&cell.host.name.to_uppercase()));
-        if !player.mapping.is_empty() {
+        if let Some(back) = &player.testing {
+            // The keyboard's is only pressed.
+            let end = if cell.host.id == crate::input::KEYBOARD { t!("{back}: end test", back = glyph(back)) } else { t!("Hold {back} to end test", back = held_by(back, &cell.host.id.to_string())) };
+            out += &format!(r#"<div class="mapping testing {colour}" style="{place}"><div class="mako-window"><div>{}</div><div class="end">{end}</div></div></div>"#, t!("Input Test"));
+        } else if !player.mapping.is_empty() {
             let roll = rolls.entry(cell.host.id).or_insert_with(Roll::new);
             roll.seen = (lines * ROW) as f64;
             roll.most = (player.mapping.len().saturating_sub(lines) * ROW) as f64;
             (roll.at, roll.to) = (roll.at.min(roll.most), roll.to.min(roll.most));
             let rows: String = player.mapping.iter()
-                .map(|(from, to)| format!(r#"<div class="line"><span>{}</span><span>{}</span></div>"#, glyph(to), glyph(from))).collect();
-            out += &format!(r#"<div class="mapping {colour}" style="{place}">{warnings}<div class="mako-window">{}</div></div>"#, rolling(&rows, cell.host.id, roll.at, lines, player.mapping.len()));
+                .map(|(from, to)| format!(r#"<div class="line"><span>{}</span><span>{}</span></div>"#, glyph(to), fitting(from, room(width) - glyph_width(to)))).collect();
+            out += &format!(r#"<div class="mapping {colour}" style="{place}">{warnings}<div class="mako-window">{}{}</div></div>"#, columns(), rolling(&rows, cell.host.id, roll.at, lines, player.mapping.len()));
         } else {
             // Next time it begins at the top.
             rolls.remove(&cell.host.id);
@@ -699,6 +839,61 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
     document(&format!(r#"<div class="pads">{out}{large}<div class="help">{}</div></div>"#, page.help), "background: transparent")
 }
 
+/// A picture, RGBA, blurred and with half of its colour. The blur is as wide on any screen.
+fn out_of_focus(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    // It is blurred when small, which takes little time and looks the same.
+    let step = (height / 180).max(1);
+    let (w, h) = (width.div_ceil(step), height.div_ceil(step));
+    let mut small = vec![[0f32; 3]; w * h];
+    for (i, out) in small.iter_mut().enumerate() {
+        let (left, top) = (i % w * step, i / w * step);
+        let (right, bottom) = ((left + step).min(width), (top + step).min(height));
+        for y in top..bottom {
+            for p in pixels[(y * width + left) * 4..(y * width + right) * 4].chunks_exact(4) {
+                (0..3).for_each(|c| out[c] += p[c] as f32);
+            }
+        }
+        let count = ((right - left) * (bottom - top)) as f32;
+        let mean = out.map(|v| v / count);
+        let grey = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
+        *out = mean.map(|v| (v + grey) / 2.0);
+    }
+    // Three times the mean of three looks like a real blur.
+    for _ in 0..3 {
+        for (across, count) in [(1, w), (w, h)] {
+            let from = small.clone();
+            for (i, out) in small.iter_mut().enumerate() {
+                let at = i / across % count;
+                let before = if at > 0 { from[i - across] } else { from[i] };
+                let after = if at + 1 < count { from[i + across] } else { from[i] };
+                *out = [0, 1, 2].map(|c| (before[c] + from[i][c] + after[c]) / 3.0);
+            }
+        }
+    }
+    // Between which two of the small ones, and how far
+    let between = |at: usize, count: usize| {
+        let at = ((at as f32 + 0.5) / step as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+        (at as usize, (at as usize + 1).min(count - 1), at.fract())
+    };
+    let columns: Vec<_> = (0..width).map(|x| between(x, w)).collect();
+    let mut out = Vec::with_capacity(pixels.len());
+    let mut row = vec![[0f32; 3]; w];
+    for y in 0..height {
+        let (above, below, part) = between(y, h);
+        for (x, to) in row.iter_mut().enumerate() {
+            let (a, b) = (small[above * w + x], small[below * w + x]);
+            *to = [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * part);
+        }
+        for &(left, right, part) in &columns {
+            let (a, b) = (row[left], row[right]);
+            let [r, g, b] = [0, 1, 2].map(|c| (a[c] + (b[c] - a[c]) * part + 0.5) as u8);
+            out.extend([r, g, b, 255]);
+        }
+    }
+    out
+}
+
 /// Readable from across a room: how many pixels one of the style sheet's is
 pub fn scale((_, height): (u32, u32)) -> f32 {
     (height as f32 / 800.0).clamp(0.5, 5.0)
@@ -707,6 +902,9 @@ pub fn scale((_, height): (u32, u32)) -> f32 {
 fn viewport(size: (u32, u32)) -> Viewport {
     Viewport::new(size.0, size.1, scale(size), ColorScheme::Dark)
 }
+
+/// How long a toast stays
+const TOAST: Duration = Duration::from_millis(5500);
 
 /// A picture of its own: RGBA, multiplied by its alpha
 pub struct Sprite {
@@ -735,7 +933,7 @@ impl Artist {
 
 fn open(html: &str, fonts: &FontContext, size: (u32, u32)) -> HtmlDocument {
     HtmlDocument::from_html(html, DocumentConfig {
-        viewport: Some(viewport(size)), base_url: Some("zanzodo://materia-ui/".into()), net_provider: Some(Arc::new(Assets)),
+        viewport: Some(viewport(size)), base_url: Some("rfe://materia-ui/".into()), net_provider: Some(Arc::new(Assets)),
         font_ctx: Some(fonts.clone()), ..Default::default()
     })
 }
@@ -750,14 +948,13 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, alt: false, removable: Vec::new(), backdrop: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
+            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
         }
     }
 
     fn play(&self, sound: Sound) {
         if let Some(sounds) = &self.sounds {
-            // materia-ui's default volume
-            sounds.output.play(&sounds.samples[sound as usize], 0.38 * look::now().volume(sound as usize));
+            sounds.play(sound);
         }
     }
 
@@ -776,6 +973,35 @@ impl Menu {
     pub fn hold_roll(&mut self, id: u32, way: f64) {
         if let Some(roll) = self.rolls.get_mut(&id) {
             roll.hold(way, Instant::now());
+        }
+    }
+
+    /// How much of the time is over for which the button in `held_glyph` is to be held. `by`: in the
+    /// windows of testing, where everyone has one; someone who does not play fills all of them.
+    pub fn hold(&mut self, part: f64, by: u32) {
+        let testing: Vec<u32> = self.pads.iter().flat_map(|p| p.stage.cells.iter().zip(&p.players)).filter(|c| c.1.testing.is_some()).map(|c| c.0.host.id).collect();
+        let ids = if testing.is_empty() {
+            vec!["hold".to_string()]
+        } else {
+            testing.iter().filter(|id| **id == by || !testing.contains(&by)).map(|id| format!("hold{id}")).collect()
+        };
+        for id in ids {
+            if let Some(node) = self.doc.get_element_by_id(&id) {
+                self.doc.mutate().set_style_property(node, "background", &ring(part));
+                self.drawn = None;
+            }
+        }
+    }
+
+    /// The colour that each player's window has in the gamepad setup, in the order of the players
+    pub fn colours(&self) -> Vec<usize> {
+        self.pads.as_ref().map(|p| p.stage.colours()).unwrap_or_default()
+    }
+
+    /// Lights up what is pressed on the emulated pads.
+    pub fn light(&mut self, pressed: Vec<Pressed>) {
+        if self.pads.as_mut().is_some_and(|p| p.stage.light(pressed)) {
+            self.drawn = None;
         }
     }
 
@@ -807,6 +1033,14 @@ impl Menu {
         self.selected
     }
 
+    /// The picture of a line has come.
+    pub fn set_picture(&mut self, line: usize, file: &Path) {
+        if let Some(node) = self.doc.get_element_by_id(&format!("picture{line}")) {
+            self.doc.mutate().set_attribute(node, qual_name!("src"), &picture_address(file));
+            self.drawn = None;
+        }
+    }
+
     /// Moves the hand.
     pub fn point_at(&mut self, line: usize) {
         self.select(line);
@@ -830,12 +1064,22 @@ impl Menu {
         self.play(Sound::Cancel);
     }
 
+    /// Shows this for a while at the bottom left, over all pages.
+    pub fn toast(&mut self, title: &str, about: &str) {
+        let scale = viewport(self.size).scale_f64() as f32;
+        let size = ((620.0 * scale).min(self.size.0 as f32) as u32, (136.0 * scale).min(self.size.1 as f32) as u32);
+        let html = format!(r#"<div class="popup"><div class="mako-window"><div class="words"><div class="title">{}</div><div class="about">{}</div></div></div></div>"#, escape(title), escape(about));
+        self.toast = Some((Artist::default().draw(&html, (size.0.max(1), size.1.max(1)), scale), Instant::now()));
+        self.drawn = None;
+    }
+
     pub fn show(&mut self, page: &Page) {
-        self.pads = None;
+        (self.pads, self.bar) = (None, Bar::default());
         (self.columns, self.turns, self.volumes, self.beside, self.actions) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions);
-        self.alt = page.alt.is_some();
-        self.visible = if page.mono { VISIBLE_SMALL } else { VISIBLE };
+        (self.alt, self.now) = (page.background.is_some(), page.now.is_some());
+        self.visible = page.visible();
         self.removable = page.items.iter().map(|i| i.removable).collect();
+        self.fixed = page.items.iter().map(|i| i.fixed).collect();
         self.doc = open(&markup(page), &self.fonts, self.size);
         let lines = self.doc.query_selector_all(".mako-list-item").unwrap_or_default();
         self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
@@ -855,6 +1099,7 @@ impl Menu {
     /// Changes a page that shows progress.
     pub fn progress(&mut self, status: &str, percent: f64) {
         self.set_text("status", status);
+        let percent = self.bar.at(percent / 100.0) * 100.0;
         if let Some(done) = self.doc.get_element_by_id("done") {
             self.doc.mutate().set_style_property(done, "width", &format!("{percent:.1}%"));
         }
@@ -917,6 +1162,10 @@ impl Menu {
         }
     }
 
+    fn is_fixed(&self, line: usize) -> bool {
+        self.fixed.get(line).is_some_and(|f| *f)
+    }
+
     fn select(&mut self, line: usize) {
         let Some((node, note)) = self.lines.get(line).cloned() else { return };
         let highlighted = || QualName { local: LocalName::from("data-highlighted"), ..qual_name!("class") };
@@ -930,6 +1179,10 @@ impl Menu {
         if let Some(remove) = self.doc.get_element_by_id("remove") {
             let can = self.removable.get(line).is_some_and(|r| *r);
             self.doc.mutate().set_style_property(remove, "display", if can { "inline" } else { "none" });
+        }
+        if let Some(choose) = self.doc.get_element_by_id("choose") {
+            let can = !self.is_fixed(line);
+            self.doc.mutate().set_style_property(choose, "display", if can { "inline" } else { "none" });
         }
         self.set_text("note", if note.is_empty() { "\u{a0}" } else { &note });
         self.selected = line;
@@ -966,7 +1219,13 @@ impl Menu {
     /// What is seen behind the pages from now on. None: the usual background
     pub fn set_backdrop(&mut self, picture: Option<(Vec<u8>, (u32, u32))>) {
         self.backdrop = picture;
-        self.drawn = None;
+        (self.paused, self.drawn) = (None, None);
+    }
+
+    /// The same with a paused game, out of focus and paler, except for a page `beside` it
+    pub fn set_game_backdrop(&mut self, pixels: Vec<u8>, size: (u32, u32)) {
+        self.set_backdrop(Some((pixels, size)));
+        self.paused = Some(None);
     }
 
     fn line_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -1043,7 +1302,7 @@ impl Menu {
                 }
                 false
             }
-            // On gamepads, the button that also clears what a button does
+            // Not all gamepads have one to delete with.
             Action::Erase | Action::Alt => {
                 k.text.pop();
                 false
@@ -1096,6 +1355,10 @@ impl Menu {
                 self.play(Sound::Confirm);
                 return Some(Answer::Remove(self.selected));
             }
+            Action::Accept if self.now => {
+                self.play(Sound::Confirm);
+                return Some(Answer::Line(0));
+            }
             _ if count == 0 => return None,
             Action::Left | Action::Right if self.turns => {
                 if !self.volumes {
@@ -1117,7 +1380,7 @@ impl Menu {
             self.select(next);
             self.play(Sound::Cursor);
         }
-        if !matches!(action, Action::Accept | Action::Done | Action::Click(..)) {
+        if !matches!(action, Action::Accept | Action::Done | Action::Click(..)) || self.is_fixed(next) {
             return None;
         }
         if !self.volumes {
@@ -1159,7 +1422,10 @@ impl Menu {
             }
             blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0);
         }, &mut self.pixels);
-        let picture = self.backdrop.as_ref().filter(|b| b.1 == size && self.pads.is_none()).map(|b| &b.0);
+        let picture = self.backdrop.as_ref().filter(|b| b.1 == size && self.pads.is_none()).map(|b| match &mut self.paused {
+            Some(paused) if !self.beside => &*paused.get_or_insert_with(|| out_of_focus(&b.0, size)),
+            _ => &b.0,
+        });
         let light = if self.beside || self.pads.is_some() { 256 } else { (PAGE_LIGHT * 256.0) as u32 };
         let under = picture.unwrap_or_else(|| self.ground.paint(size, self.pads.is_some()));
         for (over, under) in self.pixels.chunks_exact_mut(4).zip(under.chunks_exact(4)) {
@@ -1169,6 +1435,19 @@ impl Menu {
                 over[i] = (over[i] as u32 + under[i] as u32 * through / (255 * 256)).min(255) as u8;
             }
             over[3] = 255;
+        }
+        self.toast.take_if(|t| t.1.elapsed() > TOAST);
+        if let Some((sprite, _)) = &self.toast {
+            let edge = (18.0 * scale) as u32;
+            let (width, height) = (sprite.size.0.min(size.0.saturating_sub(edge)), sprite.size.1.min(size.1.saturating_sub(edge)));
+            for y in 0..height {
+                let to = (((size.1 - edge - height + y) * size.0 + edge) * 4) as usize;
+                let from = ((y * sprite.size.0) * 4) as usize;
+                for (over, new) in self.pixels[to..to + width as usize * 4].chunks_exact_mut(4).zip(sprite.pixels[from..].chunks_exact(4)) {
+                    let through = 255 - new[3] as u32;
+                    (0..3).for_each(|i| over[i] = (new[i] as u32 + over[i] as u32 * through / 255).min(255) as u8);
+                }
+            }
         }
         self.drawn = Some(Instant::now());
         Some(&self.pixels)
@@ -1180,6 +1459,39 @@ mod tests {
     use super::*;
 
     const SIZE: (u32, u32) = (1280, 800);
+
+    #[test]
+    fn paused_games_are_out_of_focus() {
+        // Red on the left, black on the right; no size that divides well
+        let (width, height) = (1283, 725);
+        let picture: Vec<u8> = (0..width * height).flat_map(|i| [if i % width < 640 { 200 } else { 0 }, 0, 0, 255]).collect();
+        let since = Instant::now();
+        let soft = out_of_focus(&picture, (width, height));
+        assert!(since.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(soft.len(), picture.len());
+        let at = |x: u32| &soft[((300 * width + x) * 4) as usize..][..3];
+        assert!((120..136).contains(&at(100)[0]) && (24..36).contains(&at(100)[1]), "{:?}", at(100));
+        assert!((40..90).contains(&at(640)[0]) && at(1200) == [0, 0, 0], "{:?}", at(640));
+        let row: Vec<u8> = (0..width).map(|x| at(x)[0]).collect();
+        assert!(row.windows(2).all(|p| p[0] >= p[1] && p[0] - p[1] < 12));
+        assert_eq!(out_of_focus(&[9, 9, 9, 255], (1, 1)), [9, 9, 9, 255]);
+    }
+
+    #[test]
+    fn bars_are_smooth() {
+        for (from, to) in [(0.0, 1.0), (0.7, 0.2)] {
+            let (mut now, mut frames): (f64, _) = (from, 0);
+            while now != to {
+                let next = towards(now, to, 0.016);
+                assert!((next - to).abs() < (now - to).abs() && (next - to) * (now - to) >= 0.0);
+                assert!((next - now).abs() < 0.06);
+                (now, frames) = (next, frames + 1);
+            }
+            // All of the way, in a few seconds
+            assert!((30..200).contains(&frames), "{frames}");
+        }
+        assert_eq!(Bar::default().at(0.4), 0.4);
+    }
 
     fn menu() -> Menu {
         let mut menu = Menu::with(None);
@@ -1200,12 +1512,20 @@ mod tests {
     }
 
     #[test]
+    fn lines_to_read() {
+        let mut m = Menu::with(None);
+        let items = [false, true].map(|fixed| Item { name: "a", fixed, ..Default::default() }).into();
+        m.show(&Page { title: "Header", items, ..Default::default() });
+        assert_eq!((m.handle(Action::Accept), m.handle(Action::Down), m.handle(Action::Accept), m.handle(Action::Back)), (Some(Answer::Line(0)), None, None, Some(Answer::Back)));
+    }
+
+    #[test]
     fn beside_cancelling() {
         let mut m = Menu::with(None);
         let lines = [true, false].map(|removable| Item { name: "a", removable, ..Default::default() }).into();
         m.show(&Page { title: "Folders", items: lines, ..Default::default() });
         assert_eq!((m.handle(Action::Alt), m.handle(Action::Down), m.handle(Action::Alt)), (Some(Answer::Remove(0)), None, None));
-        m.show(&Page { title: "Rescan", progress: Some(0.0), alt: Some("run in background"), ..Default::default() });
+        m.show(&Page { title: "Rescan", progress: Some(0.0), background: Some("run in background"), ..Default::default() });
         assert_eq!((m.handle(Action::Alt), m.handle(Action::Type('s')), m.handle(Action::Accept), m.handle(Action::Back)), (Some(Answer::Alt), Some(Answer::Alt), None, Some(Answer::Back)));
         m.show(&Page { title: "Fetching", progress: Some(0.0), ..Default::default() });
         assert_eq!(m.handle(Action::Alt), None);
@@ -1296,8 +1616,8 @@ mod tests {
     fn gamepads() {
         use crate::{input::{Host, Kind}, multitap::Socket, stage::Cell};
         let mut m = menu();
-        let page = |mapping: Vec<(Glyph, Glyph)>| {
-            let host = Host { id: 1, model: Kind::Xbox360.into(), name: "Xbox 360".into(), bus: Bus::Usb, address: "045E:028E".into() };
+        let page = |mapping: Vec<(Vec<Glyph>, Glyph)>| {
+            let host = Host { id: 1, model: Kind::Xbox360.into(), name: "Xbox 360".into(), bus: Bus::Usb, steams: false, address: "045E:028E".into() };
             let pad = include_str!("../assets/gamepads/emulated/n64.svg");
             PadsPage {
                 stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1) }], None), ports: vec![String::new(); 4],
@@ -1314,9 +1634,17 @@ mod tests {
         assert!(bright(&m, 1, 150, 370) > 500 && picture > 5000);
         assert_eq!(bright(&m, 0, 150, 370), 0, "dim");
         // The window over it lets only some of that through.
-        m.show_pads(page(vec![(Glyph::Icon('\u{21d3}'), Glyph::Framed("A".into())); 9]));
+        m.show_pads(page(vec![(vec![Glyph::Icon('\u{21d3}')], Glyph::Framed("A".into())); 9]));
         m.draw(SIZE).unwrap();
         assert!(bright(&m, 1, 480, 672) < picture / 2);
+    }
+
+    #[test]
+    fn as_many_as_fit() {
+        let all = vec![Glyph::Icon('a'); 4];
+        let shown = |room| { let s = fitting(&all, room); (s.matches("<span").count(), s.ends_with('…')) };
+        assert_eq!([200.0, 108.0, 100.0, 60.0, 0.0].map(shown), [(4, false), (4, false), (3, true), (1, true), (1, true)]);
+        assert!(!fitting(&all[..1], 0.0).contains('…'));
     }
 
     #[test]

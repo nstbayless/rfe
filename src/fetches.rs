@@ -1,5 +1,5 @@
 //! Downloads of games from servers that go on in the background, each in a process of its own: each game
-//! is played by a new zanzodo in the place of this one, which would end them otherwise. It keeps its
+//! is played by a new rfe in the place of this one, which would end them otherwise. It keeps its
 //! process id, though, and so they stay its children. What they do is in a file for each.
 use crate::cores::{write_atomic, Dirs, Progress};
 use crate::remote::{self, Address};
@@ -8,9 +8,9 @@ use crate::settings::Settings;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Starts such a process: then come the file, and the game.
 pub const FETCH: &str = "--fetch";
@@ -131,10 +131,17 @@ impl Fetch {
     }
 }
 
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Relaxed);
+}
+
 /// What such a process does.
 pub fn run(file: PathBuf, game: PathBuf) -> ExitCode {
     let parent = unsafe { libc::getppid() };
     let progress = Arc::new(Progress::default());
+    let cancel = progress.clone();
     let wish = wish(&file);
     let write = {
         let (game, progress) = (game.clone(), progress.clone());
@@ -156,10 +163,26 @@ pub fn run(file: PathBuf, game: PathBuf) -> ExitCode {
             Err(trouble) => Err(trouble.explain(&address)),
         }
     });
+    unsafe { libc::signal(libc::SIGTERM, stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    let mut stopped: Option<Instant> = None;
     while !result.is_finished() {
+        if STOP.load(Relaxed) {
+            // What has come so far is written down. If the server does not answer, there is no time for that.
+            cancel.cancel.store(true, Relaxed);
+            if stopped.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                return ExitCode::FAILURE;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
         write(None);
-        std::thread::sleep(Duration::from_millis(250));
-        // zanzodo was left.
+        for _ in 0..25 {
+            if STOP.load(Relaxed) || result.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // rfe was left.
         if unsafe { libc::getppid() } != parent {
             return ExitCode::FAILURE;
         }
@@ -175,7 +198,7 @@ mod tests {
 
     #[test]
     fn files() {
-        let root = std::env::temp_dir().join(format!("zanzodo-fetches-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-fetches-{}", std::process::id()));
         let p = PathBuf::new;
         let dirs = Dirs { cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: root.clone(), kept: p() };
         assert!(all(&dirs).is_empty());
@@ -189,7 +212,7 @@ mod tests {
         put(format!("{me}-0000.json"), child.id(), None);
         put(format!("{me}-0001.json"), 0, Some(""));
         put(format!("{me}-0002.json"), 0, None);
-        // Of a zanzodo that is gone
+        // Of a rfe that is gone
         put("999999999-0000.json".into(), 0, None);
         let now = all(&dirs);
         assert_eq!((now.len(), now[0].part(), now[0].end.clone(), now[1].end.clone()), (3, 0.25, None, Some(Ok(()))));

@@ -1,11 +1,11 @@
 #!/bin/bash
-# Builds zanzodo. Every eighth time it first deletes what was built of zanzodo and gamechecker,
+# Builds rfe. Every eighth time it first deletes what was built of rfe and gamechecker,
 # whose old copies Cargo keeps. The libraries stay, as those take minutes to build.
 # Usage: ./build.sh [cargo's arguments; "build" if none], for example ./build.sh test
 #        ./build.sh texts    brings the translation files in assets/locale up to date with the code
 cd "$(dirname "$0")" || exit 1
 if [ "$1" = texts ]; then
-    export ZANZODO_UPDATE_TEXTS=1
+    export RFE_UPDATE_TEXTS=1
     set -- test -q files_have_all_texts
 fi
 # Builds since the last clean
@@ -16,7 +16,7 @@ if (( builds >= 8 )); then
         echo "build.sh: time to clean, but something else is building: next time then" >&2
     else
         echo "build.sh: cleaning first, as every eighth time" >&2
-        cargo clean -p zanzodo -p gamechecker || exit
+        cargo clean -p rfe -p gamechecker || exit
         builds=0
     fi
 fi

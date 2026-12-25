@@ -1,6 +1,6 @@
 // newpixie CRT
 // by Mattias Gustavsson
-// adapted for slang by hunterk, and from that to GLSL for zanzodo
+// adapted for slang by hunterk, and from that to GLSL for ReallyFriendlyEmulator
 
 /*
 ------------------------------------------------------------------------------

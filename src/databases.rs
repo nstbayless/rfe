@@ -1,7 +1,7 @@
-//! gamechecker's databases, which zanzodo keeps in its cache folder ($XDG_CACHE_HOME/zanzodo/
+//! gamechecker's databases, which rfe keeps in its cache folder ($XDG_CACHE_HOME/rfe/
 //! databases): libretro's game index, RetroAchievements' hashes, and its hubs (series, genres,
 //! developers ...). Downloaded copies are used where there are any. Otherwise, or if a download
-//! failed, a small stand-in built into zanzodo (assets/databases, made with gamechecker
+//! failed, a small stand-in built into rfe (assets/databases, made with gamechecker
 //! --write-bundle) is unpacked into databases/bundled and used instead: it knows the consoles'
 //! games by CRC32, but not arcade sets.
 use crate::cores::Dirs;
@@ -38,7 +38,7 @@ pub fn open(dirs: &Dirs) -> Option<Checker> {
     let (got, fallback) = (downloaded(dirs), bundled(dirs));
     if !FILES.iter().all(|f| got.join(f).exists()) {
         if let Err(e) = unpack_bundle(&fallback) {
-            eprintln!("zanzodo: {e}");
+            eprintln!("rfe: {e}");
         }
     }
     let [db, ra, hubs] = FILES.map(|f| if got.join(f).exists() { got.join(f) } else { fallback.join(f) });
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn built_in_databases() {
-        let dir = std::env::temp_dir().join(format!("zanzodo-databases-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rfe-databases-{}", std::process::id()));
         unpack_bundle(&dir).unwrap();
         let stamp = std::fs::metadata(dir.join("bundle.crc32")).unwrap().modified().unwrap();
         // the same bundle again: left as it is

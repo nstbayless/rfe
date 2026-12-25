@@ -223,6 +223,8 @@ fn lost(e: impl std::fmt::Display) -> Failure {
 
 /// A connection. Paths are those of `Address`.
 pub trait Server: Send {
+    /// Someone waits: rather give up soon and connect again than hope that a transfer goes on.
+    fn hurry(&mut self) {}
     /// Without what cannot be a file here
     fn list(&mut self, folder: &str) -> Result<Vec<Item>, Failure>;
     /// Several at once, which is a lot faster if the server is far away. Err: the connection is lost.
@@ -352,12 +354,12 @@ fn included(path: &Path) -> Vec<PathBuf> {
 // SFTP, version 3
 // --------------------------------------------------------------------------
 
-/// ssh runs zanzodo itself to ask for things. These tell that process what it is for.
-const ASKPASS: &str = "ZANZODO_ASKPASS";
-const TRUST: &str = "ZANZODO_TRUST";
+/// ssh runs rfe itself to ask for things. These tell that process what it is for.
+const ASKPASS: &str = "RFE_ASKPASS";
+const TRUST: &str = "RFE_TRUST";
 /// What it says to this one, among ssh's own messages
-const KEY_MARK: &str = "zanzodo-host-key:";
-const PASSWORD_MARK: &str = "zanzodo-needs-password";
+const KEY_MARK: &str = "rfe-host-key:";
+const PASSWORD_MARK: &str = "rfe-needs-password";
 
 /// If this process was started by ssh with a question: answers it.
 pub fn answer_ssh() -> Option<std::process::ExitCode> {
@@ -905,6 +907,10 @@ fn describe(e: &curl::Error) -> String {
 }
 
 impl Server for Ftp {
+    fn hurry(&mut self) {
+        let _ = self.easy.low_speed_time(Duration::from_secs(6));
+    }
+
     fn list(&mut self, folder: &str) -> Result<Vec<Item>, Failure> {
         let exact = self.exact.unwrap_or(true);
         let text = self.fetch_list(folder, exact).map_err(|e| Failure { lost: is_lost(&e), text: format!("{folder}: {}", describe(&e)) })?;
@@ -1061,7 +1067,7 @@ pub mod tests {
 
     #[test]
     fn this_computer() {
-        let root = std::env::temp_dir().join(format!("zanzodo-here-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-here-{}", std::process::id()));
         std::fs::create_dir_all(root.join("snes")).unwrap();
         std::fs::write(root.join("a.nes"), b"0123456789").unwrap();
         std::os::unix::fs::symlink(root.join("snes"), root.join("link")).unwrap();
@@ -1125,8 +1131,8 @@ pub mod tests {
     fn what_ssh_says() {
         let key = "The authenticity of host 'nas (1.2.3.4)' can't be established.\nED25519 key fingerprint is SHA256:ab+/c1.\nAre you sure (yes/no/[fingerprint])? ";
         assert_eq!(fingerprint(key).as_deref(), Some("SHA256:ab+/c1"));
-        assert_eq!(ssh_trouble("zanzodo-host-key: SHA256:ab+/c1\nHost key verification failed.\n"), Trouble::HostKey("SHA256:ab+/c1".into()));
-        assert_eq!(ssh_trouble("zanzodo-needs-password\nme@nas: Permission denied (publickey,password).\n"), Trouble::Password);
+        assert_eq!(ssh_trouble("rfe-host-key: SHA256:ab+/c1\nHost key verification failed.\n"), Trouble::HostKey("SHA256:ab+/c1".into()));
+        assert_eq!(ssh_trouble("rfe-needs-password\nme@nas: Permission denied (publickey,password).\n"), Trouble::Password);
         assert!(matches!(ssh_trouble("me@nas: Permission denied (publickey).\n"), Trouble::Other(e) if e.contains("key")));
         assert_eq!(ssh_trouble("ssh: Could not resolve hostname nas: Name or service not known\n"), Trouble::Other("Could not resolve hostname nas: Name or service not known".into()));
     }

@@ -52,6 +52,15 @@ impl Audio {
         self.queue.as_ref().map_or(0, Queue::queued)
     }
 
+    /// Drops what was not heard yet. Returns how long that is, in seconds.
+    pub fn clear(&mut self) -> f64 {
+        let left = self.queued() as f64 / self.out_rate;
+        if let Some(queue) = &self.queue {
+            queue.clear();
+        }
+        left
+    }
+
     /// Percent full; None without sound.
     pub fn occupancy(&self) -> Option<u32> {
         self.queue.as_ref()?;

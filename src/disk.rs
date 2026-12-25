@@ -1,4 +1,4 @@
-//! What zanzodo and its games take on the disk, and deleting copies of games from servers. The
+//! What rfe and its games take on the disk, and deleting copies of games from servers. The
 //! user's own games and saves are only counted here.
 use crate::cores::Dirs;
 use crate::library::Entry;
@@ -79,7 +79,7 @@ pub struct Usage {
     pub sizes: [u64; KINDS.len()],
     pub cached: Vec<Game>,
     pub kept: Vec<Game>,
-    /// On each disk that has zanzodo's folders
+    /// On each disk that has rfe's folders
     pub free: Vec<(PathBuf, u64)>,
 }
 
@@ -133,7 +133,7 @@ pub fn set(dirs: &Dirs, games: &[Entry]) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((dirs.clone(), games.to_vec()));
 }
 
-fn state() -> Option<State> {
+pub fn state() -> Option<State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -145,7 +145,8 @@ pub fn has_changed() -> bool {
 fn size_of(path: &Path) -> u64 {
     let Ok(m) = path.symlink_metadata() else { return 0 };
     if !m.is_dir() {
-        return if m.is_file() { m.len() } else { 0 };
+        // Of one with holes only what is there
+        return if m.is_file() { m.len().min(std::os::unix::fs::MetadataExt::blocks(&m) * 512) } else { 0 };
     }
     std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| size_of(&e.path())).sum()
 }
@@ -215,9 +216,9 @@ pub fn about(game: &Game) -> String {
 
 // For the desktop window, whose settings are open while this asks
 
-/// As JSON. The caller has to give it back to `zanzodo_free`.
+/// As JSON. The caller has to give it back to `rfe_free`.
 #[no_mangle]
-extern "C" fn zanzodo_disk_usage(copies_only: bool) -> *mut c_char {
+extern "C" fn rfe_disk_usage(copies_only: bool) -> *mut c_char {
     static LAST: Mutex<Option<Usage>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let usage = match last.take().filter(|_| copies_only) {
@@ -244,9 +245,9 @@ fn hex(path: &Path) -> String {
     path.as_os_str().as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `file`: as in `zanzodo_disk_usage`. Returns what went wrong, also for `zanzodo_free`, or null.
+/// `file`: as in `rfe_disk_usage`. Returns what went wrong, also for `rfe_free`, or null.
 #[no_mangle]
-unsafe extern "C" fn zanzodo_disk_remove(file: *const c_char, unkeep: bool) -> *mut c_char {
+unsafe extern "C" fn rfe_disk_remove(file: *const c_char, unkeep: bool) -> *mut c_char {
     let wanted = unsafe { CStr::from_ptr(file) }.to_string_lossy();
     let mut now = Usage::default();
     now.renew();
@@ -259,7 +260,7 @@ unsafe extern "C" fn zanzodo_disk_remove(file: *const c_char, unkeep: bool) -> *
 }
 
 #[no_mangle]
-unsafe extern "C" fn zanzodo_free(text: *mut c_char) {
+unsafe extern "C" fn rfe_free(text: *mut c_char) {
     if !text.is_null() {
         drop(unsafe { CString::from_raw(text) });
     }
@@ -276,7 +277,7 @@ mod tests {
 
     #[test]
     fn all_is_counted_once() {
-        let root = std::env::temp_dir().join(format!("zanzodo-disk-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-disk-{}", std::process::id()));
         let (config, cache) = (root.join("config"), root.join("cache"));
         let dirs = Dirs {
             cores: config.join("cores"), system: config.join("system"), saves: config.join("saves"), secrets: config.join("secrets.json"), layouts: config.join("layouts.json"),

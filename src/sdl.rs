@@ -1,7 +1,7 @@
 //! What is used of SDL 3: gamepads, and sound. The window is Qt's.
 //!
 //! SDL itself is built by the sdl3-sys crate as it comes. Nothing here second-guesses it; what
-//! zanzodo knows beyond SDL is in `input::Model`.
+//! rfe knows beyond SDL is in `input::Model`.
 use sdl3_sys::everything as sys;
 use std::path::Path;
 use std::ffi::{c_char, c_int, CStr, CString};
@@ -34,6 +34,8 @@ pub enum Event {
     Quit,
     Added(u32),
     Removed(u32),
+    /// Steam has said since, or anew, which gamepad this copy of its stands for.
+    Renamed(u32),
     Button(u32, Button),
     Axis(u32, Axis, i16),
 }
@@ -61,6 +63,7 @@ impl Sdl {
                     sys::SDL_EVENT_QUIT => Some(Event::Quit),
                     sys::SDL_EVENT_GAMEPAD_ADDED => Some(Event::Added(e.gdevice.which.0)),
                     sys::SDL_EVENT_GAMEPAD_REMOVED => Some(Event::Removed(e.gdevice.which.0)),
+                    sys::SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED => Some(Event::Renamed(e.gdevice.which.0)),
                     sys::SDL_EVENT_GAMEPAD_BUTTON_DOWN => Button::of(e.gbutton.button.into()).map(|b| Event::Button(e.gbutton.which.0, b)),
                     sys::SDL_EVENT_GAMEPAD_AXIS_MOTION => Axis::of(e.gaxis.axis.into()).map(|a| Event::Axis(e.gaxis.which.0, a, e.gaxis.value)),
                     _ => None,
@@ -196,7 +199,12 @@ impl Gamepad {
 
     /// Is it Steam Input's copy of a real one? `ids` are those of the real one then.
     pub fn is_steams(&self) -> bool {
-        unsafe { sys::SDL_GetGamepadSteamHandle(self.raw) != 0 }
+        self.steam_handle() != 0
+    }
+
+    /// Steam's number for the real one, 0 if this is no copy
+    pub fn steam_handle(&self) -> u64 {
+        unsafe { sys::SDL_GetGamepadSteamHandle(self.raw) }
     }
 
     /// What Linux calls the way it is connected: 3 for USB, 5 for Bluetooth
@@ -302,6 +310,10 @@ impl Queue {
         self.stream.put(samples)
     }
 
+    pub fn clear(&self) {
+        unsafe { sys::SDL_ClearAudioStream(self.stream.0) };
+    }
+
     /// In frames
     pub fn queued(&self) -> usize {
         unsafe { sys::SDL_GetAudioStreamQueued(self.stream.0) }.max(0) as usize / 8
@@ -359,7 +371,7 @@ mod tests {
 
     #[test]
     fn built_in() {
-        let root = std::env::temp_dir().join(format!("zanzodo-sys-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rfe-sys-{}", std::process::id()));
         for (port, is) in [("3-1", "fixed"), ("5-1", "removable")] {
             let device = root.join("devices/usb").join(port);
             std::fs::create_dir_all(device.join("if/hid")).unwrap();

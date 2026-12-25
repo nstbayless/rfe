@@ -1,16 +1,17 @@
 //! Looks into games: their headers, and the tracks and files of discs. Of what is on a server only
 //! the parts that are looked at are read.
-use crate::cores::Dirs;
+use crate::cores::{Dirs, Progress};
+use crate::partial::{Partial, BLOCK};
 use crate::remote::{self, Address, Server};
 use crate::warm::Skeleton;
 use gamechecker::contents::{Contents, Item};
 use gamechecker::inspect::{self, Field};
 use gamechecker::readers::{self, Place, Source};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc, Mutex};
 
 const DISCS: [&str; 14] = ["cue", "ccd", "chd", "gdi", "iso", "m3u", "img", "bin", "ciso", "rvz", "wia", "wbfs", "gcz", "gcm"];
 
@@ -23,9 +24,14 @@ pub fn has_contents(system: &str, game: &Path) -> bool {
     (inspect::is_disc(system) || ["gc", "wii", "xbox"].contains(&system)) && DISCS.contains(&ext(game).as_str())
 }
 
+/// Is it on a disc, in whatever kind of file?
+pub fn is_on_disc(system: &str, game: &Path) -> bool {
+    (inspect::is_disc(system) || ["gc", "wii", "xbox"].contains(&system)) && !["wad", "pce", "hu"].contains(&ext(game).as_str())
+}
+
 /// Is there a header to show?
 pub fn has_header(system: &str, game: &Path) -> bool {
-    has_contents(system, game) || inspect::has_header(system) && !inspect::is_disc(system) && !["gc", "wii", "xbox"].contains(&system)
+    has_contents(system, game) || system == "wii" && ext(game) == "wad" || inspect::has_header(system) && !inspect::is_disc(system) && !["gc", "wii", "xbox"].contains(&system)
 }
 
 /// Where a game is
@@ -34,28 +40,26 @@ pub enum From {
     There(Box<dyn Server>, Address),
 }
 
-/// How much is read from a server at once, and how much of it is remembered
-const BLOCK: u64 = 64 << 10;
-const BLOCKS: usize = 512;
-
-#[derive(Default)]
-struct Blocks {
-    all: HashMap<u64, Vec<u8>>,
-    order: VecDeque<u64>,
-}
+/// So much more is read at most, if it is read in a row. A server takes a while to answer, however little is
+/// asked for.
+const AHEAD: u64 = (4 << 20) / BLOCK;
 
 struct Link {
+    /// How much is asked for, and how much of it has come
+    progress: Arc<Progress>,
     server: Mutex<Box<dyn Server>>,
     /// Why the last read did not work
     failure: Mutex<Option<String>>,
 }
 
-/// A file on a server
+/// A file on a server. What was read of it stays, see `partial`.
 struct Far {
     link: Arc<Link>,
     path: String,
     size: u64,
-    blocks: Mutex<Blocks>,
+    part: Mutex<Partial>,
+    /// The block after those that were read last, and how many come beside those that are asked for
+    ahead: Mutex<(u64, u64)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -65,42 +69,33 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Source for Far {
     fn read_at(&self, off: u64, n: usize) -> Vec<u8> {
         let end = (off + n as u64).min(self.size);
-        let mut out = Vec::with_capacity(end.saturating_sub(off) as usize);
-        let mut blocks = lock(&self.blocks);
-        let mut at = off;
-        while at < end {
-            let first = at / BLOCK;
-            if !blocks.all.contains_key(&first) {
-                // All that are missing in a row
-                let count = (first..end.div_ceil(BLOCK)).take_while(|b| !blocks.all.contains_key(b)).count().min(BLOCKS / 4) as u64;
-                let mut got = Vec::new();
-                let result = lock(&self.link.server).read(&self.path, first * BLOCK, (count * BLOCK).min(self.size - first * BLOCK), &mut |b| {
-                    got.extend_from_slice(b);
-                    true
-                });
-                if let Err(e) = result {
-                    *lock(&self.link.failure) = Some(e.text);
-                    break;
-                }
-                if got.is_empty() {
-                    break;
-                }
-                for (i, block) in got.chunks(BLOCK as usize).enumerate() {
-                    if blocks.all.insert(first + i as u64, block.to_vec()).is_none() {
-                        blocks.order.push_back(first + i as u64);
-                    }
-                }
-                while blocks.all.len() > BLOCKS {
-                    let Some(oldest) = blocks.order.pop_front() else { break };
-                    blocks.all.remove(&oldest);
-                }
-            }
-            let Some(part) = blocks.all.get(&first).and_then(|b| b.get((at % BLOCK) as usize..)).filter(|p| !p.is_empty()) else { break };
-            let part = &part[..part.len().min((end - at) as usize)];
-            out.extend_from_slice(part);
-            at += part.len() as u64;
+        if off >= end {
+            return Vec::new();
         }
-        out
+        let mut part = lock(&self.part);
+        let (first, last) = (off / BLOCK, end.div_ceil(BLOCK));
+        while let Some((from, _)) = part.missing_in(first, last) {
+            let mut ahead = lock(&self.ahead);
+            ahead.1 = if from == ahead.0 { (ahead.1 * 2).clamp(4, AHEAD) } else { 0 };
+            let count = part.missing_in(from, last + ahead.1).map_or(1, |m| m.1);
+            let progress = &self.link.progress;
+            progress.total.fetch_add((count * BLOCK).min(self.size - from * BLOCK), Relaxed);
+            let result = part.fetch(lock(&self.link.server).as_mut(), &self.path, from, count, &mut |n| {
+                progress.done.fetch_add(n, Relaxed);
+                true
+            });
+            ahead.0 = from + count;
+            if let Err(e) = result {
+                *lock(&self.link.failure) = Some(e.text);
+                break;
+            }
+            if !part.has(from) {
+                break;
+            }
+        }
+        // Up to the first that did not come
+        let end = part.missing_in(first, last).map_or(end, |m| end.min(m.0 * BLOCK));
+        part.read(off, end.saturating_sub(off) as usize).unwrap_or_default()
     }
 
     fn chunks(&self, off: u64, n: u64, f: &mut dyn FnMut(&[u8])) -> io::Result<()> {
@@ -145,6 +140,11 @@ fn discs_of(file: &Path) -> Vec<PathBuf> {
 }
 
 impl Inspector {
+    /// None: it is here.
+    pub fn progress(&self) -> Option<Arc<Progress>> {
+        self.link.as_ref().map(|l| l.progress.clone())
+    }
+
     /// Takes as long as the server does.
     pub fn open(dirs: &Dirs, system: &str, from: From) -> Result<Inspector, String> {
         let (jobs, work) = mpsc::channel::<Job>();
@@ -157,8 +157,8 @@ impl Inspector {
                 if skeleton.parts(server.as_mut(), &address.path).map_err(|e| e.text)?.is_empty() {
                     return Err(t!("{address} not found", address));
                 }
-                let link = Arc::new(Link { server: Mutex::new(server), failure: Mutex::default() });
-                (Some(link.clone()), (skeleton.local(&address.path), Some((skeleton, link))))
+                let link = Arc::new(Link { progress: Default::default(), server: Mutex::new(server), failure: Mutex::default() });
+                (Some(link.clone()), (skeleton.local(&address.path), Some((skeleton, link, dirs.clone(), address))))
             }
         };
         std::thread::spawn(move || {
@@ -166,12 +166,20 @@ impl Inspector {
             let discs = discs_of(&file);
             let place: Box<dyn Fn(&Path) -> Place> = match far {
                 None => Box::new(|p: &Path| Place::File(p.into())),
-                Some((skeleton, link)) => {
+                Some((skeleton, link, dirs, address)) => {
                     let known: RefCell<HashMap<PathBuf, Place>> = RefCell::default();
                     Box::new(move |p: &Path| {
                         known.borrow_mut().entry(p.into()).or_insert_with(|| {
-                            let Some((path, size)) = skeleton.remote(p).and_then(|r| skeleton.items.get(&r).map(|i| (r.clone(), i.size))) else { return Place::File(p.into()) };
-                            Place::Far(Arc::new(Far { link: link.clone(), path, size, blocks: Mutex::default() }), size)
+                            let Some((path, item)) = skeleton.remote(p).and_then(|r| skeleton.items.get(&r).map(|i| (r.clone(), i))) else { return Place::File(p.into()) };
+                            // Another may be at it right now.
+                            let part = Partial::open(&dirs, &address.at(&path), item, &address).or_else(|_| Partial::fresh(dirs.cache.join(crate::warm::unique("fetching")), item.size));
+                            match part {
+                                Ok(part) => Place::Far(Arc::new(Far { link: link.clone(), path, size: item.size, part: Mutex::new(part), ahead: Mutex::default() }), item.size),
+                                Err(e) => {
+                                    *lock(&link.failure) = Some(t!("cannot access the cache folder: {e}", e));
+                                    Place::File(p.into())
+                                }
+                            }
                         }).clone()
                     })
                 }
@@ -415,7 +423,7 @@ mod tests {
         assert!(whole == disc[24 * 2048..][..190_000]);
         assert_eq!((s.read_at(150_000, 1).unwrap(), s.read_at(189_999, 9).unwrap().len()), (vec![7], 1));
         assert!(i.ask(|g| g.contents(1).is_none()).unwrap());
-        assert!(has_contents("psx", Path::new("a.cue")) && !has_contents("pce", Path::new("a.pce")) && !has_contents("gc", Path::new("a.7z")) && has_header("nes", Path::new("a.zip")) && !has_header("wii", Path::new("a.wad")));
+        assert!(has_contents("psx", Path::new("a.cue")) && !has_contents("pce", Path::new("a.pce")) && !has_contents("gc", Path::new("a.7z")) && has_header("nes", Path::new("a.zip")) && has_header("wii", Path::new("a.wad")) && !has_header("wii", Path::new("a.zip")));
         drop((s, i));
         std::fs::remove_dir_all(root).unwrap();
     }

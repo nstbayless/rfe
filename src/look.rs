@@ -48,6 +48,14 @@ pub fn now() -> Look {
 }
 
 impl Look {
+    /// A player's colour as light: that of their windows, but bright
+    pub fn light(&self, player: usize) -> [u8; 3] {
+        let colour = COLOURS[self.colours[2 + player % 8]].1[0];
+        let parts = [16, 8, 0].map(|shift| (colour >> shift & 255) as f64);
+        let more = (240.0 / parts.into_iter().fold(1.0, f64::max)).min(2.2);
+        parts.map(|p| (p * more * 0.86 + 255.0 * 0.14) as u8)
+    }
+
     /// materia-ui's windows take their colours from these.
     pub fn css(&self) -> String {
         let mut out = String::new();

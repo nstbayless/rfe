@@ -9,12 +9,16 @@ Outlines from RetroArch's "monochrome" menu icons,
 libretro team and contributors, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 Changed: turned into plain paths of one size, to be drawn as lines instead of filled shapes.
 
-Two are exceptions, drawn for zanzodo in the same style after public domain photos by Evan-Amos:
+Two are exceptions, drawn for rfe in the same style after public domain photos by Evan-Amos:
 
 - `megadrive6`: [Sega-Genesis-6But-Cont.jpg](https://commons.wikimedia.org/wiki/File:Sega-Genesis-6But-Cont.jpg)
 - `paddle`: [Atari-2600-Paddle-Controller-FR.jpg](https://commons.wikimedia.org/wiki/File:Atari-2600-Paddle-Controller-FR.jpg)
 
-`a2600auto` is RetroArch's `a2600` beside `paddle`.
+`a2600auto` is RetroArch's `a2600` beside `paddle`. `wiimote` and `wiisideways` are cut out of its `wii`.
+
+`classicpro`: `Nintendo - Wii [Controller]` from `xmb/daite` of the same repository and licence. Changed: traced.
+
+The comment in each says where its buttons are, for the input test; see `Spot` in `src/stage.rs`.
 
 ## host/
 
@@ -30,6 +34,10 @@ Two are exceptions, drawn for zanzodo in the same style after public domain phot
 - `steam2`: `controller_steam_new` from [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) 1.5A, CC0
   (by way of [a mirror](https://github.com/Maaack/Kenney-Input-Prompts), commit 68c6f1b). Changed: made
   into a PNG, dark with a grey edge.
+- `steaminput`: `steam` from [Simple Icons](https://github.com/simple-icons/simple-icons), CC0. The logo is Valve's
+  trademark. Changed: made into a white PNG.
+- `8bitdomicro`: [8BitDo Micro.jpg](https://commons.wikimedia.org/wiki/File:8BitDo_Micro.jpg) by NegiEion,
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: cut out, made brighter and into a PNG.
 - `keyboard`: `input-keyboard` from KDE's [Breeze icons](https://invent.kde.org/frameworks/breeze-icons),
   LGPL 3 or later. Changed: made into a PNG.
 
@@ -45,11 +53,11 @@ other character codes (from U+F100), and in PromptFont's size.
 
 # mappings.json
 
-What the buttons of each gamepad do. `mappings.json` here is built into zanzodo. Your own goes to
-`~/.config/zanzodo/mappings.json` (`$XDG_CONFIG_HOME`), has the same format, and only needs what you
-want different. It is read when zanzodo starts and each time the gamepad screen opens; mistakes in it
+What the buttons of each gamepad do. `mappings.json` here is built into rfe. Your own goes to
+`~/.config/rfe/mappings.json` (`$XDG_CONFIG_HOME`), has the same format, and only needs what you
+want different. It is read when rfe starts and each time the gamepad screen opens; mistakes in it
 are shown there.
-`zanzodo --mappings` prints everything as it is now, to copy from.
+`rfe --mappings` prints everything as it is now, to copy from.
 
 ```json
 {
@@ -73,23 +81,24 @@ are shown there.
 `switchpro`, `joyconleft`, `joyconright`, `joyconpair`, `gamecube`, `steam`, `steamdeck`, `nes`,
 `snes`, `n64`, `wii`, `wiinunchuk`, `wiiclassic`, `wiiupro`, `genesis`, `genesis3`, `saturn`,
 `dreamcast`, or a device's USB vendor and product number, like `2dc8:3019`. With a number, `base`
-also says what kind of gamepad it is, from when it is next plugged in or zanzodo started.
+also says what kind of gamepad it is, from when it is next plugged in or rfe started.
 
 **base:** the gamepad to copy everything from that is not said here. Between gamepads with different
 letters or shapes, a copied button is the one in the same *place*: Xbox's `A` is a PS5's `Cross`.
 
-**ui:** zanzodo's own menus. `confirm`, `cancel`, `finish` (done customizing or
-typing; anywhere else the same as `confirm`) and `alt` (customize, and there clear; held with Start for 5 seconds,
+**ui:** rfe's own menus. `confirm`, `cancel`, `finish` (done customizing or
+typing; anywhere else the same as `confirm`), `delete` (optional; without it, `alt` deletes) and `alt` (customize; held with Start for 5 seconds,
 the pause menu, for which Select goes before the others), and if needed `up`, `down`, `left`, `right`. The first of each is the one shown.
 
 **mappings:** for each system (or several, with commas; `*` is all others) the list to choose from. The
-first is the default. `megadrive3` is for 3-button pads on Mega Drive, Sega CD and 32X; without it they
+first is the default. `wiisideways` is a Wii Remote held sideways, `wiinunchuk` one with a Nunchuk, `wiiclassic` a Classic Controller. `megadrive3` is for 3-button pads on Mega Drive, Sega CD and 32X; without it they
 use the system's list. Each is one of these:
 
 - `{ "name", "buttons", "warning" }`. `buttons` has the emulated button first and yours second. Of a
   list, the first that the gamepad has and that is still free is used. `null` is nothing. Whole
   crosses and sticks work too: `"C": "Right stick"`. Buttons left out are filled in. `warning` is an
   additional one of your own; most are found by themselves.
+  With `"letters": "xbox"`, a gamepad with Nintendo's letters has it last and as "transposed".
 - `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.
   `"transposed"`: by place, but with bottom and right, and left and top, swapped.
 - `"automatic"`: nominal and positional if both have an A and a B, otherwise standard and transposed.

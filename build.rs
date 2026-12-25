@@ -51,13 +51,30 @@ fn texts() {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("locale.rs"), code + "];\n").unwrap();
 }
 
+/// RetroAchievements' client library, and what it is told about the memory of libretro cores
+fn achievements() {
+    let folder = Path::new("vendor/rcheevos");
+    println!("cargo:rerun-if-changed=src/achievements.c");
+    let mut sources = Vec::new();
+    files(folder, &mut sources);
+    sources.retain(|f| f.extension().is_some_and(|e| e == "c"));
+    sources.sort();
+    let mut build = cc::Build::new();
+    build.files(sources).file("src/achievements.c").warnings(false).opt_level(2);
+    for part in ["include", "src", "libretro"] {
+        build.include(folder.join(part));
+    }
+    build.compile("rcheevos");
+}
+
 fn main() {
     shaders();
     artwork();
     texts();
     println!("cargo:rerun-if-changed=src/log.c");
     println!("cargo:rerun-if-changed=src/qt.cpp");
-    cc::Build::new().file("src/log.c").compile("zanzodo_log");
+    cc::Build::new().file("src/log.c").compile("rfe_log");
+    achievements();
 
     // No class in qt.cpp uses Q_OBJECT, so there is nothing for moc to do.
     let qt = pkg_config::Config::new().atleast_version("6.2").cargo_metadata(false).probe("Qt6Widgets")
@@ -66,7 +83,7 @@ fn main() {
     build.cpp(true).std("c++17").file("src/qt.cpp").pic(true).flag_if_supported("-Wno-unused-parameter");
     // As system headers, whose warnings are not ours
     qt.include_paths.iter().for_each(|p| { build.flag("-isystem").flag(p); });
-    build.compile("zanzodo_qt");
+    build.compile("rfe_qt");
     // After the code that uses it
     for path in &qt.link_paths {
         println!("cargo:rustc-link-search=native={}", path.display());

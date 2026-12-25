@@ -13,6 +13,33 @@ pub struct Tags {
     pub subseries: Vec<(String, String)>,
     pub licenses: Vec<String>,
     pub publisher: Option<String>,
+    /// When it first came out
+    pub date: Option<Date>,
+    /// When its console did
+    pub launch: Date,
+}
+
+/// Year and month; 13: only the year is known
+pub type Date = (u16, u8);
+
+/// When the consoles first came out, anywhere
+const LAUNCHES: &[(&str, Date)] = &[
+    ("a2600", (1977, 9)), ("sg1000", (1983, 7)), ("nes", (1983, 7)), ("sms", (1985, 10)), ("fds", (1986, 2)), ("a7800", (1986, 5)), ("pce", (1987, 10)), ("megadrive", (1988, 10)),
+    ("gb", (1989, 4)), ("lynx", (1989, 9)), ("gg", (1990, 10)), ("snes", (1990, 11)), ("segacd", (1991, 12)), ("3do", (1993, 10)), ("jaguar", (1993, 11)), ("32x", (1994, 11)),
+    ("saturn", (1994, 11)), ("psx", (1994, 12)), ("vb", (1995, 7)), ("n64", (1996, 6)), ("ngp", (1998, 10)), ("dreamcast", (1998, 11)), ("ws", (1999, 3)), ("ps2", (2000, 3)),
+    ("gba", (2001, 3)), ("gc", (2001, 9)), ("xbox", (2001, 11)), ("pokemini", (2001, 11)), ("nds", (2004, 11)), ("psp", (2004, 12)), ("wii", (2006, 11)), ("3ds", (2011, 2)),
+];
+
+/// Others, such as arcade machines, go last.
+pub fn launch(system: &str) -> Date {
+    LAUNCHES.iter().find(|l| l.0 == system).map_or((u16::MAX, 13), |l| l.1)
+}
+
+impl Tags {
+    /// For the order. Where the databases have no date: early in the console's life
+    fn when(&self) -> Date {
+        self.date.unwrap_or((self.launch.0.saturating_add(2), 13))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,17 +143,17 @@ fn groups<'a>(games: &[usize], least: usize, names: impl Fn(usize) -> Vec<&'a st
     (groups, rest)
 }
 
-/// Categories first, then the games that are in none
+/// Categories first, then the games that are in none, the oldest first
 fn level(categories: Vec<Node>, rest: &[usize], games: &[Tags]) -> Vec<Node> {
-    let mut all = sorted(categories);
-    all.extend(sorted(rest.iter().map(|i| Node::game(*i, games)).collect()));
-    all
+    let mut rest = rest.to_vec();
+    rest.sort_by(|a, b| games[*a].when().cmp(&games[*b].when()).then_with(|| order(&games[*a].title, &games[*b].title)));
+    categories.into_iter().chain(rest.into_iter().map(|i| Node::game(i, games))).collect()
 }
 
 fn series(name: &str, members: &[usize], games: &[Tags]) -> Node {
     let (subseries, rest) = groups(members, 2, |i| games[i].subseries.iter().filter(|s| s.0.eq_ignore_ascii_case(name)).map(|s| s.1.as_str()).collect());
     let subseries = subseries.into_iter().map(|(name, members)| Node::category(Kind::Subseries, name, level(Vec::new(), &members, games))).collect();
-    Node::category(Kind::Series, name, level(subseries, &rest, games))
+    Node::category(Kind::Series, name, level(sorted(subseries), &rest, games))
 }
 
 fn console(name: &str, members: &[usize], games: &[Tags]) -> Node {
@@ -136,7 +163,7 @@ fn console(name: &str, members: &[usize], games: &[Tags]) -> Node {
         (publishers, rest) = (Vec::new(), members.to_vec());
     }
     let publishers = publishers.into_iter().map(|(name, members)| Node::category(Kind::Publisher, name, level(Vec::new(), &members, games))).collect();
-    Node::category(Kind::Console, name, level(publishers, &rest, games))
+    Node::category(Kind::Console, name, level(sorted(publishers), &rest, games))
 }
 
 /// The whole tree. Its root is not shown, only what is in it.
@@ -155,7 +182,8 @@ pub fn build(games: &[Tags]) -> Node {
     if !left.is_empty() {
         let (consoles, _) = groups(&left, 1, |i| vec![games[i].console.as_str()]);
         // One with a single game comes to nothing but that game, which then goes after the others.
-        let (one, more): (Vec<_>, Vec<_>) = consoles.into_iter().partition(|c| c.1.len() == 1);
+        let (one, mut more): (Vec<_>, Vec<_>) = consoles.into_iter().partition(|c| c.1.len() == 1);
+        more.sort_by(|a, b| games[a.1[0]].launch.cmp(&games[b.1[0]].launch).then_with(|| order(a.0, b.0)));
         let consoles = more.into_iter().map(|(name, members)| console(name, &members, games)).collect();
         let single: Vec<usize> = one.into_iter().map(|c| c.1[0]).collect();
         top.push(Node::category(Kind::Misc, t!("Misc"), level(consoles, &single, games)));
@@ -355,6 +383,21 @@ pub mod tests {
         for name in ["Mario", "Donkey Kong"] {
             assert_eq!((child(&tree, name).children[0].name.as_str(), child(&tree, name).children.len()), ("Mario vs. Donkey Kong", 4));
         }
+    }
+
+    #[test]
+    fn oldest_first() {
+        let on = |title: &str, system: &str, date| Tags { launch: launch(system), date, ..game(title, system) };
+        let mut games = vec![
+            on("Contra", "nes", Some((1988, 2))), on("Zanac", "nes", Some((1986, 11))), on("A Hack", "nes", None), on("Mappy", "nes", Some((1984, 13))),
+            on("Alien Soldier", "megadrive", Some((1995, 2))), on("Zoom!", "megadrive", Some((1990, 1))), on("B", "a2600", None), on("A", "a2600", None), on("Z", "arcade", None), on("Y", "arcade", None),
+        ];
+        let tree = build(&games);
+        assert_eq!(names(&tree.children), ["a2600", "nes", "megadrive", "arcade"]);
+        assert_eq!(names(&child(&tree, "nes").children), ["Mappy", "A Hack", "Zanac", "Contra"]);
+        assert_eq!(names(&child(&tree, "a2600").children), ["A", "B"]);
+        games.truncate(5);
+        assert_eq!(names(&build(&games).children), ["Mappy", "A Hack", "Zanac", "Contra", "Alien Soldier"]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ const PATIENCE: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// What to call it: "mindfang", or what it announces
+    /// What to call it: "server", or what it announces
     pub name: String,
     /// Its name in the network, or else the address
     pub host: String,
