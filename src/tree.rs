@@ -1,0 +1,374 @@
+//! How the main screen sorts the games: by series and licence, and what is left by console.
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+/// What the tree needs to know of a game
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tags {
+    pub title: String,
+    /// The console's name
+    pub console: String,
+    pub series: Vec<String>,
+    /// Each with the series it is part of
+    pub subseries: Vec<(String, String)>,
+    pub licenses: Vec<String>,
+    pub publisher: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Root,
+    Series,
+    Subseries,
+    License,
+    Misc,
+    Console,
+    Publisher,
+    Game(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub kind: Kind,
+    pub name: String,
+    pub children: Vec<Node>,
+}
+
+/// With no more games than this there are no categories.
+const FEW: usize = 8;
+/// A publisher needs this many games of a console to be one.
+const PUBLISHER: usize = 5;
+
+impl Node {
+    fn game(i: usize, games: &[Tags]) -> Node {
+        Node { kind: Kind::Game(i), name: games[i].title.clone(), children: Vec::new() }
+    }
+
+    fn category(kind: Kind, name: &str, children: Vec<Node>) -> Node {
+        Node { kind, name: name.into(), children }
+    }
+
+    /// Every game in it once, in order
+    pub fn games(&self) -> Vec<usize> {
+        fn collect(node: &Node, all: &mut Vec<usize>) {
+            if let Kind::Game(i) = node.kind {
+                if !all.contains(&i) {
+                    all.push(i);
+                }
+            }
+            node.children.iter().for_each(|c| collect(c, all));
+        }
+        let mut all = Vec::new();
+        collect(self, &mut all);
+        all
+    }
+
+    /// A category with only one entry is that entry.
+    fn plain(mut self) -> Node {
+        self.children = self.children.into_iter().map(Node::plain).collect();
+        if self.kind != Kind::Root && self.children.len() == 1 {
+            return self.children.remove(0);
+        }
+        self
+    }
+}
+
+/// "The Lion King" is under L, and "Mega Man 10" after "Mega Man 9".
+fn order(a: &str, b: &str) -> Ordering {
+    fn parts(s: &str) -> Vec<(u64, String)> {
+        let s = s.to_lowercase();
+        let s = s.strip_prefix("the ").unwrap_or(&s);
+        let mut out: Vec<(u64, String)> = Vec::new();
+        let mut in_number = false;
+        for c in s.chars() {
+            match (c.to_digit(10), out.last_mut()) {
+                (Some(d), Some(last)) if in_number => last.0 = last.0.saturating_mul(10).saturating_add(d as u64),
+                (Some(d), _) => out.push((d as u64, String::new())),
+                (None, Some(last)) if !in_number => last.1.push(c),
+                // Words come after numbers.
+                (None, _) => out.push((u64::MAX, c.into())),
+            }
+            in_number = c.is_ascii_digit();
+        }
+        out
+    }
+    parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
+}
+
+fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
+    nodes.sort_by(|a, b| order(&a.name, &b.name));
+    nodes
+}
+
+/// Games by name, whatever its capitals: those with at least `least`, and who is in none of them
+fn groups<'a>(games: &[usize], least: usize, names: impl Fn(usize) -> Vec<&'a str>) -> (Vec<(&'a str, Vec<usize>)>, Vec<usize>) {
+    let mut all: BTreeMap<String, (&str, Vec<usize>)> = BTreeMap::new();
+    for &i in games {
+        for name in names(i) {
+            let group = &mut all.entry(name.to_lowercase()).or_insert((name, Vec::new())).1;
+            if group.last() != Some(&i) {
+                group.push(i);
+            }
+        }
+    }
+    let groups: Vec<_> = all.into_values().filter(|g| g.1.len() >= least).collect();
+    let rest = games.iter().copied().filter(|i| !groups.iter().any(|g| g.1.contains(i))).collect();
+    (groups, rest)
+}
+
+/// Categories first, then the games that are in none
+fn level(categories: Vec<Node>, rest: &[usize], games: &[Tags]) -> Vec<Node> {
+    let mut all = sorted(categories);
+    all.extend(sorted(rest.iter().map(|i| Node::game(*i, games)).collect()));
+    all
+}
+
+fn series(name: &str, members: &[usize], games: &[Tags]) -> Node {
+    let (subseries, rest) = groups(members, 2, |i| games[i].subseries.iter().filter(|s| s.0.eq_ignore_ascii_case(name)).map(|s| s.1.as_str()).collect());
+    let subseries = subseries.into_iter().map(|(name, members)| Node::category(Kind::Subseries, name, level(Vec::new(), &members, games))).collect();
+    Node::category(Kind::Series, name, level(subseries, &rest, games))
+}
+
+fn console(name: &str, members: &[usize], games: &[Tags]) -> Node {
+    let (mut publishers, mut rest) = groups(members, PUBLISHER, |i| games[i].publisher.as_deref().into_iter().collect());
+    // No use if it is all of them, and the console's name would be lost.
+    if publishers.len() == 1 && rest.is_empty() {
+        (publishers, rest) = (Vec::new(), members.to_vec());
+    }
+    let publishers = publishers.into_iter().map(|(name, members)| Node::category(Kind::Publisher, name, level(Vec::new(), &members, games))).collect();
+    Node::category(Kind::Console, name, level(publishers, &rest, games))
+}
+
+/// The whole tree. Its root is not shown, only what is in it.
+pub fn build(games: &[Tags]) -> Node {
+    let all: Vec<usize> = (0..games.len()).collect();
+    let root = |children| Node::category(Kind::Root, "", children);
+    if games.len() <= FEW {
+        return root(level(Vec::new(), &all, games));
+    }
+    let (in_series, no_series) = groups(&all, 2, |i| games[i].series.iter().map(String::as_str).collect());
+    // Those of a series count here as well: all of Disney's games are under Disney.
+    let (licensed, no_license) = groups(&all, 2, |i| games[i].licenses.iter().map(String::as_str).collect());
+    let left: Vec<usize> = no_series.into_iter().filter(|i| no_license.contains(i)).collect();
+    let mut top = sorted(in_series.into_iter().map(|(name, members)| series(name, &members, games)).collect());
+    top.extend(sorted(licensed.into_iter().map(|(name, members)| Node::category(Kind::License, name, level(Vec::new(), &members, games))).collect()));
+    if !left.is_empty() {
+        let (consoles, _) = groups(&left, 1, |i| vec![games[i].console.as_str()]);
+        // One with a single game comes to nothing but that game, which then goes after the others.
+        let (one, more): (Vec<_>, Vec<_>) = consoles.into_iter().partition(|c| c.1.len() == 1);
+        let consoles = more.into_iter().map(|(name, members)| console(name, &members, games)).collect();
+        let single: Vec<usize> = one.into_iter().map(|c| c.1[0]).collect();
+        top.push(Node::category(Kind::Misc, t!("Misc"), level(consoles, &single, games)));
+    }
+    let mut tree = root(top).plain();
+    // Nothing to choose between
+    while tree.children.len() == 1 && !tree.children[0].children.is_empty() {
+        tree = root(tree.children.remove(0).children);
+    }
+    tree
+}
+
+/// What to call those that have several names in the databases: elsewhere, and in Asia. Some are
+/// really two series that belong together.
+const REGIONAL: &[(&str, &str, &str)] = &[
+    ("A-Train | A Ressha de Ikou", "A-Train", "A Ressha de Ikou"),
+    ("Adventures of Lolo | Eggerland", "Adventures of Lolo", "Eggerland"),
+    ("Alarm für Cobra 11 | Crash Time", "Crash Time", "Crash Time"),
+    ("Antarctic Adventure | Penta", "Antarctic Adventure", "Antarctic Adventure"),
+    ("BattleTech | MechWarrior", "BattleTech / MechWarrior", "BattleTech / MechWarrior"),
+    ("Bonanza Bros. | Puzzle & Action", "Bonanza Bros.", "Bonanza Bros."),
+    ("Bonk | BC Kid | PC Genjin", "Bonk", "PC Genjin"),
+    ("Classic NES Series | Famicom Mini", "Classic NES Series", "Famicom Mini"),
+    ("Commando | Senjou no Okami", "Commando", "Senjou no Okami"),
+    ("Dance Dance Revolution | Dancing Stage", "Dance Dance Revolution", "Dance Dance Revolution"),
+    ("Dynamite Cop | Dynamite Deka", "Dynamite Cop", "Dynamite Deka"),
+    ("Earth Defense Force | Chikyū Bōeigun", "Earth Defense Force", "Chikyū Bōeigun"),
+    ("EarthBound | Mother", "EarthBound", "Mother"),
+    ("Family Stadium | Famista", "Famista", "Famista"),
+    ("Far East of Eden | Tengai Makyou", "Far East of Eden", "Tengai Makyou"),
+    ("Fist of the North Star | Hokuto no Ken", "Fist of the North Star", "Hokuto no Ken"),
+    ("Galaxian | Galaga", "Galaxian / Galaga", "Galaxian / Galaga"),
+    ("Ghosts 'n Goblins | Makaimura", "Ghosts 'n Goblins", "Makaimura"),
+    ("Gitadora | GuitarFreaks and DrumMania", "GuitarFreaks & DrumMania", "Gitadora"),
+    ("Glory of Heracles | Heracles no Eikou", "Glory of Heracles", "Heracles no Eikou"),
+    ("Hammerin' Harry | Daiku no Gen-san", "Hammerin' Harry", "Daiku no Gen-san"),
+    ("Harvest Moon | Story of Seasons", "Harvest Moon", "Bokujou Monogatari"),
+    ("Heretic | Hexen", "Heretic / Hexen", "Heretic / Hexen"),
+    ("Hissatsu Pachinko | Pachi-Slot", "Hissatsu Pachinko", "Hissatsu Pachinko"),
+    ("Kid Niki | Kaiketsu Yanchamaru", "Kid Niki", "Kaiketsu Yanchamaru"),
+    ("Kiseki | Trails", "Trails", "Kiseki"),
+    ("Macross | Robotech", "Macross / Robotech", "Macross"),
+    ("Mana | Seiken Densetsu", "Mana", "Seiken Densetsu"),
+    ("Marl Kingdom | Marl Oukoku", "Marl Kingdom", "Marl Oukoku"),
+    ("Mega Man | Rockman", "Mega Man", "Rockman"),
+    ("Mega Man Legends | Rockman DASH", "Mega Man Legends", "Rockman DASH"),
+    ("Moon Cresta | Terra Cresta", "Moon Cresta / Terra Cresta", "Moon Cresta / Terra Cresta"),
+    ("Moorhuhn | Crazy Chicken", "Crazy Chicken", "Crazy Chicken"),
+    ("Muscle Bomber | Slam Masters", "Slam Masters", "Muscle Bomber"),
+    ("NBA Live | NBA Playoffs", "NBA Live", "NBA Live"),
+    ("NHL FaceOff | Gretzky NHL", "NHL FaceOff", "NHL FaceOff"),
+    ("Pang | Buster Bros.", "Buster Bros.", "Pang"),
+    ("Pocky & Rocky | KiKi KaiKai", "Pocky & Rocky", "KiKi KaiKai"),
+    ("Power Rangers | Super Sentai", "Power Rangers", "Super Sentai"),
+    ("Powerful Pro Baseball | Power Pros", "Power Pros", "Powerful Pro Baseball"),
+    ("Pro Evolution Soccer | Winning Eleven", "Pro Evolution Soccer", "Winning Eleven"),
+    ("Puzzle Bobble | Bust-A-Move", "Bust-A-Move", "Puzzle Bobble"),
+    ("Puzzle League | Panel de Pon", "Puzzle League", "Panel de Pon"),
+    ("Reel Fishing | Fish Eyes", "Reel Fishing", "Fish Eyes"),
+    ("River King | Nushi Tsuri", "River King", "Nushi Tsuri"),
+    ("Romance of the Three Kingdoms | Sangokushi", "Romance of the Three Kingdoms", "Sangokushi"),
+    ("Spectral | Neverland", "Spectral", "Neverland"),
+    ("Suikoden | Genso Suikoden", "Suikoden", "Genso Suikoden"),
+    ("Survival Kids | Lost in Blue", "Lost in Blue", "Survival Kids"),
+    ("Tank Battalion | Battle City", "Battle City", "Battle City"),
+    ("This Is Football | World Tour Soccer", "World Tour Soccer", "This Is Football"),
+    ("Thomas the Tank Engine & Friends | Thomas & Friends", "Thomas & Friends", "Thomas & Friends"),
+    ("Titeuf | Tootuff", "Titeuf", "Titeuf"),
+    ("Tokyo Xtreme Racer | Tokyo Highway Battle", "Tokyo Xtreme Racer", "Shutokou Battle"),
+    ("Track & Field | Hyper Sports", "Track & Field", "Hyper Olympic"),
+    ("Tsukihime | Melty Blood", "Tsukihime / Melty Blood", "Tsukihime / Melty Blood"),
+    ("WWF | WWE", "WWE", "WWE"),
+    ("Waldo | Wally", "Where's Waldo?", "Wally"),
+    ("Warriors | Musou", "Warriors", "Musou"),
+    ("Wonder Boy | Monster World", "Wonder Boy", "Wonder Boy"),
+    ("Yakuza | Like A Dragon | Ryu ga Gotoku", "Yakuza / Like a Dragon", "Ryu ga Gotoku"),
+    ("Zatch Bell! | Konjiki no Gash Bell!!", "Zatch Bell!", "Konjiki no Gash Bell!!"),
+    ("Koei | Tecmo", "Koei Tecmo", "Koei Tecmo"),
+    ("FCI | Pony Canyon", "FCI", "Pony Canyon"),
+];
+
+const ASIA: &[&str] = &[
+    "AE", "AF", "AM", "AZ", "BD", "BH", "BN", "BT", "CN", "GE", "HK", "ID", "IL", "IN", "IQ", "IR", "JO", "JP", "KG", "KH", "KP", "KR", "KW", "KZ", "LA", "LB", "LK", "MM",
+    "MN", "MO", "MV", "MY", "NP", "OM", "PH", "PK", "PS", "QA", "SA", "SG", "SY", "TH", "TJ", "TL", "TM", "TW", "UZ", "VN", "YE",
+];
+
+/// Is this locale's country in Asia? "ja_JP.UTF-8"
+fn is_asian(locale: &str) -> bool {
+    locale.split(['.', '@']).next().and_then(|l| l.split_once('_')).is_some_and(|l| ASIA.contains(&l.1))
+}
+
+fn regional(name: &str, asian: bool) -> String {
+    match REGIONAL.iter().find(|r| r.0 == name) {
+        Some(r) => if asian { r.2 } else { r.1 },
+        // Any others, such as publishers: the first
+        None => name.split(" | ").next().unwrap_or(name),
+    }.into()
+}
+
+fn in_asia() -> bool {
+    is_asian(&crate::text::locale())
+}
+
+/// The name that a series has where the user is
+pub fn local(series: &str) -> String {
+    regional(series, in_asia())
+}
+
+impl Tags {
+    /// With such names
+    pub fn local(&self) -> Tags {
+        self.named(in_asia())
+    }
+
+    fn named(&self, asian: bool) -> Tags {
+        let name = |s: &String| regional(s, asian);
+        Tags { series: self.series.iter().map(name).collect(), subseries: self.subseries.iter().map(|(a, b)| (name(a), name(b))).collect(), publisher: self.publisher.as_ref().map(name), ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn game(title: &str, console: &str) -> Tags {
+        Tags { title: title.into(), console: console.into(), ..Default::default() }
+    }
+
+    fn of(title: &str, series: &[&str], subseries: &[(&str, &str)], licenses: &[&str]) -> Tags {
+        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        Tags { series: own(series), licenses: own(licenses), subseries: subseries.iter().map(|s| (s.0.into(), s.1.into())).collect(), ..game(title, "SNES") }
+    }
+
+    fn names(nodes: &[Node]) -> Vec<&str> {
+        nodes.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    fn child<'a>(node: &'a Node, name: &str) -> &'a Node {
+        node.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", names(&node.children)))
+    }
+
+    #[test]
+    fn a_few_games_need_no_tree() {
+        let mut games: Vec<_> = (1..=8).map(|i| of(&format!("Mario {i}"), &["Mario"], &[], &[])).collect();
+        assert!(build(&games).children.iter().all(|n| matches!(n.kind, Kind::Game(_))));
+        games.push(game("Tetris", "NES"));
+        assert_eq!(names(&build(&games).children), ["Mario", "Tetris"]); // Misc would have one entry
+        assert!(build(&[]).children.is_empty());
+    }
+
+    #[test]
+    fn series_licenses_and_the_rest() {
+        let mut games = vec![
+            of("Super Mario World", &["Mario"], &[], &[]),
+            of("Paper Mario 2", &["Mario"], &[("Mario", "Paper Mario")], &[]),
+            of("Paper Mario", &["Mario"], &[("Mario", "Paper Mario")], &[]),
+            of("Mario Kart", &["Mario"], &[("Mario", "Mario Kart")], &[]), // the only one of its subseries
+            of("Aladdin", &["Aladdin"], &[], &["Disney"]), // of its series, too
+            of("The Lion King", &[], &[], &["Disney"]),
+            of("Batman", &[], &[], &["DC Comics"]),
+            game("Gradius", "NES"),
+        ];
+        games.extend((1..=6).map(|i| Tags { publisher: Some("Konami".into()), ..game(&format!("Game {i}"), "SNES") }));
+        games.push(game("Zoop", "SNES"));
+        let tree = build(&games);
+        assert_eq!(names(&tree.children), ["Mario", "Disney", "Misc"]);
+        assert_eq!(names(&child(&tree, "Mario").children), ["Paper Mario", "Mario Kart", "Super Mario World"]);
+        assert_eq!(names(&child(child(&tree, "Mario"), "Paper Mario").children), ["Paper Mario", "Paper Mario 2"]);
+        assert_eq!(names(&child(&tree, "Disney").children), ["Aladdin", "The Lion King"]);
+        let misc = child(&tree, "Misc");
+        assert_eq!(names(&misc.children), ["SNES", "Gradius"]);
+        assert_eq!(names(&child(misc, "SNES").children), ["Konami", "Batman", "Zoop"]);
+        assert_eq!(child(misc, "SNES").games().len(), 8);
+        // Four of a publisher's are not enough.
+        games.drain(9..11);
+        assert_eq!(child(child(&build(&games), "Misc"), "SNES").children.len(), 6);
+    }
+
+    #[test]
+    fn categories_of_one_entry() {
+        // All of a console, and of a publisher
+        let games: Vec<_> = (1..=9).map(|i| Tags { publisher: Some("Sega".into()), ..game(&format!("G{i}"), "Mega Drive") }).collect();
+        assert_eq!(build(&games).children.len(), 9);
+        // The one subseries stands for the whole series.
+        let mut games: Vec<_> = (1..=5).map(|i| of(&format!("X{i}"), &["Mega Man"], &[("Mega Man", "Mega Man X")], &[])).collect();
+        games.extend((1..=5).map(|i| game(&format!("G{i}"), "NES")));
+        assert_eq!(names(&build(&games).children), ["Mega Man X", "NES"]);
+    }
+
+    #[test]
+    fn in_two_series() {
+        let both = [("Mario", "Mario vs. Donkey Kong"), ("Donkey Kong", "Mario vs. Donkey Kong")];
+        let mut games: Vec<_> = (1..=3).map(|i| of(&format!("Versus {i}"), &["Mario", "Donkey Kong"], &both, &[])).collect();
+        games.extend((1..=3).map(|i| of(&format!("M{i}"), &["Mario"], &[], &[])));
+        games.extend((1..=3).map(|i| of(&format!("D{i}"), &["Donkey Kong"], &[], &[])));
+        let tree = build(&games);
+        for name in ["Mario", "Donkey Kong"] {
+            assert_eq!((child(&tree, name).children[0].name.as_str(), child(&tree, name).children.len()), ("Mario vs. Donkey Kong", 4));
+        }
+    }
+
+    #[test]
+    fn sorting() {
+        let mut all = ["Mega Man 10", "The Lion King", "mega man 9", "Mega Man", "1942", "Zelda", "Mega Man 9 Plus"];
+        all.sort_by(|a, b| order(a, b));
+        assert_eq!(all, ["1942", "The Lion King", "Mega Man", "mega man 9", "Mega Man 9 Plus", "Mega Man 10", "Zelda"]);
+    }
+
+    #[test]
+    fn names_of_two_regions() {
+        let tags = Tags { series: vec!["Mega Man | Rockman".into()], subseries: vec![("Mega Man | Rockman".into(), "Mega Man X".into())], ..Default::default() };
+        assert_eq!((tags.named(false).series[0].as_str(), tags.named(true).subseries[0].0.as_str()), ("Mega Man", "Rockman"));
+        assert_eq!((regional("EarthBound | Mother", false), regional("LucasArts | Lucasfilm", true), regional("Mario", true)), ("EarthBound".into(), "LucasArts".into(), "Mario".into()));
+        assert!(is_asian("ja_JP.UTF-8") && is_asian("en_SG") && !is_asian("en_US.UTF-8") && !is_asian("C"));
+    }
+}

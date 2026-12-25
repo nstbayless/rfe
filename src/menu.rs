@@ -1,0 +1,1419 @@
+//! Big picture mode's menus: pages of materia-ui, laid out and drawn by Blitz, a small HTML and
+//! CSS engine. Everything seen and heard is materia-ui's own; the markup is what its React
+//! components produce, and this does what their scripts would.
+use crate::look;
+use crate::glyphs::{self, Glyph};
+use crate::input::Bus;
+use crate::sdl::{Effects, Sdl};
+use crate::scheme::{self, Scheme};
+use crate::stage::Stage;
+use anyrender::ImageRenderer;
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::{qual_name, DocumentConfig, FontContext, LocalName, NodeId, QualName};
+use blitz_html::HtmlDocument;
+use blitz_traits::net::{NetHandler, NetProvider, Request};
+use blitz_traits::shell::{ColorScheme, Viewport};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+macro_rules! asset {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/materia-ui/", $name))
+    };
+}
+
+struct Assets;
+
+impl NetProvider for Assets {
+    fn fetch(&self, _doc: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.to_string();
+        let data = match request.url.path() {
+            "/fonts/Reactor7.woff" => asset!("fonts/Reactor7.woff").to_vec(),
+            "/fonts/silkscreen-700.woff2" => asset!("fonts/silkscreen-700.woff2").to_vec(),
+            "/fonts/press-start-2p-400.woff2" => asset!("fonts/press-start-2p-400.woff2").to_vec(),
+            "/fonts/promptfont.ttf" => glyphs::FONTS[0].to_vec(),
+            "/fonts/kenney.ttf" => glyphs::FONTS[1].to_vec(),
+            path => match path.split_once(";base64,") {
+                Some((_, data)) if request.url.scheme() == "data" => from_base64(data),
+                _ => return handler.error(url, "not part of materia-ui".into()),
+            },
+        };
+        handler.bytes(url, data.into());
+    }
+}
+
+fn from_base64(text: &str) -> Vec<u8> {
+    let (mut out, mut bits, mut count) = (Vec::with_capacity(text.len() / 4 * 3), 0u32, 0);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        (bits, count) = (bits << 6 | value as u32, count + 6);
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}
+
+/// The background's colours for the gamepad setup
+const NIGHT: Scheme = [[20.0, 20.0, 23.0], [0.0, 0.0, 0.0]];
+/// It takes this long to get that dark.
+const DUSK: Duration = Duration::from_millis(600);
+
+#[derive(Default)]
+struct Ground {
+    pixels: Vec<u8>,
+    grain: Vec<scheme::Grain>,
+    size: (u32, u32),
+    /// What `pixels` shows
+    scheme: Option<Scheme>,
+    /// Since when it gets dark
+    dusk: Option<Instant>,
+}
+
+impl Ground {
+    fn is_fading(&self) -> bool {
+        self.dusk.is_none_or(|d| d.elapsed() < DUSK) || self.scheme != Some(NIGHT)
+    }
+
+    fn paint(&mut self, size: (u32, u32), dark: bool) -> &Vec<u8> {
+        if self.size != size {
+            (self.grain, self.scheme, self.size) = (scheme::noise(size), None, size);
+            self.pixels.resize(self.grain.len() * 4, 0);
+        }
+        let usual = look::now().scheme();
+        let wanted = if dark {
+            let done = (self.dusk.get_or_insert_with(Instant::now).elapsed().as_secs_f64() / DUSK.as_secs_f64()).min(1.0);
+            // As dark as behind the pages, from which this goes on
+            let part = 1.0 - (1.0 - done).powi(2);
+            [0, 1].map(|i| [0, 1, 2].map(|c| usual[i][c] * PAGE_LIGHT * (1.0 - part) + NIGHT[i][c] * part))
+        } else {
+            self.dusk = None;
+            usual
+        };
+        if self.scheme != Some(wanted) {
+            scheme::paint(&mut self.pixels, &self.grain, &wanted);
+            self.scheme = Some(wanted);
+        }
+        &self.pixels
+    }
+}
+
+/// How much of the background's light there is behind pages
+const PAGE_LIGHT: f64 = 90.0 / 256.0;
+
+struct Sounds {
+    output: Effects,
+    samples: [Vec<f32>; 5],
+}
+
+#[derive(Clone, Copy)]
+enum Sound {
+    Cursor,
+    Confirm,
+    Cancel,
+    Error,
+    Save,
+}
+
+impl Sounds {
+    fn load(sdl: &Sdl) -> Result<Sounds, String> {
+        let samples = [
+            decode(asset!("sounds/cursor.mp3"))?, decode(asset!("sounds/confirm.mp3"))?, decode(asset!("sounds/cancel.mp3"))?,
+            decode(asset!("sounds/error.mp3"))?, decode(asset!("sounds/save.mp3"))?,
+        ];
+        Ok(Sounds { output: Effects::open(sdl, SOUND_RATE)?, samples })
+    }
+}
+
+/// That of all of materia-ui's sounds, which are mono too
+const SOUND_RATE: u32 = 44100;
+
+fn decode(mp3: &'static [u8]) -> Result<Vec<f32>, String> {
+    use symphonia::core::{formats::{probe::Hint, TrackType}, io::MediaSourceStream};
+    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(mp3)), Default::default());
+    let mut file = symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| e.to_string())?;
+    let format = file.default_track(TrackType::Audio).and_then(|t| t.codec_params.as_ref()).and_then(|p| p.audio()).cloned().ok_or("there is no sound in it")?;
+    if format.sample_rate != Some(SOUND_RATE) {
+        return Err(format!("unexpected sample rate {:?}", format.sample_rate));
+    }
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&format, &Default::default()).map_err(|e| e.to_string())?;
+    let (mut out, mut part) = (Vec::new(), Vec::new());
+    while let Some(packet) = file.next_packet().map_err(|e| e.to_string())? {
+        decoder.decode(&packet).map_err(|e| e.to_string())?.copy_to_vec_interleaved(&mut part);
+        out.extend_from_slice(&part);
+    }
+    Ok(out)
+}
+
+#[derive(Default)]
+pub struct Page<'a> {
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub text: &'a str,
+    pub problem: &'a str,
+    pub items: Vec<Item<'a>>,
+    /// So many of them are not part of the list, but do something with it. They are above it, and stay
+    /// there when it scrolls. Only with one column
+    pub actions: usize,
+    /// Percent; shown instead of a list.
+    pub progress: Option<f64>,
+    /// What the Alt button does, beside cancelling: it gives `Answer::Alt`. Only with `progress`
+    pub alt: Option<&'a str>,
+    /// With room for a log below the progress
+    pub log: bool,
+    /// A line to type in, with a keyboard to do it on, instead of a list.
+    pub keyboard: bool,
+    /// What is in that line at first. It is shown then, as it is no secret.
+    pub typed: Option<&'a str>,
+    /// Lines beside each other; 0 is as good as 1.
+    pub columns: usize,
+    /// Left and right change the line's value.
+    pub turns: bool,
+    /// The lines are text or bytes as they are: more of them, smaller, and all characters equally wide
+    pub mono: bool,
+    /// The lines are volumes: changing one is heard by what it changes (`try_sound`), not by the menu's own
+    /// sounds, and there is a button to hold for small steps.
+    pub volumes: bool,
+    /// Keeps to one side, to leave the game in sight.
+    pub beside: bool,
+    /// Above the list, how large each of its lines is in relation to the others: a bar in their `colour`s
+    pub shares: Vec<f64>,
+}
+
+#[derive(Default)]
+pub struct Item<'a> {
+    pub name: &'a str,
+    pub note: String,
+    /// Shown at the right
+    pub value: String,
+    /// A red "!" after the name: something is to be done.
+    pub mark: bool,
+    /// The Alt button removes it: `Answer::Remove`
+    pub removable: bool,
+    /// One of `look::COLOURS`, shown before the value
+    pub swatch: Option<usize>,
+    /// The colour of its part of the bar
+    pub colour: Option<&'a str>,
+    /// Percent, for a slider before the value
+    pub level: Option<u32>,
+    /// Before the name, and before the value
+    pub glyphs: (Option<Glyph>, Vec<Glyph>),
+}
+
+/// The gamepad setup. Everyone's part of it goes with `Stage::cells`.
+pub struct PadsPage {
+    pub stage: Stage,
+    /// What is in each port, if anyone plays there
+    pub ports: Vec<String>,
+    pub players: Vec<PlayerPart>,
+    /// As HTML
+    pub help: String,
+    /// The port that is not there yet needs no adapter.
+    pub next_built_in: bool,
+    /// The multitap that is used, and whether there are others
+    pub tap: Option<(String, bool)>,
+}
+
+#[derive(Default)]
+pub struct PlayerPart {
+    /// What left and right change at the moment, and whether there is anything else to choose
+    pub choice: String,
+    pub more: bool,
+    pub ready: bool,
+    /// Buttons and what they do now
+    pub prompts: Vec<(Glyph, &'static str)>,
+    /// The mapping, while it is being chosen
+    pub mapping: Vec<(Glyph, Glyph)>,
+    /// What is wrong with that mapping
+    pub warnings: Vec<String>,
+    /// Instead of it, while they change it
+    pub edit: Option<EditPart>,
+}
+
+pub struct EditPart {
+    /// What they press, with its names, and what that does
+    pub rows: Vec<(Vec<Glyph>, String, Glyph, String)>,
+    pub line: usize,
+    /// How many seconds are left to press something for this line
+    pub waiting: Option<u64>,
+}
+
+/// From a key, a gamepad or the mouse (in pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    Accept,
+    Back,
+    Hover(i32, i32),
+    Click(i32, i32),
+    /// Whatever else there is to do
+    Alt,
+    /// The same as Accept, unless there is something to be done with
+    Done,
+    /// These only matter to the keyboard.
+    Type(char),
+    Erase,
+}
+
+const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_./"];
+/// The same places, for all else that a password or an address may have
+const SYMBOLS: [&str; 4] = [":/~.-_@#%&", "!?+=*$^|\\ ", "()[]{}<>\"'", ",;`\u{e4}\u{f6}\u{fc}\u{df}\u{e9}\u{e8}\u{f1}"];
+/// The keyboard's last row.
+const SPECIAL: [&str; 6] = [mark!("Shift"), mark!("Symbols"), mark!("Space"), mark!("Delete"), mark!("Show"), mark!("Done")];
+
+#[derive(Default)]
+struct Keyboard {
+    text: String,
+    shift: bool,
+    /// A gamepad's button for that is held.
+    held: bool,
+    symbols: bool,
+    /// Is the text shown, or stars?
+    visible: bool,
+    /// The last thing used was a real keyboard, so its Enter means "done", not the selected key.
+    typing: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Line(usize),
+    /// Left (false) or right on a line, on a page with `turns`
+    Turn(usize, bool),
+    Back,
+    /// These two are for changing buttons, in the desktop window.
+    Clear(usize),
+    Add(usize),
+    /// From the keyboard.
+    Text(String),
+    /// On a page with `alt`
+    Alt,
+    /// The Alt button, on a line that is `removable`
+    Remove(usize),
+}
+
+pub struct Menu {
+    doc: HtmlDocument,
+    /// Kept, as looking for the system's fonts takes a while.
+    fonts: FontContext,
+    renderer: VelloCpuImageRenderer,
+    pixels: Vec<u8>,
+    size: (u32, u32),
+    lines: Vec<(NodeId, String)>,
+    /// How many of them fit
+    visible: usize,
+    /// The parts of the bar above them
+    shares: Vec<NodeId>,
+    selected: usize,
+    keyboard: Option<Keyboard>,
+    /// How many of the lines are above the list
+    actions: usize,
+    columns: usize,
+    turns: bool,
+    volumes: bool,
+    alt: bool,
+    /// Which lines are
+    removable: Vec<bool>,
+    /// The game, behind the menu: RGBA, and its size
+    backdrop: Option<(Vec<u8>, (u32, u32))>,
+    /// Noise in the user's colours, or for the gamepad setup in dark ones: behind all that has no `backdrop`
+    ground: Ground,
+    beside: bool,
+    /// While the gamepad setup is shown
+    pads: Option<PadsPage>,
+    /// How far the players' mappings in it are scrolled, by their gamepads
+    rolls: HashMap<u32, Roll>,
+    rolled: Instant,
+    prompts: Prompts,
+    /// Where the next letter goes is seen, and since when it blinks
+    caret: bool,
+    blinking: Instant,
+    drawn: Option<Instant>,
+    started: Instant,
+    sounds: Option<Sounds>,
+}
+
+/// The hand moves this often.
+const STEP: Duration = Duration::from_millis(200);
+/// The place for the next letter is seen this long, and then not.
+const BLINK: Duration = Duration::from_millis(500);
+/// Longer lists scroll.
+const VISIBLE: usize = 11;
+/// The same on a page with `mono`
+const VISIBLE_SMALL: usize = 20;
+/// So many lines of a log are seen (its height is in menu.css).
+pub const LOG: usize = 18;
+/// A list that is held scrolls evenly after this long, so many of the style sheet's pixels a second.
+const ROLL_AFTER: Duration = Duration::from_millis(220);
+const ROLL_SPEED: f64 = 330.0;
+/// So many lines of a mapping are seen.
+const MAPPING_LINES: usize = 5;
+/// How high one is, as in the style sheet
+const ROW: usize = 30;
+/// How many of them the large window has room for
+const LARGE_LINES: usize = 17;
+/// In menu.css
+const COLOURS: usize = 8;
+
+/// Fewer with warnings above, or they would cover the gamepad's name. `wide`: how many times the
+/// screen's height a player has.
+fn mapping_lines(warnings: &[String], wide: f64) -> usize {
+    // About, in the style sheet's pixels, of which the screen is 800 high
+    let letters = ((wide * 800.0 - 66.0) / 5.5).max(10.0);
+    let lines: f64 = (warnings.join(" · ").chars().count() as f64 / letters).ceil();
+    let height = if warnings.is_empty() { 0.0 } else { lines * 17.5 + 18.0 };
+    MAPPING_LINES.saturating_sub((height / 30.0).round() as usize).max(2)
+}
+
+pub fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+/// The buttons of what the player used last
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prompts {
+    pub accept: Glyph,
+    pub back: Glyph,
+    pub erase: Glyph,
+    pub alt: Glyph,
+    /// To hold for small steps
+    pub fine: Glyph,
+    /// None on a keyboard: its Enter is that when something is typed
+    pub done: Option<Glyph>,
+    /// To hold for capital letters, on gamepads that have something for it
+    pub shift: Option<Glyph>,
+}
+
+impl Default for Prompts {
+    fn default() -> Prompts {
+        let key = |name: &str| Glyph::Framed(name.into());
+        Prompts { accept: key("Enter"), back: key("Esc"), erase: key("Backspace"), alt: key("S"), fine: key("Alt"), done: None, shift: None }
+    }
+}
+
+impl Prompts {
+    /// By their ids on a page
+    fn all(&self) -> [(&'static str, Option<&Glyph>); 7] {
+        [
+            ("accept", Some(&self.accept)), ("back", Some(&self.back)), ("erase", Some(&self.erase)), ("alt", Some(&self.alt)), ("fine", Some(&self.fine)),
+            ("done-button", self.done.as_ref()), ("shift", self.shift.as_ref()),
+        ]
+    }
+}
+
+/// How a button is shown: the class, and what is in it
+fn shown(glyph: &Glyph) -> (&'static str, String) {
+    match glyph {
+        Glyph::Icon(c) => ("glyph", c.to_string()),
+        Glyph::Framed(text) => ("framed", text.clone()),
+        Glyph::Word(text) => ("word", text.clone()),
+        Glyph::Small(c) => ("glyph small", c.to_string()),
+        Glyph::Yellow(c) => ("glyph yellow", c.to_string()),
+    }
+}
+
+/// One of the badges at the foot of a page. Which buttons are on it is said by `Menu::update_prompts`.
+fn badge(buttons: &[&str], what: &str) -> String {
+    let id = buttons[0];
+    let buttons: String = buttons.iter().map(|b| format!(r#"<span id="{b}" class="framed">-</span> "#)).collect();
+    format!(r#"<span class="mako-badge" id="{id}-badge">{buttons}<span id="{id}-what">{what}</span></span>"#)
+}
+
+fn markup(p: &Page) -> String {
+    let (title, subtitle, text, problem) = (escape(p.title), escape(p.subtitle), escape(p.text), escape(p.problem));
+    let mut out = String::new();
+    if let Some(done) = p.progress {
+        out += &format!(
+            r#"<div class="mako-window"><div class="mako-gauge"><span id="status">{title}</span><div class="mako-gauge-track--boxed"><div id="done" class="mako-gauge-fill--limit" style="width: {done:.1}%"></div></div></div></div>"#
+        );
+    } else {
+        out += &format!(r#"<div class="mako-window"><div>{title}</div><div class="mako-label--regular">{subtitle}</div>"#);
+        if !text.is_empty() {
+            out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div>{text}</div>"#);
+        }
+        out += "</div>";
+    }
+    if !problem.is_empty() {
+        out += &format!(
+            r#"<div class="mako-window mako-alert mako-alert--warning"><h5 class="mako-alert-title">{}</h5><p class="mako-alert-description">{problem}</p></div>"#, t!("Error")
+        );
+    }
+    if p.keyboard {
+        out += r#"<div class="mako-window"><div class="mako-input"><span id="field">-</span><span id="caret"></span></div></div><div class="mako-window">"#;
+        out += &format!(r#"<div class="mako-list mako-list--grid" style="--mako-cols: {}">"#, KEYS[0].len());
+        for (i, key) in KEYS.iter().flat_map(|row| row.chars()).enumerate() {
+            out += &format!(r#"<div class="mako-list-item"><span id="key{i}">{key}</span></div>"#);
+        }
+        out += &format!(r#"</div><div class="mako-separator" data-orientation="horizontal"></div><div class="mako-list mako-list--grid" style="--mako-cols: {}">"#, SPECIAL.len());
+        for key in SPECIAL {
+            out += &format!(r#"<div class="mako-list-item"><span id="{key}">{}</span></div>"#, crate::text::of(key));
+        }
+        out += &format!("</div></div><footer>{}{}{}{}{}</footer>", badge(&["accept"], t!("press")), badge(&["shift"], t!("shift")), badge(&["erase"], t!("delete")), badge(&["done-button"], t!("done")), badge(&["back"], t!("cancel")));
+    } else if !p.items.is_empty() {
+        if !p.shares.is_empty() {
+            let all = p.shares.iter().sum::<f64>().max(1e-9);
+            let parts: String = p.shares.iter().zip(&p.items).map(|(share, item)| {
+                // Small ones can be seen, too.
+                let there = if *share > 0.0 { "" } else { "; display: none" };
+                format!(r#"<div class="share" style="flex: {:.4} 0 5px; background: {}{there}"></div>"#, share / all * 1000.0, item.colour.unwrap_or("#888"))
+            }).collect();
+            out += &format!(r#"<div class="mako-window"><div class="shares">{parts}</div></div>"#);
+        }
+        // Only the part that scrolls has a bar beside it.
+        let scrolls = p.columns < 2 && p.items.len() > if p.mono { VISIBLE_SMALL } else { VISIBLE };
+        let start = if scrolls { r#"<div class="rows scrolls"><div class="mako-list">"# } else { r#"<div class="mako-list">"# };
+        out += &match p.columns {
+            0 | 1 if p.actions > 0 => r#"<div class="mako-window"><div class="mako-list actions">"#.to_string(),
+            0 | 1 => format!(r#"<div class="mako-window">{start}"#),
+            n => format!(r#"<div class="mako-window"><div class="mako-list mako-list--grid" style="--mako-cols: {n}">"#),
+        };
+        for (i, item) in p.items.iter().enumerate() {
+            if i > 0 && i == p.actions {
+                out += r#"</div><div class="mako-separator" data-orientation="horizontal"></div>"#;
+                out += start;
+            }
+            let before = item.colour.map(|c| format!(r#"<span class="key" style="background: {c}"></span>"#)).unwrap_or_default();
+            let before = before + &item.glyphs.0.as_ref().map(glyph).unwrap_or_default();
+            let after: String = item.glyphs.1.iter().map(glyph).collect();
+            let mark = if item.mark { r#"<span class="mark">!</span>"# } else { "" };
+            let swatch = item.swatch.map(|c| format!(r#"<span class="swatch" style="background: {}"></span>"#, look::gradient(c))).unwrap_or_default();
+            let slider = item.level.map(|l| format!(r#"<span class="slider"><span class="level" style="width: {}%"></span></span>"#, l.min(100))).unwrap_or_default();
+            let value = match item.value.as_str() {
+                "" => String::new(),
+                value if p.turns && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
+                value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
+            };
+            out += &format!(r#"<div class="mako-list-item">{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
+        }
+        out += "</div>";
+        if scrolls {
+            out += r#"<div class="bar"></div><div class="thumb" id="thumb"></div></div>"#;
+        }
+        out += "</div>";
+        if p.items.iter().any(|i| !i.note.is_empty()) {
+            out += r#"<div class="mako-window mako-window--compact" id="note">-</div>"#;
+        }
+        let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
+        let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["alt"], t!("delete"))) } else { String::new() };
+        out += &format!("<footer>{}{fine}{remove}{}</footer>", badge(&["accept"], t!("choose")), badge(&["back"], t!("back")));
+    } else {
+        let alt = p.alt.map(|what| badge(&["alt"], what)).unwrap_or_default();
+        if p.log {
+            out += r#"<div class="mako-window"><div id="log">-</div></div>"#;
+        }
+        out += &format!("<footer>{alt}{}</footer>", badge(&["back"], t!("cancel")));
+    }
+    let class = if p.beside { "beside" } else if p.mono { "mono" } else { "" };
+    document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent")
+}
+
+fn document(body: &str, style: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><style>{}</style><style>{}</style><style>{}</style></head><body class="mako-root" style="{style}">{body}</body></html>"#,
+        include_str!("../assets/materia-ui/mako.css"), include_str!("menu.css"), look::now().css(),
+    )
+}
+
+pub fn glyph(glyph: &Glyph) -> String {
+    let (class, text) = shown(glyph);
+    format!(r#"<span class="{class}">{}</span>"#, escape(&text))
+}
+
+/// What is on the keyboard at this place. None: it is further down.
+fn key_at(i: usize, shift: bool, symbols: bool) -> Option<char> {
+    let key = if symbols { SYMBOLS } else { KEYS }.iter().flat_map(|row| row.chars()).nth(i)?;
+    Some(if shift { key.to_uppercase().next().unwrap_or(key) } else { key })
+}
+
+/// A list that moves smoothly, in the style sheet's pixels
+struct Roll {
+    at: f64,
+    /// Where it is going
+    to: f64,
+    most: f64,
+    /// How much of it is seen
+    seen: f64,
+    /// Held upwards (-1), downwards (1) or not at all, and since when
+    way: f64,
+    since: Instant,
+}
+
+impl Roll {
+    fn new() -> Roll {
+        Roll { at: 0.0, to: 0.0, most: 0.0, seen: 1.0, way: 0.0, since: Instant::now() }
+    }
+
+    fn hold(&mut self, way: f64, now: Instant) {
+        if way == self.way {
+            return;
+        }
+        if way != 0.0 {
+            // One line at once
+            self.to = ((self.to / ROW as f64).round() + way) * ROW as f64;
+        } else if now - self.since > ROLL_AFTER {
+            // On to where a line begins
+            let lines = self.to / ROW as f64;
+            self.to = if self.way > 0.0 { lines.ceil() } else { lines.floor() } * ROW as f64;
+        }
+        self.to = self.to.clamp(0.0, self.most);
+        (self.way, self.since) = (way, now);
+    }
+
+    /// Has it moved?
+    fn go_on(&mut self, seconds: f64, now: Instant) -> bool {
+        if self.way != 0.0 && now - self.since > ROLL_AFTER {
+            self.to += self.way * ROLL_SPEED * seconds;
+        }
+        self.to = self.to.clamp(0.0, self.most);
+        let before = self.at;
+        self.at = self.to + (self.at - self.to) * (-seconds / 0.06).exp();
+        if (self.at - self.to).abs() < 0.3 {
+            self.at = self.to;
+        }
+        self.at != before
+    }
+}
+
+/// Some of `count` rows, with a scroll bar if that is not all
+fn scrolling(rows: &str, first: usize, shown: usize, count: usize) -> String {
+    if shown >= count {
+        return format!(r#"<div class="rows">{rows}</div>"#);
+    }
+    let part = |n: usize| (n * ROW * shown) as f64 / count as f64;
+    let (top, height) = (part(first), part(shown));
+    format!(r#"<div class="rows scrolls">{rows}<div class="bar"></div><div class="thumb" style="top: {top:.1}px; height: {height:.1}px"></div></div>"#)
+}
+
+/// All of them, of which `shown` are seen at once: `Menu::go_on_rolling` moves them.
+fn rolling(rows: &str, id: u32, at: f64, shown: usize, count: usize) -> String {
+    if shown >= count {
+        return format!(r#"<div class="rows">{rows}</div>"#);
+    }
+    let height = (shown * ROW) as f64;
+    let part = height / (count * ROW) as f64;
+    format!(
+        r#"<div class="rows scrolls" style="height: {height}px; overflow: hidden"><div class="roll" id="roll{id}" style="top: {:.1}px">{rows}</div><div class="bar"></div><div class="thumb" id="thumb{id}" style="top: {:.1}px; height: {:.1}px"></div></div>"#,
+        -at, at * part, height * part
+    )
+}
+
+/// A player changes what their buttons do. With few players there is `large`: room for words.
+fn edit_rows(edit: &EditPart, shown: usize, large: bool) -> String {
+    let count = edit.rows.len() + 1;
+    let first = edit.line.saturating_sub(shown / 2).min(count.saturating_sub(shown));
+    let rows: String = (first..count.min(first + shown)).map(|i| {
+        let class = if i == edit.line { "line selected" } else { "line" };
+        let Some((sources, names, target, name)) = edit.rows.get(i) else {
+            return format!(r#"<div class="{class}"><span class="words">{}</span></div>"#, t!("Restore defaults"));
+        };
+        let from = match edit.waiting.filter(|_| i == edit.line) {
+            Some(left) => t!("press… {left}", left),
+            None if sources.is_empty() => "-".into(),
+            // The words first, so that the pictures line up at the edge
+            None => (if large { format!("{} ", escape(names)) } else { String::new() }) + &sources.iter().map(glyph).collect::<String>(),
+        };
+        let to = if large && !matches!(target, Glyph::Framed(_) | Glyph::Word(_)) { format!("{} {}", glyph(target), escape(name)) } else { glyph(target) };
+        format!(r#"<div class="{class}"><span>{to}</span><span>{from}</span></div>"#)
+    }).collect();
+    scrolling(&rows, first, shown, count)
+}
+
+/// What goes on top of the drawing of the gamepad setup.
+fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>) -> String {
+    let stage = &page.stage;
+    let place = |(left, width): (f64, f64)| format!("left: {:.3}%; width: {:.3}%", left * 100.0, width * 100.0);
+    // On top of all else
+    let mut large = String::new();
+    let mut out = String::new();
+    for (port, name) in page.ports.iter().enumerate() {
+        let place = place(stage.column(port, size));
+        out += &format!(r#"<div class="type" style="{place}">{}</div>"#, escape(name));
+        if !stage.cells.iter().any(|c| c.port == port) {
+            let (class, what) = if stage.is_next(port) { ("join next", if page.next_built_in { t!("JOIN") } else { t!("MULTITAP") }) } else { ("join", t!("JOIN")) };
+            out += &format!(r#"<div class="{class}" style="{place}">P{}<br>{what}</div>"#, port + 1);
+        }
+    }
+    for (cell, player) in stage.cells.iter().zip(&page.players) {
+        let (left, width) = stage.cell(cell, size);
+        let lines = mapping_lines(&player.warnings, width * size.0 as f64 / size.1.max(1) as f64);
+        let place = place((left, width));
+        let choice = escape(&player.choice);
+        let choice = match (player.ready, player.more) {
+            (true, _) => format!(r#"<span class="mako-badge">{choice}</span>"#),
+            (_, true) => format!(r#"<span class="turn">◀</span>&nbsp;&nbsp; {choice} &nbsp;&nbsp;<span class="turn">▶</span>"#),
+            _ => choice,
+        };
+        let prompts: String = player.prompts.iter().map(|(g, what)| format!(r#"<span class="prompt">{} {what}</span> "#, glyph(g))).collect();
+        let warnings: String = escape(&player.warnings.join(" · "));
+        let warnings = if warnings.is_empty() { warnings } else { format!(r#"<div class="warning">{warnings}</div>"#) };
+        // Every player has a colour. With six or more there is little room.
+        let narrow = if width * (size.0 as f64) < 0.32 * size.1 as f64 { " narrow" } else { "" };
+        let colour = format!("player{}{narrow}", cell.port % COLOURS + 1);
+        if let Some(edit) = &player.edit {
+            // The room above is this player's own, and a single player has all of it.
+            let wide = if stage.cells.len() == 1 { (0.75 * size.1 as f64 / size.0 as f64).min(0.98).max(width) } else { width };
+            let left = (left + (width - wide) / 2.0).clamp(0.01, (0.99 - wide).max(0.01));
+            let shown = LARGE_LINES - if warnings.is_empty() { 0 } else { MAPPING_LINES - lines };
+            let place = format!("left: {:.3}%; width: {:.3}%", left * 100.0, wide * 100.0);
+            large += &format!(
+                r#"<div class="mapping large {colour}" style="{place}"><div class="mako-window"><div class="head">{choice}</div><div class="head small">{prompts}</div>{warnings}{}</div></div>"#,
+                edit_rows(edit, shown, wide * size.0 as f64 / size.1.max(1) as f64 > 0.5)
+            );
+        } else {
+            out += &format!(r#"<div class="choice" style="{place}">{choice}</div><div class="prompts{narrow}" style="{place}">{prompts}</div>"#);
+        }
+        let class = match cell.host.bus {
+            Bus::Bluetooth => "host bluetooth",
+            Bus::Usb => "host",
+            Bus::Wireless | Bus::BuiltIn | Bus::Other => "host plain",
+        };
+        out += &format!(r#"<div class="{class}" style="{place}">{}<br>{}</div>"#, escape(&cell.host.address), escape(&cell.host.name.to_uppercase()));
+        if !player.mapping.is_empty() {
+            let roll = rolls.entry(cell.host.id).or_insert_with(Roll::new);
+            roll.seen = (lines * ROW) as f64;
+            roll.most = (player.mapping.len().saturating_sub(lines) * ROW) as f64;
+            (roll.at, roll.to) = (roll.at.min(roll.most), roll.to.min(roll.most));
+            let rows: String = player.mapping.iter()
+                .map(|(from, to)| format!(r#"<div class="line"><span>{}</span><span>{}</span></div>"#, glyph(to), glyph(from))).collect();
+            out += &format!(r#"<div class="mapping {colour}" style="{place}">{warnings}<div class="mako-window">{}</div></div>"#, rolling(&rows, cell.host.id, roll.at, lines, player.mapping.len()));
+        } else {
+            // Next time it begins at the top.
+            rolls.remove(&cell.host.id);
+        }
+    }
+    if let Some((name, others)) = &page.tap {
+        let turn = |sign| if *others { format!(r#"<span class="turn">{sign}</span>"#) } else { String::new() };
+        out += &format!(r#"<div class="tap">{}&nbsp;&nbsp; {} &nbsp;&nbsp;{}</div>"#, turn('◀'), escape(name), turn('▶'));
+    }
+    document(&format!(r#"<div class="pads">{out}{large}<div class="help">{}</div></div>"#, page.help), "background: transparent")
+}
+
+/// Readable from across a room: how many pixels one of the style sheet's is
+pub fn scale((_, height): (u32, u32)) -> f32 {
+    (height as f32 / 800.0).clamp(0.5, 5.0)
+}
+
+fn viewport(size: (u32, u32)) -> Viewport {
+    Viewport::new(size.0, size.1, scale(size), ColorScheme::Dark)
+}
+
+/// A picture of its own: RGBA, multiplied by its alpha
+pub struct Sprite {
+    pub size: (u32, u32),
+    pub pixels: Vec<u8>,
+}
+
+/// Draws small pieces of markup in the style of the pages.
+#[derive(Default)]
+pub struct Artist {
+    fonts: FontContext,
+}
+
+impl Artist {
+    pub fn draw(&mut self, body: &str, size: (u32, u32), scale: f32) -> Sprite {
+        let mut doc = open(&document(body, "background: transparent"), &self.fonts, size);
+        doc.set_viewport(Viewport::new(size.0, size.1, scale, ColorScheme::Dark));
+        doc.resolve(0.0);
+        // Pictures that this has asked for are only put in by the next one.
+        doc.resolve(0.0);
+        let mut pixels = Vec::new();
+        VelloCpuImageRenderer::new(size.0, size.1).render_to_vec(|scene| blitz_paint::paint_scene(scene, &mut doc, scale as f64, size.0, size.1, 0, 0), &mut pixels);
+        Sprite { size, pixels }
+    }
+}
+
+fn open(html: &str, fonts: &FontContext, size: (u32, u32)) -> HtmlDocument {
+    HtmlDocument::from_html(html, DocumentConfig {
+        viewport: Some(viewport(size)), base_url: Some("zanzodo://materia-ui/".into()), net_provider: Some(Arc::new(Assets)),
+        font_ctx: Some(fonts.clone()), ..Default::default()
+    })
+}
+
+impl Menu {
+    pub fn new(sdl: &Sdl) -> Menu {
+        let sounds = Sounds::load(sdl).map_err(|e| eprintln!("no menu sounds: {e}")).ok();
+        Menu::with(sounds)
+    }
+
+    fn with(sounds: Option<Sounds>) -> Menu {
+        let (fonts, size) = (FontContext::default(), (1, 1));
+        Menu {
+            doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
+            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, alt: false, removable: Vec::new(), backdrop: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
+        }
+    }
+
+    fn play(&self, sound: Sound) {
+        if let Some(sounds) = &self.sounds {
+            // materia-ui's default volume
+            sounds.output.play(&sounds.samples[sound as usize], 0.38 * look::now().volume(sound as usize));
+        }
+    }
+
+    pub fn show_pads(&mut self, page: PadsPage) {
+        self.lay_out_pads(page);
+    }
+
+    fn lay_out_pads(&mut self, page: PadsPage) {
+        self.doc = open(&pads_markup(&page, self.size, &mut self.rolls), &self.fonts, self.size);
+        self.pads = Some(page);
+        (self.keyboard, self.drawn) = (None, None);
+        self.lines.clear();
+    }
+
+    /// What the player with this gamepad holds: up (-1), down (1), or neither. It scrolls their mapping.
+    pub fn hold_roll(&mut self, id: u32, way: f64) {
+        if let Some(roll) = self.rolls.get_mut(&id) {
+            roll.hold(way, Instant::now());
+        }
+    }
+
+    fn go_on_rolling(&mut self) {
+        let now = Instant::now();
+        let seconds = (now - std::mem::replace(&mut self.rolled, now)).as_secs_f64().min(0.05);
+        if self.pads.is_none() {
+            return;
+        }
+        for (id, roll) in &mut self.rolls {
+            if !roll.go_on(seconds, now) {
+                continue;
+            }
+            let (Some(rows), Some(thumb)) = (self.doc.get_element_by_id(&format!("roll{id}")), self.doc.get_element_by_id(&format!("thumb{id}"))) else { continue };
+            // The bar is as high as what is seen, for all there is: `most` more than that.
+            let mut change = self.doc.mutate();
+            change.set_style_property(rows, "top", &format!("{:.1}px", -roll.at));
+            change.set_style_property(thumb, "top", &format!("{:.1}px", roll.at * roll.seen / (roll.seen + roll.most)));
+            self.drawn = None;
+        }
+    }
+
+    /// For its pictures, which take a while to scale
+    pub fn take_stage(&mut self) -> Option<Stage> {
+        self.pads.take().map(|p| p.stage)
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Moves the hand.
+    pub fn point_at(&mut self, line: usize) {
+        self.select(line);
+    }
+
+    /// The one with this number in `look::SOUNDS`, to hear how loud it is now, and nothing of before
+    pub fn try_sound(&self, number: usize) {
+        self.sounds.iter().for_each(|s| s.output.stop());
+        self.play([Sound::Cursor, Sound::Cursor, Sound::Confirm, Sound::Cancel, Sound::Error, Sound::Save][number]);
+    }
+
+    pub fn cursor_sound(&self) {
+        self.play(Sound::Cursor);
+    }
+
+    pub fn confirm_sound(&self) {
+        self.play(Sound::Confirm);
+    }
+
+    pub fn cancel_sound(&self) {
+        self.play(Sound::Cancel);
+    }
+
+    pub fn show(&mut self, page: &Page) {
+        self.pads = None;
+        (self.columns, self.turns, self.volumes, self.beside, self.actions) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions);
+        self.alt = page.alt.is_some();
+        self.visible = if page.mono { VISIBLE_SMALL } else { VISIBLE };
+        self.removable = page.items.iter().map(|i| i.removable).collect();
+        self.doc = open(&markup(page), &self.fonts, self.size);
+        let lines = self.doc.query_selector_all(".mako-list-item").unwrap_or_default();
+        self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
+        let mut notes = page.items.iter().map(|i| i.note.clone());
+        self.lines = lines.into_iter().map(|node| (node, notes.next().unwrap_or_default())).collect();
+        self.keyboard = page.keyboard.then(|| Keyboard { text: page.typed.unwrap_or_default().into(), visible: page.typed.is_some(), ..Default::default() });
+        self.caret = true;
+        self.update_keyboard();
+        self.update_prompts();
+        self.selected = 0;
+        self.select(0);
+        if !page.problem.is_empty() {
+            self.play(Sound::Error);
+        }
+    }
+
+    /// Changes a page that shows progress.
+    pub fn progress(&mut self, status: &str, percent: f64) {
+        self.set_text("status", status);
+        if let Some(done) = self.doc.get_element_by_id("done") {
+            self.doc.mutate().set_style_property(done, "width", &format!("{percent:.1}%"));
+        }
+    }
+
+    /// The end of these lines, on a page with a log
+    pub fn log(&mut self, lines: &[String]) {
+        self.set_text("log", &lines[lines.len().saturating_sub(LOG)..].join("\n"));
+        self.drawn = None;
+    }
+
+    /// Which buttons the pages speak of from now on
+    pub fn set_prompts(&mut self, prompts: Prompts) {
+        if prompts != self.prompts {
+            self.prompts = prompts;
+            self.update_prompts();
+        }
+    }
+
+    fn show_caret(&mut self, on: bool) {
+        if let Some(caret) = self.doc.get_element_by_id("caret").filter(|_| self.caret != on) {
+            self.doc.mutate().set_style_property(caret, "opacity", if on { "1" } else { "0" });
+            (self.caret, self.drawn) = (on, None);
+        }
+    }
+
+    /// Is a gamepad's button for capital letters held?
+    pub fn hold_shift(&mut self, held: bool) {
+        if let Some(k) = self.keyboard.as_mut().filter(|k| k.held != held) {
+            k.held = held;
+            self.update_keyboard();
+        }
+    }
+
+    fn update_prompts(&mut self) {
+        if self.pads.is_some() {
+            return;
+        }
+        for (id, button) in self.prompts.clone().all() {
+            if let Some(button) = button {
+                let (class, text) = shown(button);
+                if let Some(node) = self.doc.get_element_by_id(id) {
+                    self.doc.mutate().set_attribute(node, qual_name!("class"), class);
+                }
+                self.set_text(id, &text);
+            }
+            if let Some(badge) = self.doc.get_element_by_id(&format!("{id}-badge")) {
+                let mut change = self.doc.mutate();
+                if button.is_some() { change.remove_style_property(badge, "display") } else { change.set_style_property(badge, "display", "none") }
+            }
+        }
+        self.drawn = None;
+    }
+
+    fn set_text(&mut self, id: &str, text: &str) {
+        let Some(node) = self.doc.get_element_by_id(id) else { return };
+        let mut change = self.doc.mutate();
+        if let Some(child) = change.child_ids(node).first().copied() {
+            change.set_node_text(child, text);
+        }
+    }
+
+    fn select(&mut self, line: usize) {
+        let Some((node, note)) = self.lines.get(line).cloned() else { return };
+        let highlighted = || QualName { local: LocalName::from("data-highlighted"), ..qual_name!("class") };
+        let mut change = self.doc.mutate();
+        change.clear_attribute(self.lines[self.selected].0, highlighted());
+        change.set_attribute(node, highlighted(), "");
+        for (i, share) in self.shares.iter().enumerate() {
+            change.set_style_property(*share, "border-color", if i == line { "#fff" } else { "transparent" });
+        }
+        drop(change);
+        if let Some(remove) = self.doc.get_element_by_id("remove") {
+            let can = self.removable.get(line).is_some_and(|r| *r);
+            self.doc.mutate().set_style_property(remove, "display", if can { "inline" } else { "none" });
+        }
+        self.set_text("note", if note.is_empty() { "\u{a0}" } else { &note });
+        self.selected = line;
+        self.scroll();
+        self.drawn = None;
+    }
+
+    /// Hides the lines that a long list has no room for, keeping the selected one near the middle.
+    fn scroll(&mut self) {
+        let count = self.lines.len();
+        if self.columns > 1 || self.keyboard.is_some() || count <= self.visible {
+            return;
+        }
+        let above = self.actions;
+        let room = self.visible - above;
+        let first = above + self.selected.saturating_sub(above + room / 2).min(count - self.visible);
+        let mut change = self.doc.mutate();
+        for (i, (node, _)) in self.lines.iter().enumerate() {
+            if i < above || (first..first + room).contains(&i) {
+                change.remove_style_property(*node, "display");
+            } else {
+                change.set_style_property(*node, "display", "none");
+            }
+        }
+        drop(change);
+        let part = |n: usize| format!("{:.2}%", n as f64 * 100.0 / (count - above) as f64);
+        if let Some(thumb) = self.doc.get_element_by_id("thumb") {
+            let mut change = self.doc.mutate();
+            change.set_style_property(thumb, "top", &part(first - above));
+            change.set_style_property(thumb, "height", &part(room));
+        }
+    }
+
+    /// What is seen behind the pages from now on. None: the usual background
+    pub fn set_backdrop(&mut self, picture: Option<(Vec<u8>, (u32, u32))>) {
+        self.backdrop = picture;
+        self.drawn = None;
+    }
+
+    fn line_at(&self, x: i32, y: i32) -> Option<usize> {
+        let scale = viewport(self.size).scale_f64();
+        let (x, y) = (x as f64 / scale, y as f64 / scale);
+        let is_at = |node: &NodeId| self.doc.get_client_bounding_rect(*node).is_some_and(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y));
+        self.shares.iter().position(is_at).or_else(|| self.lines.iter().position(|(node, _)| is_at(node)))
+    }
+
+    /// Something the user entered was stored.
+    pub fn saved(&self) {
+        self.play(Sound::Save);
+    }
+
+    fn update_keyboard(&mut self) {
+        let Some(k) = &self.keyboard else { return };
+        let (shift, symbols, visible) = (k.shift != k.held, k.symbols, k.visible);
+        let enter = if k.typing { t!("done") } else { t!("press") };
+        let text = match k.text.chars().count() {
+            0 => "\u{200b}".into(),
+            _ if visible => k.text.clone(),
+            n => "*".repeat(n),
+        };
+        self.set_text("field", &text);
+        self.set_text("accept-what", enter);
+        // Seen at once after each key
+        self.blinking = Instant::now();
+        self.show_caret(true);
+        for i in 0..KEYS.len() * KEYS[0].len() {
+            let key = key_at(i, shift, symbols).map_or(String::new(), |k| if k == ' ' { t!("Space").into() } else { k.to_string() });
+            self.set_text(&format!("key{i}"), &key);
+        }
+        self.set_text("Symbols", if symbols { t!("Letters") } else { t!("Symbols") });
+        self.set_text("Show", if visible { t!("Hide") } else { t!("Show") });
+        self.drawn = None;
+    }
+
+    /// Lines beside each other: where they start and how many they are, for each row.
+    fn rows(&self) -> Vec<(usize, usize)> {
+        if self.keyboard.is_none() {
+            let count = self.lines.len();
+            return (0..count).step_by(self.columns).map(|i| (i, self.columns.min(count - i))).collect();
+        }
+        let mut start = 0;
+        KEYS.iter().map(|row| row.len()).chain([SPECIAL.len()]).map(|n| {
+            start += n;
+            (start - n, n)
+        }).collect()
+    }
+
+    /// The line next to the selected one, round the edges.
+    fn neighbour(&self, action: Action) -> usize {
+        let rows = self.rows();
+        let row = rows.iter().rposition(|r| r.0 <= self.selected).unwrap_or(0);
+        let (start, len) = rows[row];
+        let column = self.selected - start;
+        let (next, next_len) = match action {
+            Action::Left => return start + (column + len - 1) % len,
+            Action::Right => return start + (column + 1) % len,
+            Action::Up => rows[(row + rows.len() - 1) % rows.len()],
+            _ => rows[(row + 1) % rows.len()],
+        };
+        // As far across, though the rows may differ in length
+        next + (2 * column + 1) * next_len / (2 * len)
+    }
+
+    /// What only the keyboard does. None: it is something for any page.
+    fn handle_keyboard(&mut self, action: Action) -> Option<Option<Answer>> {
+        let k = self.keyboard.as_mut()?;
+        let done = match action {
+            Action::Type(c) => {
+                if !c.is_control() {
+                    k.text.push(c);
+                }
+                false
+            }
+            // On gamepads, the button that also clears what a button does
+            Action::Erase | Action::Alt => {
+                k.text.pop();
+                false
+            }
+            Action::Done => true,
+            Action::Accept if k.typing => true,
+            _ => return None,
+        };
+        k.typing = matches!(action, Action::Type(_) | Action::Erase);
+        if done {
+            return Some(Some(Answer::Text(std::mem::take(&mut k.text))));
+        }
+        self.update_keyboard();
+        self.play(Sound::Cursor);
+        Some(None)
+    }
+
+    fn press(&mut self, key: usize) -> Option<Answer> {
+        let k = self.keyboard.as_mut()?;
+        match key_at(key, k.shift != k.held, k.symbols) {
+            Some(c) => k.text.push(c),
+            None => match SPECIAL[key - KEYS.len() * KEYS[0].len()] {
+                "Shift" => k.shift = !k.shift,
+                "Symbols" => k.symbols = !k.symbols,
+                "Space" => k.text.push(' '),
+                "Delete" => drop(k.text.pop()),
+                "Show" => k.visible = !k.visible,
+                _ => return Some(Answer::Text(std::mem::take(&mut k.text))),
+            },
+        }
+        self.update_keyboard();
+        None
+    }
+
+    pub fn handle(&mut self, action: Action) -> Option<Answer> {
+        if let Some(answer) = self.handle_keyboard(action) {
+            return answer;
+        }
+        let count = self.lines.len();
+        let next = match action {
+            Action::Back => {
+                self.play(Sound::Cancel);
+                return Some(Answer::Back);
+            }
+            Action::Alt | Action::Type('s' | 'S') if self.alt => {
+                self.play(Sound::Confirm);
+                return Some(Answer::Alt);
+            }
+            Action::Alt | Action::Erase | Action::Type('s' | 'S') if self.removable.get(self.selected).is_some_and(|r| *r) => {
+                self.play(Sound::Confirm);
+                return Some(Answer::Remove(self.selected));
+            }
+            _ if count == 0 => return None,
+            Action::Left | Action::Right if self.turns => {
+                if !self.volumes {
+                    self.play(Sound::Cursor);
+                }
+                return Some(Answer::Turn(self.selected, action == Action::Right));
+            }
+            Action::Up | Action::Down | Action::Left | Action::Right => self.neighbour(action),
+            Action::Hover(x, y) => self.line_at(x, y)?,
+            Action::Accept | Action::Done => self.selected,
+            Action::Click(x, y) => self.line_at(x, y)?,
+            Action::Type(_) | Action::Erase | Action::Alt => return None,
+        };
+        if let Some(k) = &mut self.keyboard {
+            k.typing &= matches!(action, Action::Hover(..));
+            self.update_keyboard();
+        }
+        if next != self.selected {
+            self.select(next);
+            self.play(Sound::Cursor);
+        }
+        if !matches!(action, Action::Accept | Action::Done | Action::Click(..)) {
+            return None;
+        }
+        if !self.volumes {
+            self.play(Sound::Confirm);
+        }
+        if self.keyboard.is_some() { self.press(next) } else { Some(Answer::Line(next)) }
+    }
+
+    /// The page as RGBA, when it has to be drawn anew.
+    pub fn draw(&mut self, size: (u32, u32)) -> Option<&[u8]> {
+        let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
+        if self.size != size {
+            self.size = size;
+            self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
+            self.doc.set_viewport(viewport(size));
+            self.drawn = None;
+            // Its words are placed by the shape of the window.
+            if let Some(page) = self.pads.take() {
+                self.lay_out_pads(page);
+            }
+        }
+        self.go_on_rolling();
+        if self.keyboard.is_some() {
+            self.show_caret(self.blinking.elapsed().as_millis() / BLINK.as_millis() % 2 == 0);
+        }
+        if self.pads.is_some() && self.ground.is_fading() {
+            self.drawn = None;
+        }
+        if self.drawn.is_some_and(|t| t.elapsed() < STEP) {
+            return None;
+        }
+        self.doc.resolve(self.started.elapsed().as_secs_f64());
+        self.renderer.reset();
+        let (doc, scale) = (&mut *self.doc, viewport(size).scale_f64());
+        let pads = &mut self.pads;
+        self.renderer.render_to_vec(|scene| {
+            if let Some(page) = pads {
+                page.stage.paint(scene, size);
+            }
+            blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0);
+        }, &mut self.pixels);
+        let picture = self.backdrop.as_ref().filter(|b| b.1 == size && self.pads.is_none()).map(|b| &b.0);
+        let light = if self.beside || self.pads.is_some() { 256 } else { (PAGE_LIGHT * 256.0) as u32 };
+        let under = picture.unwrap_or_else(|| self.ground.paint(size, self.pads.is_some()));
+        for (over, under) in self.pixels.chunks_exact_mut(4).zip(under.chunks_exact(4)) {
+            let through = (255 - over[3] as u32) * light;
+            for i in 0..3 {
+                // What was drawn is multiplied by its alpha already.
+                over[i] = (over[i] as u32 + under[i] as u32 * through / (255 * 256)).min(255) as u8;
+            }
+            over[3] = 255;
+        }
+        self.drawn = Some(Instant::now());
+        Some(&self.pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (1280, 800);
+
+    fn menu() -> Menu {
+        let mut menu = Menu::with(None);
+        let items = ["one", "two <b>", "three"].map(|name| Item { name, note: format!("about {name}"), ..Default::default() });
+        menu.show(&Page { title: "a & b", items: items.into(), ..Default::default() });
+        menu.draw(SIZE).unwrap();
+        menu
+    }
+
+    #[test]
+    fn choosing() {
+        let mut m = menu();
+        assert_eq!(m.handle(Action::Up), None);
+        assert_eq!(m.handle(Action::Accept), Some(Answer::Line(2)));
+        assert_eq!(m.handle(Action::Down), None);
+        assert_eq!(m.handle(Action::Accept), Some(Answer::Line(0)));
+        assert_eq!(m.handle(Action::Back), Some(Answer::Back));
+    }
+
+    #[test]
+    fn beside_cancelling() {
+        let mut m = Menu::with(None);
+        let lines = [true, false].map(|removable| Item { name: "a", removable, ..Default::default() }).into();
+        m.show(&Page { title: "Folders", items: lines, ..Default::default() });
+        assert_eq!((m.handle(Action::Alt), m.handle(Action::Down), m.handle(Action::Alt)), (Some(Answer::Remove(0)), None, None));
+        m.show(&Page { title: "Rescan", progress: Some(0.0), alt: Some("run in background"), ..Default::default() });
+        assert_eq!((m.handle(Action::Alt), m.handle(Action::Type('s')), m.handle(Action::Accept), m.handle(Action::Back)), (Some(Answer::Alt), Some(Answer::Alt), None, Some(Answer::Back)));
+        m.show(&Page { title: "Fetching", progress: Some(0.0), ..Default::default() });
+        assert_eq!(m.handle(Action::Alt), None);
+    }
+
+    #[test]
+    fn lines_above_a_list() {
+        let mut m = menu();
+        let items = (0..30).map(|_| Item { name: "x", ..Default::default() }).collect();
+        m.show(&Page { title: "Folders", items, actions: 2, ..Default::default() });
+        m.point_at(20);
+        m.draw(SIZE).unwrap();
+        // They stay where they are, and all are one after the other for the hand.
+        let top = |m: &Menu, i: usize| m.doc.get_client_bounding_rect(m.lines[i].0).filter(|r| r.height > 0.0).map(|r| r.y);
+        assert!(top(&m, 0) < top(&m, 1) && top(&m, 1) < top(&m, 20) && top(&m, 0).is_some());
+        assert_eq!((top(&m, 2), top(&m, 29)), (None, None));
+        // The bar beside the list shows where that is.
+        let place = |m: &Menu, id: &str| m.doc.get_element_by_id(id).and_then(|n| m.doc.get_client_bounding_rect(n)).unwrap();
+        let (thumb, first) = (place(&m, "thumb"), m.doc.get_client_bounding_rect(m.lines[20].0).unwrap());
+        assert!(thumb.height > 20.0 && thumb.height < 150.0 && thumb.x > first.x + first.width - 1.0, "{thumb:?}");
+        m.point_at(1);
+        m.handle(Action::Down);
+        assert_eq!(m.selected, 2);
+    }
+
+    /// Louder ones have more light in their sliders.
+    #[test]
+    fn volumes() {
+        let mut m = menu();
+        let mut light = |level: u32| {
+            m.show(&Page { title: "Sounds", items: vec![Item { name: "x", value: "1%".into(), level: Some(level), ..Default::default() }], turns: true, volumes: true, ..Default::default() });
+            assert_eq!((m.handle(Action::Right), m.handle(Action::Accept)), (Some(Answer::Turn(0, true)), Some(Answer::Line(0))));
+            m.draw(SIZE).unwrap().chunks(4).filter(|p| p[0] > 0xc0).count()
+        };
+        let (none, half, all) = (light(0), light(50), light(100));
+        assert!(half > none + 500 && all > half + 500, "{none} {half} {all}");
+    }
+
+    #[test]
+    fn prompts_of_the_last_device() {
+        let mut m = menu();
+        let text = |m: &Menu, id: &str| m.doc.get_element_by_id(id).and_then(|n| m.doc.get_node(n)).map(|n| n.text_content());
+        m.show(&Page { title: "List", items: vec![Item { name: "x", ..Default::default() }], turns: true, ..Default::default() });
+        assert_eq!((text(&m, "accept").as_deref(), text(&m, "back").as_deref()), (Some("Enter"), Some("Esc")));
+        let pad = Prompts { accept: Glyph::Icon('\u{21d3}'), back: Glyph::Framed("B".into()), done: Some(Glyph::Framed("Start".into())), ..Default::default() };
+        m.set_prompts(pad.clone());
+        assert_eq!((text(&m, "accept").as_deref(), text(&m, "back").as_deref()), (Some("\u{21d3}"), Some("B")));
+        // The next page too; there typing changes what Enter does.
+        m.show(&Page { title: "Key", keyboard: true, ..Default::default() });
+        assert_eq!((text(&m, "done-button").as_deref(), text(&m, "accept-what").as_deref()), (Some("Start"), Some("press")));
+        m.set_prompts(Prompts::default());
+        m.handle(Action::Type('a'));
+        assert_eq!((text(&m, "accept").as_deref(), text(&m, "accept-what").as_deref()), (Some("Enter"), Some("done")));
+        m.handle(Action::Down);
+        assert_eq!(text(&m, "accept-what").as_deref(), Some("press"));
+        // The caret blinks.
+        assert!(m.caret);
+        m.blinking -= BLINK;
+        m.draw(SIZE).unwrap();
+        assert!(!m.caret);
+        // Shift only while it is held
+        m.hold_shift(true);
+        assert_eq!(text(&m, "key10").as_deref(), Some("Q"));
+        m.handle(Action::Accept);
+        m.hold_shift(false);
+        assert_eq!((m.keyboard.as_ref().unwrap().text.as_str(), text(&m, "key10").as_deref()), ("aQ", Some("q")));
+        m.handle(Action::Alt);
+        // Alt deletes, and leaves the hand where it is.
+        m.handle(Action::Type('b'));
+        m.handle(Action::Alt);
+        assert_eq!((m.keyboard.as_ref().unwrap().text.as_str(), text(&m, "accept-what").as_deref()), ("a", Some("press")));
+    }
+
+    #[test]
+    fn columns() {
+        let mut m = menu();
+        let items = ["a", "b", "c", "d", "e"].map(|name| Item { name, value: "x".into(), ..Default::default() }).into();
+        m.show(&Page { title: "Grid", items, columns: 2, ..Default::default() });
+        // Right to b, down to d, down to the short last row
+        for (action, line) in [(Action::Right, 1), (Action::Down, 3), (Action::Down, 4), (Action::Down, 1), (Action::Left, 0)] {
+            m.handle(action);
+            assert_eq!(m.selected, line, "{action:?}");
+        }
+    }
+
+    /// Everything that is in the picture for someone who has joined, and only for them.
+    #[test]
+    fn gamepads() {
+        use crate::{input::{Host, Kind}, multitap::Socket, stage::Cell};
+        let mut m = menu();
+        let page = |mapping: Vec<(Glyph, Glyph)>| {
+            let host = Host { id: 1, model: Kind::Xbox360.into(), name: "Xbox 360".into(), bus: Bus::Usb, address: "045E:028E".into() };
+            let pad = include_str!("../assets/gamepads/emulated/n64.svg");
+            PadsPage {
+                stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1) }], None), ports: vec![String::new(); 4],
+                players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None,
+            }
+        };
+        let bright = |m: &Menu, column: usize, from: usize, to: usize| {
+            (from..to).flat_map(|y| (column * 320..(column + 1) * 320).map(move |x| (y * 1280 + x) * 4)).filter(|i| m.pixels[*i] > 0xf0).count()
+        };
+        m.show_pads(page(Vec::new()));
+        m.draw(SIZE).unwrap();
+        // The outline, then the host's gamepad, which is white
+        let picture = bright(&m, 1, 480, 672);
+        assert!(bright(&m, 1, 150, 370) > 500 && picture > 5000);
+        assert_eq!(bright(&m, 0, 150, 370), 0, "dim");
+        // The window over it lets only some of that through.
+        m.show_pads(page(vec![(Glyph::Icon('\u{21d3}'), Glyph::Framed("A".into())); 9]));
+        m.draw(SIZE).unwrap();
+        assert!(bright(&m, 1, 480, 672) < picture / 2);
+    }
+
+    #[test]
+    fn rolling_smoothly() {
+        let start = Instant::now();
+        let mut roll = Roll { most: 300.0, ..Roll::new() };
+        let mut run = |way: f64, from: u64, to: u64| {
+            roll.hold(way, start + Duration::from_millis(from));
+            let mut largest = 0f64;
+            for ms in (from..to).step_by(10) {
+                let before = roll.at;
+                roll.go_on(0.01, start + Duration::from_millis(ms));
+                largest = largest.max((roll.at - before).abs());
+            }
+            (roll.at, largest)
+        };
+        // A short press is one line, and nothing moves by itself.
+        assert_eq!(run(1.0, 0, 100).0.round(), 24.0);
+        assert_eq!((run(0.0, 100, 900).0, run(0.0, 900, 5000)), (30.0, (30.0, 0.0)));
+        // Held, it goes on without jumps, and rests where a line begins.
+        let (at, largest) = run(1.0, 5000, 5700);
+        assert!(at > 100.0 && at < 250.0 && largest < 6.0, "{at} {largest}");
+        let at = run(0.0, 5700, 7000).0;
+        assert!(at % 30.0 == 0.0 && at > 100.0);
+        assert_eq!((run(1.0, 7000, 9000).0, run(-1.0, 9000, 12000).0), (300.0, 0.0));
+    }
+
+    #[test]
+    fn typing() {
+        use Action::*;
+        let mut m = menu();
+        m.show(&Page { title: "Key", keyboard: true, ..Default::default() });
+        // On the screen: "1", down to "q", left round to "p", up to "0".
+        for a in [Accept, Down, Accept, Left, Accept, Up, Accept] {
+            assert_eq!(m.handle(a), None);
+        }
+        // Up round to Done, left five times to Shift, down round to the first key and on to "Q".
+        for a in [Up, Left, Left, Left, Left, Left, Accept, Down, Down, Accept] {
+            assert_eq!(m.handle(a), None);
+        }
+        assert_eq!(m.keyboard.as_ref().unwrap().text, "1qp0Q");
+        // On a real one, whose Enter finishes.
+        for a in [Type('\u{8}'), Type('x'), Type('Y'), Erase] {
+            assert_eq!(m.handle(a), None);
+        }
+        assert_eq!(m.handle(Accept), Some(Answer::Text("1qp0Qx".into())));
+        m.handle(Type('a'));
+        m.handle(Up);
+        assert_eq!(m.handle(Done), Some(Answer::Text("a".into())));
+        assert_eq!(m.handle(Back), Some(Answer::Back));
+        // An address: the text is there, and ":" is where "1" was.
+        m.show(&Page { title: "Address", keyboard: true, typed: Some("sftp"), ..Default::default() });
+        for a in [Up, Right, Accept, Down, Left, Accept] {
+            assert_eq!(m.handle(a), None);
+        }
+        let k = m.keyboard.as_ref().unwrap();
+        assert!(k.visible && k.text.starts_with("sftp") && k.text.len() == 5 && SYMBOLS[0].contains(k.text.chars().last().unwrap()), "{}", k.text);
+        assert!(SYMBOLS.iter().all(|r| r.chars().count() == 10));
+    }
+
+    #[test]
+    fn pointing() {
+        let mut m = menu();
+        let r = m.doc.get_client_bounding_rect(m.lines[1].0).unwrap();
+        let (x, y) = ((r.x + 5.0) as i32, (r.y + r.height / 2.0) as i32);
+        assert_eq!(m.handle(Action::Click(x, y)), Some(Answer::Line(1)));
+        assert_eq!(m.handle(Action::Click(x, y + r.height as i32)), Some(Answer::Line(2)));
+        assert_eq!(m.handle(Action::Click(0, 0)), None);
+    }
+
+    #[test]
+    fn drawing() {
+        let mut m = menu();
+        assert!(m.draw(SIZE).is_none(), "nothing changed");
+        let before = m.pixels.clone();
+        m.handle(Action::Down);
+        assert_ne!(m.draw(SIZE).unwrap(), before);
+        assert_eq!(m.draw((640, 480)).unwrap().len(), 640 * 480 * 4);
+    }
+
+    /// materia-ui's sprite, left of the selected line only.
+    #[test]
+    fn the_hand() {
+        let mut m = menu();
+        m.drawn = None;
+        m.draw(SIZE);
+        let white = |m: &Menu, line: usize| {
+            let r = m.doc.get_client_bounding_rect(m.lines[line].0).unwrap();
+            let (x, y) = (r.x as usize - 30, (r.y + r.height / 2.0) as usize);
+            (0..30).filter(|i| m.pixels[(y * SIZE.0 as usize + x + i) * 4] > 0xb0).count()
+        };
+        assert!(white(&m, 0) > 5);
+        assert_eq!(white(&m, 1), 0);
+    }
+
+    #[test]
+    fn base64() {
+        assert_eq!(from_base64("aGVsbG8="), b"hello");
+    }
+}

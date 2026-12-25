@@ -1,0 +1,1267 @@
+//! The interface, made with Qt (`qt.cpp`): a desktop window with menus, or in big picture mode a
+//! full screen one, worked with a gamepad, whose menus are drawn by `menu`.
+use crate::core::{HwRender, Input};
+use crate::cores::{CoreInfo, Dirs};
+use crate::glyphs::{self, Glyph};
+use crate::input::{pointer, Host, Kind, Model, Pads, Source, KEYBOARD};
+use crate::lobby::{Lobby, Outcome, Plugged, Press, Seat, Step};
+use crate::menu::{Action, Answer, EditPart, Item, Menu, PadsPage, Page, PlayerPart, Prompts};
+use crate::sdl::{Axis, Button, Event, Sdl};
+use crate::secrets::{Secrets, RETROACHIEVEMENTS};
+use crate::settings::Settings;
+use crate::mappings::{self, mappings, shortcomings};
+use crate::setup::{lines, Layouts, Setup};
+use crate::stage::{Cell, Stage};
+use crate::ui::{self, After, Choice, Events, Game, Place, Question, Ui};
+use crate::video::{Api, Context, GlRequest, Picture, ProcAddress, Surface, Video};
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[path = "qt/pause.rs"]
+mod pause;
+#[path = "qt/home.rs"]
+mod home_screen;
+#[path = "qt/game_page.rs"]
+mod game_page;
+#[path = "qt/inspect.rs"]
+mod inspect;
+#[path = "qt/servers.rs"]
+mod servers;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ZqEvents {
+    keys: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    moved_x: i32,
+    moved_y: i32,
+    mouse_inside: bool,
+    mouse_left: bool,
+    mouse_right: bool,
+    quit: bool,
+    retime: bool,
+    reset: bool,
+    paused: bool,
+    gamepads: bool,
+    captured: i32,
+    page: i32,
+    open: *const c_char,
+    api_key: *const c_char,
+    add_folder: *const c_char,
+    remove_folder: *const c_char,
+    /// One on a server is to be added.
+    add_server: bool,
+    /// In GiB; below 0: not changed
+    cache: f64,
+    /// Where games from servers are to be kept
+    /// What to do with which game: see `game_page::What`. 0: nothing
+    game_action: c_int,
+    game: *const c_char,
+    /// In MiB; these count if `cache` does.
+    reserve: f64,
+    small: f64,
+    /// Below 0: not changed
+    scan_at_start: i32,
+    rescan: bool,
+}
+
+extern "C" {
+    fn zq_init(bios_folder: *const c_char, game_folder: *const c_char, big_picture: bool);
+    fn zq_menu_size(width: *mut u32, height: *mut u32);
+    fn zq_menu_show(rgba: *const u8, width: u32, height: u32);
+    fn zq_menu_held() -> c_int;
+    fn zq_menu_alt() -> bool;
+    fn zq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool;
+    fn zq_menu_close(title: *const c_char);
+    fn zq_select(line: c_int);
+    fn zq_selected() -> c_int;
+    fn zq_turns(on: bool);
+    fn zq_edits(on: bool);
+    fn zq_waiting(text: *const c_char);
+    fn zq_capture_key(on: bool);
+    fn zq_set_keys(codes: *const i32, targets: *const i32, n: c_int);
+    fn zq_key_name(code: i32) -> *const c_char;
+    fn zq_glyph_font(ttf: *const u8, size: c_int);
+    fn zq_pads_show(title: *const c_char, system: *const c_char, in_game: bool);
+    fn zq_pads_rows(n: c_int);
+    #[allow(clippy::too_many_arguments)]
+    fn zq_pads_row(
+        row: c_int, name: *const c_char, detail: *const c_char, png: *const u8, size: c_int, ports: *const c_char, port: c_int,
+        types: *const c_char, chosen: c_int, mappings: *const c_char, mapping: c_int, warning: *const c_char,
+    );
+    fn zq_pads_taps(lines: *const c_char, chosen: c_int);
+    fn zq_pads_light(row: c_int);
+    fn zq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
+    fn zq_set_api_key(key: *const c_char);
+    fn zq_warn(text: *const c_char);
+    fn zq_library_show(problem: *const c_char);
+    fn zq_library_begin();
+    fn zq_library_add(
+        depth: c_int, name: *const c_char, id: *const c_char, path: *const c_char, system: *const c_char, release: *const c_char, publisher: *const c_char,
+        place: c_int, can: c_int,
+    );
+    fn zq_library_end();
+    fn zq_library_say(status: *const c_char, nothing: *const c_char);
+    fn zq_set_folders(folders: *const c_char);
+    /// In GiB, and the other two in MiB
+    fn zq_set_cache(gigabytes: f64, reserve: f64, small: f64, scan_at_start: bool);
+    /// How large each game in the cache is, in MiB
+    fn zq_set_cached(sizes: *const f64, count: c_int);
+    /// RGBA, `side` wide and high
+    fn zq_set_place_icon(place: c_int, side: c_int, pixels: *const u8);
+    fn zq_ask_text(title: *const c_char, note: *const c_char, typed: *const c_char, secret: bool) -> *const c_char;
+    #[allow(clippy::too_many_arguments)]
+    fn zq_ask(
+        title: *const c_char, system: *const c_char, text: *const c_char, problem: *const c_char, n: c_int,
+        names: *const *const c_char, notes: *const *const c_char, glyphs: *const *const c_char, button: *const c_char,
+    );
+    fn zq_open_bios_folder();
+    fn zq_mono(on: bool);
+    fn zq_rename(line: *const c_char);
+    fn zq_answer() -> c_int;
+    fn zq_progress(text: *const c_char, part: f64);
+    fn zq_view_open(title: *const c_char, aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool;
+    fn zq_view_close();
+    fn zq_make_current(core: bool) -> bool;
+    fn zq_swap();
+    fn zq_size(width: *mut u32, height: *mut u32);
+    fn zq_display_hz() -> f64;
+    fn zq_proc_address(name: *const c_char) -> *const c_void;
+    fn zq_swap_interval(interval: c_int);
+    fn zq_poll(out: *mut ZqEvents);
+}
+
+fn c(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap()
+}
+
+/// Two buttons as `zq_ask` takes them, for the picture of a line
+fn c_glyphs((first, others): &(Option<Glyph>, Vec<Glyph>)) -> CString {
+    let text = |g: &Glyph| match g {
+        Glyph::Icon(c) => c.to_string(),
+        Glyph::Framed(text) => format!("\u{1}{text}"),
+        Glyph::Word(text) => format!("\u{2}{text}"),
+        Glyph::Small(c) => format!("\u{3}{c}"),
+        Glyph::Yellow(c) => format!("\u{4}{c}"),
+    };
+    c(&first.iter().chain(others).map(text).collect::<Vec<_>>().join("\n"))
+}
+
+fn key_name(code: i32) -> String {
+    unsafe { CStr::from_ptr(zq_key_name(code)) }.to_string_lossy().into_owned()
+}
+
+fn c_path(p: &Path) -> CString {
+    CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
+}
+
+struct QtSurface;
+
+impl Surface for QtSurface {
+    fn make_current(&self, context: Context) -> Result<(), String> {
+        unsafe { zq_make_current(context == Context::Core) }.then_some(()).ok_or_else(|| t!("cannot use the OpenGL context").into())
+    }
+
+    fn swap(&self) {
+        unsafe { zq_swap() }
+    }
+
+    fn set_swap_interval(&self, interval: u32) {
+        unsafe { zq_swap_interval(interval as c_int) }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (1, 1);
+        unsafe { zq_size(&mut w, &mut h) };
+        (w, h)
+    }
+
+    fn display_hz(&self) -> f64 {
+        unsafe { zq_display_hz() }
+    }
+
+    fn proc_address(&self) -> ProcAddress {
+        zq_proc_address
+    }
+}
+
+/// Who gets what is pressed, other than the game.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// The menu, if one is open
+    Menu,
+    /// The gamepad setup, which has to know whose gamepad it was
+    Pads,
+    /// Big picture mode's main screen
+    Home,
+}
+
+pub struct Qt {
+    /// The gamepad or keyboard that was used last
+    primary: Option<u32>,
+    held: Option<Held>,
+    /// A player goes through a list in the gamepad setup.
+    listing: bool,
+    video: Option<Video>,
+    /// Only in big picture mode.
+    menu: Option<Menu>,
+    /// The main screen, while a game is chosen there
+    home: Option<crate::home::Home>,
+    folders_changed: bool,
+    /// A page may be left for a game that was dropped on the window, which is then `opened`.
+    may_open: bool,
+    opened: Option<PathBuf>,
+    /// The next page of lines is one of text or bytes, as they are.
+    mono: bool,
+    /// What the page about the disk shows
+    usage: crate::disk::Usage,
+    /// The desktop window was asked for a folder on a server.
+    wants_server: bool,
+    wants_rescan: bool,
+    /// Games that are being downloaded in the background
+    fetching: Vec<crate::fetches::Fetch>,
+    /// Games to be kept whose download was tried again since the last scan
+    retried: HashSet<PathBuf>,
+    /// The games folders at the last search that got to its end
+    searched: Vec<PathBuf>,
+    /// What was chosen from a game's menu there
+    wants_done: Option<(game_page::What, PathBuf)>,
+    /// The window was closed, or zanzodo told to stop.
+    pub closing: bool,
+    /// The menu's answers, until they are looked at.
+    answers: VecDeque<Answer>,
+    /// The name of the game, for the pause menu.
+    title: String,
+    settings: Settings,
+    shaders: crate::shader::Library,
+    /// The pause menu is open.
+    pausing: bool,
+    /// The Guide button was pressed, and is ours.
+    guide: bool,
+    from_steam: bool,
+    secrets: Secrets,
+    mode: Mode,
+    /// A menu is over the game that is not the pause menu.
+    over_game: bool,
+    /// For the gamepad setup: what was pressed on gamepads, on the keyboard in big picture mode,
+    /// and the key asked for with zq_capture_key.
+    pressed: Vec<(u32, Source)>,
+    actions: Vec<Action>,
+    captured: i32,
+    /// Buttons used in a menu are kept from the game until they are let go.
+    swallow: bool,
+    pads: Pads,
+    /// Kept while a game runs, to change it
+    lobby: Option<Lobby>,
+    layouts: PathBuf,
+    mappings: PathBuf,
+    sdl: Sdl,
+}
+
+/// For the next process: what the player used last
+pub const PRIMARY: &str = "ZANZODO_LAST_INPUT";
+pub static LAST_USED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// What `PRIMARY` calls it
+fn device(host: &Host) -> String {
+    if host.id == KEYBOARD { "keyboard".into() } else { format!("{:04x}:{:04x}", host.model.ids.0, host.model.ids.1) }
+}
+
+/// The button to accept (0), to go back (1) and for the settings (2)
+fn prompt(model: Model, which: usize) -> Glyph {
+    if model.kind == Kind::Keyboard {
+        return Glyph::Framed(["Enter", "Esc", "S"][which].into());
+    }
+    let (accept, back) = model.accept_and_back();
+    let alt = mappings::ui(model).alt.first().copied().unwrap_or(Source::Button(Button::North));
+    glyphs::host(model, [accept, back, alt][which], "")
+}
+
+/// What is held for small steps, which is the same as for the settings
+fn is_fine(model: Model, down: impl Fn(Source) -> bool) -> bool {
+    mappings::ui(model).alt.iter().any(|s| down(*s))
+}
+
+/// What is held for capital letters: L, be it a trigger or not. Small gamepads have nothing for it.
+fn shift(model: Model) -> Option<Source> {
+    let all = [Source::Axis(Axis::TriggerLeft, false), Source::Button(Button::LeftShoulder)].into_iter().filter(|s| model.has(*s));
+    // An N64 pad has Z where others have that trigger.
+    all.clone().find(|s| s.label(model).contains('L')).or(all.clone().next()).filter(|_| model.kind != Kind::Keyboard)
+}
+
+/// Those for the pages of the menu
+fn prompts(model: Model) -> Prompts {
+    if model.kind == Kind::Keyboard {
+        return Prompts::default();
+    }
+    let ui = mappings::ui(model);
+    let button = |source| glyphs::host(model, source, "");
+    Prompts {
+        accept: prompt(model, 0), back: prompt(model, 1), erase: prompt(model, 2), alt: prompt(model, 2), fine: prompt(model, 2), done: Some(button(ui.finish.first().copied().unwrap_or(Source::Button(Button::Start)))),
+        shift: shift(model).map(button),
+    }
+}
+
+impl Qt {
+    /// The player has used this.
+    fn used(&mut self, id: u32) {
+        if self.primary != Some(id) {
+            self.primary = Some(id);
+            if let Some(host) = self.pads.host(id) {
+                *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = device(&host);
+            }
+        }
+    }
+
+    /// What the player used last, whose buttons are shown. Until then: what they used before this
+    /// process, or a gamepad if there is one
+    fn primary(&self) -> Model {
+        let hosts = self.pads.hosts();
+        let before = LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let host = hosts.iter().find(|h| Some(h.id) == self.primary).or_else(|| hosts.iter().find(|h| device(h) == before));
+        host.or_else(|| hosts.iter().find(|h| h.id != KEYBOARD)).map_or(Host::keyboard().model, |h| h.model)
+    }
+
+    /// `rom`: where to start looking for others.
+    pub fn new(dirs: &Dirs, rom: Option<&Path>, big_picture: bool) -> Result<Qt, String> {
+        let sdl = Sdl::new()?;
+        // It also says what some of them are.
+        mappings::load(&dirs.mappings);
+        let pads = Pads::new(&sdl);
+        let folder = rom.and_then(|r| std::path::absolute(r).ok()).and_then(|r| r.parent().map(PathBuf::from)).unwrap_or_default();
+        unsafe { zq_init(c_path(&dirs.system).as_ptr(), c_path(&folder).as_ptr(), big_picture) };
+        glyphs::FONTS.iter().for_each(|f| unsafe { zq_glyph_font(f.as_ptr(), f.len() as c_int) });
+        let secrets = Secrets { path: dirs.secrets.clone() };
+        if !big_picture {
+            unsafe { zq_set_api_key(c(&secrets.get(RETROACHIEVEMENTS)).as_ptr()) };
+        }
+        crate::look::set(Settings::new(dirs.settings.clone()).look());
+        let menu = big_picture.then(|| Menu::new(&sdl));
+        if big_picture {
+            crate::gamescope::watch();
+        }
+        *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
+        Ok(Qt {
+            video: None, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), retried: HashSet::new(), searched: Vec::new(), wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
+            pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
+            pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,
+        })
+    }
+
+    /// `title`: the second line is shown apart. `button`: what the desktop window's says
+    fn show(&mut self, title: &str, text: &str, problem: &str, items: Vec<Item>, button: Option<&str>) {
+        let (title, subtitle) = title.split_once('\n').unwrap_or((title, ""));
+        self.answers.clear();
+        if let Some(menu) = &mut self.menu {
+            let columns = if items.len() > 9 { 2 } else { 1 };
+            menu.show(&Page { title, subtitle, text, problem, items, columns, ..Default::default() });
+            return;
+        }
+        let names: Vec<_> = items.iter().map(|i| c(i.name)).collect();
+        let notes: Vec<_> = items.iter().map(|i| c(if i.value.is_empty() { &i.note } else { &i.value })).collect();
+        let glyphs: Vec<_> = items.iter().map(|i| c_glyphs(&i.glyphs)).collect();
+        let pointers = |v: &[CString]| v.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+        unsafe {
+            zq_ask(
+                c(title).as_ptr(), c(subtitle).as_ptr(), c(text).as_ptr(), c(problem).as_ptr(), names.len() as c_int,
+                pointers(&names).as_ptr(), pointers(&notes).as_ptr(), pointers(&glyphs).as_ptr(), c(button.unwrap_or(t!("OK"))).as_ptr(),
+            )
+        }
+    }
+
+    fn answer(&mut self) -> Option<Answer> {
+        if self.menu.is_some() {
+            return self.answers.pop_front();
+        }
+        match unsafe { zq_answer() } {
+            -1 => None,
+            -2 => Some(Answer::Back),
+            // Turned left or right, or cleared: see qt.cpp.
+            n if n >= 1 << 23 => Some(Answer::Add((n & 0xffff) as usize)),
+            n if n >= 1 << 22 => Some(Answer::Clear((n & 0xffff) as usize)),
+            n if n >= 1 << 20 => Some(Answer::Turn((n & 0xffff) as usize, n >= 1 << 21)),
+            line => Some(Answer::Line(line as usize)),
+        }
+    }
+
+    /// Lets a direction that is held count again and again.
+    fn repeat(&mut self, actions: &mut Vec<Action>) {
+        let down = self.held.as_ref().is_some_and(|h| match h.by {
+            Some((id, source)) => self.pads.is_down(id, source),
+            None => (unsafe { zq_menu_held() }) >= 0,
+        });
+        let Some(held) = self.held.as_mut().filter(|_| down) else {
+            self.held = None;
+            return;
+        };
+        let wanted = match self.mode {
+            Mode::Menu => true,
+            Mode::Pads => self.listing && matches!(held.way, Action::Up | Action::Down),
+            // Up and down lead into categories and out again there: one step at a time.
+            Mode::Home => matches!(held.way, Action::Left | Action::Right) || self.home.as_ref().is_some_and(|h| h.is_on_page()),
+        };
+        if held.is_due(Instant::now()) && wanted {
+            match held.by {
+                // There it matters whose it is.
+                Some(by) if self.mode == Mode::Pads => self.pressed.push(by),
+                _ => actions.push(held.way),
+            }
+        }
+    }
+
+    /// Passes on what was done in the menu, and draws it if need be.
+    fn run_menu(&mut self, pressed: Vec<Action>) {
+        if self.menu.is_none() {
+            return;
+        }
+        let (mut what, mut x, mut y) = (0, 0, 0);
+        let mut actions = pressed;
+        let mut typed = false;
+        while unsafe { zq_menu_input(&mut what, &mut x, &mut y) } {
+            actions.push([
+                Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
+                Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase,
+            ][what as usize]);
+            typed |= what != 6;
+            if let Some(way) = actions.last().filter(|a| is_way(a)) {
+                self.held = Some(Held::new(None, *way));
+            }
+        }
+        if typed {
+            self.used(KEYBOARD);
+        }
+        self.repeat(&mut actions);
+        let model = self.primary();
+        let Some(menu) = &mut self.menu else { return };
+        menu.set_prompts(prompts(model));
+        menu.hold_shift(self.pads.hosts().iter().any(|h| shift(h.model).is_some_and(|s| self.pads.is_down(h.id, s))));
+        if self.mode != Mode::Menu {
+            self.actions.extend(actions);
+        } else {
+            self.answers.extend(actions.into_iter().filter_map(|a| menu.handle(a)));
+        }
+        let (mut width, mut height) = (1, 1);
+        unsafe { zq_menu_size(&mut width, &mut height) };
+        let drawn = match self.home.as_mut().filter(|_| self.mode == Mode::Home) {
+            Some(home) => home.draw((width, height)),
+            None => menu.draw((width, height)),
+        };
+        if let Some(pixels) = drawn {
+            unsafe { zq_menu_show(pixels.as_ptr(), width, height) };
+        }
+    }
+
+}
+
+/// A direction that is held goes on after this long, then this often, and after a while faster.
+const HOLD: Duration = Duration::from_millis(380);
+const REPEAT: Duration = Duration::from_millis(110);
+const FAST: Duration = Duration::from_millis(45);
+
+/// A direction that is held
+struct Held {
+    /// By a gamepad; None: an arrow key
+    by: Option<(u32, Source)>,
+    way: Action,
+    since: Instant,
+    next: Instant,
+}
+
+fn is_way(action: &Action) -> bool {
+    matches!(action, Action::Up | Action::Down | Action::Left | Action::Right)
+}
+
+impl Held {
+    fn new(by: Option<(u32, Source)>, way: Action) -> Held {
+        Held { by, way, since: Instant::now(), next: Instant::now() + HOLD }
+    }
+
+    /// Is it time for it to count once more?
+    fn is_due(&mut self, now: Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + if now - self.since > Duration::from_secs(2) { FAST } else { REPEAT };
+        true
+    }
+}
+
+/// What a button or stick does in a menu.
+fn action(model: Model, source: Source) -> Option<Action> {
+    let ui = mappings::ui(model);
+    if let Some(way) = ui.ways.iter().position(|w| w.contains(&source)) {
+        return Some([Action::Up, Action::Down, Action::Left, Action::Right][way]);
+    }
+    Some(match source {
+        _ if ui.finish.contains(&source) => Action::Done,
+        _ if ui.confirm.contains(&source) => Action::Accept,
+        _ if ui.cancel.contains(&source) => Action::Back,
+        _ if ui.alt.contains(&source) => Action::Alt,
+        _ => return None,
+    })
+}
+
+/// What a button or stick does in big picture mode's gamepad setup.
+fn press(model: Model, source: Source) -> Press {
+    match source {
+        Source::Axis(Axis::RightX, true) => Press::Left,
+        Source::Axis(Axis::RightX, false) => Press::Right,
+        _ if mappings::ui(model).alt.contains(&source) => Press::Customize,
+        _ => match action(model, source) {
+            Some(Action::Up) => Press::Up,
+            Some(Action::Down) => Press::Down,
+            Some(Action::Left) => Press::Left,
+            Some(Action::Right) => Press::Right,
+            Some(Action::Accept) => Press::Accept,
+            Some(Action::Done) => Press::Finish,
+            Some(Action::Back) => Press::Back,
+            _ => Press::Other,
+        },
+    }
+}
+
+/// The keyboard's part. None: not a key. `editing`: it changes what its keys do.
+fn key_press(action: Action, editing: bool) -> Option<Press> {
+    Some(match action {
+        Action::Hover(..) | Action::Click(..) => return None,
+        Action::Up => Press::Up,
+        Action::Down => Press::Down,
+        Action::Left => Press::Left,
+        Action::Right => Press::Right,
+        Action::Accept => Press::Accept,
+        Action::Back => Press::Back,
+        Action::Type('c' | 'C') => Press::Customize,
+        Action::Erase | Action::Type('\u{7f}') if editing => Press::Customize,
+        _ => Press::Other,
+    })
+}
+
+fn capital(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// How long a button is waited for
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Pictures of these, and their names
+fn pressed_with(model: Model, sources: &[Source]) -> (Vec<Glyph>, String) {
+    let (pictures, names): (Vec<Glyph>, Vec<String>) = sources.iter().map(|source| {
+        let name = if let Source::Key(k) = source { key_name(*k) } else { source.label(model).into() };
+        (glyphs::host(model, *source, &name), name)
+    }).unzip();
+    (pictures, names.join(", "))
+}
+
+/// What a player sees of their step.
+fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
+    let model = seat.host.model;
+    let (accept, back) = model.accept_and_back();
+    let keyboard = model.kind == Kind::Keyboard;
+    let glyph = |source, key: &str| if keyboard { Glyph::Framed(key.into()) } else { glyphs::host(model, source, "") };
+    let alt = mappings::ui(model).alt.first().copied().unwrap_or(Source::Button(Button::North));
+    let (accept, back, customize) = (glyph(accept, "Enter"), glyph(back, "Esc"), glyph(alt, "C"));
+    let pad = lobby.pad(seat.port);
+    let (choice, more) = match seat.step {
+        Step::Port => (t!("Player {n}", n = seat.port + 1), lobby.open() > 1),
+        Step::Type => (crate::text::shown(&pad.name), true),
+        Step::Mapping => (crate::text::shown(&seat.mapping().name), seat.mappings.len() > 1),
+        Step::Ready => (t!("READY").into(), false),
+    };
+    let (accept_glyph, customize_glyph) = (accept.clone(), customize.clone());
+    let mut prompts = vec![(accept, t!("OK")), (back, if seat.step == Step::Port { t!("leave") } else { t!("back") })];
+    match seat.step {
+        Step::Mapping => prompts.insert(0, (customize, t!("customize"))),
+        Step::Ready if lobby.ready() => prompts[0].1 = if lobby.setup.in_game { t!("back to the game") } else { t!("start the game") },
+        Step::Ready => drop(prompts.remove(0)),
+        _ => {}
+    }
+    if seat.step == Step::Ready && lobby.choosing_tap() {
+        prompts.insert(0, (Glyph::Framed("◀ ▶".into()), t!("multitap")));
+    }
+    let (mapping, warnings) = match seat.step {
+        Step::Mapping => (lines(model, pad, &seat.mapping().layout, &key_name), seat.mapping().warnings.clone()),
+        _ => Default::default(),
+    };
+    let Some(edit) = &seat.edit else {
+        return PlayerPart { choice, more, ready: seat.step == Step::Ready, prompts, mapping, warnings, edit: None };
+    };
+    let layout = &seat.mapping().layout;
+    let rows = pad.targets.iter().map(|(target, name)| {
+        let (pictures, names) = pressed_with(model, &layout[*target]);
+        (pictures, names, glyphs::emulated(&pad.system, *target, name), name.clone())
+    }).collect();
+    let waiting = edit.waiting.map(|since| WAIT.saturating_sub(since.elapsed()).as_secs() + 1);
+    let ui = mappings::ui(model);
+    let done = ui.finish.first().or(ui.cancel.first()).copied().unwrap_or(Source::Button(Button::Start));
+    let clear = if keyboard { Glyph::Framed("Del".into()) } else { customize_glyph };
+    let prompts = if waiting.is_some() { Vec::new() } else { vec![(accept_glyph, t!("add")), (clear, t!("clear")), (glyph(done, "Esc"), t!("done"))] };
+    let choice = if waiting.is_none() { t!("Customize") } else if keyboard { t!("Press a key") } else { t!("Press a button") };
+    let warnings = if edit.problem.is_empty() { warnings } else { vec![edit.problem.clone()] };
+    PlayerPart { choice: choice.into(), prompts, warnings, edit: Some(EditPart { rows, line: edit.line, waiting }), ..Default::default() }
+}
+
+/// Qt's number for it
+const ESCAPE: i32 = 0x0100_0000;
+
+/// Holding the button for going back this long gives up altogether.
+const GIVE_UP: Duration = Duration::from_millis(1200);
+
+type Devices = Choice<Plugged>;
+
+impl Qt {
+    fn send_keys(&self) {
+        let player = self.pads.players.iter().find(|p| p.host.id == KEYBOARD);
+        let keys = player.iter().flat_map(|p| p.layout.iter().enumerate()).flat_map(|(target, sources)| sources.iter().map(move |s| (target, *s)));
+        let (codes, targets): (Vec<i32>, Vec<i32>) = keys.filter_map(|(t, s)| if let Source::Key(k) = s { Some((k, t as i32)) } else { None }).unzip();
+        unsafe { zq_set_keys(codes.as_ptr(), targets.as_ptr(), codes.len() as c_int) };
+    }
+
+    /// Since the last call: what was pressed on gamepads and, in big picture mode, the keyboard
+    fn forget_presses(&mut self) {
+        (self.pressed, self.actions, self.held) = (Vec::new(), Vec::new(), None);
+    }
+
+    fn show_lobby(&mut self, lobby: &Lobby) {
+        let model = self.primary();
+        let (keyboard, back) = (model.kind == Kind::Keyboard, prompt(model, 1));
+        let Some(menu) = &mut self.menu else { return };
+        let cells = lobby.seats.iter().enumerate().map(|(i, s)| {
+            let before = lobby.seats[..i].iter().filter(|o| o.port == s.port).count();
+            let all = lobby.seats.iter().filter(|o| o.port == s.port).count();
+            Cell { host: s.host.clone(), port: s.port, place: (before, all) }
+        }).collect();
+        let next = lobby.next_port();
+        let ports = 0..next.map_or(lobby.open(), |p| p + 1);
+        let drawings: Vec<_> = ports.clone().map(|p| lobby.pad(p).drawing).collect();
+        // Its name, if there are others; a player choosing it has it in front of them already.
+        let name = |p: usize| if lobby.setup.ports[p].len() > 1 && lobby.seats.iter().any(|s| s.port == p && s.step > Step::Type) { crate::text::shown(&lobby.pad(p).name) } else { String::new() };
+        let back = crate::menu::glyph(&back);
+        let help = match (lobby.setup.in_game, keyboard) {
+            (true, true) => t!("Press any button to join. {back}: back to the game.", back),
+            // Only those who play can.
+            (true, false) => t!("Press any button to join.").into(),
+            (false, true) => t!("Press any button to join. Press {back} to quit.", back),
+            (false, false) => t!("Press any button to join. Hold {back} to quit.", back),
+        };
+        let tap = lobby.tapped().then(|| (lobby.setup.taps[lobby.tap].name.clone(), lobby.choosing_tap()));
+        let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, menu.take_stage());
+        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap });
+    }
+
+    /// Big picture mode's: everyone goes through the steps with their own gamepad.
+    fn run_lobby(&mut self, lobby: &mut Lobby) -> Devices {
+        let before = (lobby.seats.clone(), lobby.types.clone());
+        let mut leaving: Option<(u32, Source, Instant)> = None;
+        let mut show = true;
+        // Is the keyboard's next key one to be used?
+        let mut capturing = false;
+        let mut second = 0;
+        let mut model = self.primary();
+        self.forget_presses();
+        loop {
+            if std::mem::take(&mut show) {
+                self.show_lobby(lobby);
+            }
+            let edits = || lobby.seats.iter().filter_map(|s| s.edit.as_ref());
+            // Not while a button is awaited, which this would be then
+            self.listing = edits().count() > 0 && edits().all(|e| e.waiting.is_none());
+            let events = self.poll();
+            if events.quit {
+                return Choice::Quit;
+            }
+            if let Some(path) = events.open {
+                return Choice::Open(path);
+            }
+            let hosts = self.pads.hosts();
+            show |= lobby.update(&hosts);
+            show |= std::mem::replace(&mut model, self.primary()) != model;
+            for edit in lobby.seats.iter_mut().filter_map(|s| s.edit.as_mut()) {
+                if edit.waiting.is_some_and(|since| since.elapsed() >= WAIT) {
+                    (edit.waiting, show) = (None, true);
+                }
+            }
+            let waits = |lobby: &Lobby, id: u32| lobby.seat(id).filter(|at| lobby.seats[*at].edit.as_ref().is_some_and(|e| e.waiting.is_some()));
+            // They count down.
+            let now = lobby.seats.iter().filter_map(|s| s.edit.as_ref()?.waiting).map(|since| since.elapsed().as_secs() + 1).sum();
+            show |= std::mem::replace(&mut second, now) != now;
+            if capturing != waits(lobby, KEYBOARD).is_some() {
+                capturing = !capturing;
+                self.captured = 0;
+                unsafe { zq_capture_key(capturing) };
+            }
+            let key = std::mem::take(&mut self.captured);
+            if let Some(at) = waits(lobby, KEYBOARD).filter(|_| key != 0) {
+                if key == ESCAPE {
+                    lobby.seats[at].edit.as_mut().expect("it waits").waiting = None;
+                } else {
+                    lobby.bind(at, Source::Key(key));
+                }
+                show = true;
+            }
+            let mut presses: Vec<(Host, Press)> = Vec::new();
+            for (id, source) in std::mem::take(&mut self.pressed) {
+                let Some(host) = hosts.iter().find(|h| h.id == id) else { continue };
+                if let Some(at) = waits(lobby, id) {
+                    lobby.bind(at, source);
+                    show = true;
+                    self.menu.iter().for_each(Menu::confirm_sound);
+                    continue;
+                }
+                let editing = lobby.seat(id).is_some_and(|at| lobby.seats[at].edit.is_some());
+                if source == host.model.accept_and_back().1 && !editing {
+                    leaving = Some((id, source, Instant::now()));
+                }
+                presses.push((host.clone(), press(host.model, source)));
+            }
+            let editing = lobby.seat(KEYBOARD).is_some_and(|at| lobby.seats[at].edit.is_some());
+            for press in std::mem::take(&mut self.actions).into_iter().filter_map(|a| key_press(a, editing)) {
+                let waiting = lobby.seats.iter_mut().filter_map(|s| s.edit.as_mut()).filter(|e| e.waiting.is_some());
+                if press == Press::Back && waiting.map(|e| e.waiting = None).count() > 0 {
+                    show = true;
+                    continue;
+                }
+                if press == Press::Back && lobby.seat(KEYBOARD).is_none() {
+                    if !lobby.setup.in_game {
+                        return Choice::Quit;
+                    }
+                    // As it was, except for those who are gone
+                    (lobby.seats, lobby.types) = before;
+                    lobby.update(&hosts);
+                    return Choice::Picked(lobby.plugged());
+                }
+                presses.push((Host::keyboard(), press));
+            }
+            leaving = leaving.filter(|(id, button, _)| self.pads.is_down(*id, *button));
+            if !lobby.setup.in_game && leaving.is_some_and(|l| l.2.elapsed() > GIVE_UP) {
+                return Choice::Quit;
+            }
+            for seat in lobby.seats.iter().filter(|s| s.step == Step::Mapping && s.edit.is_none()) {
+                let ways = mappings::ui(seat.host.model).ways;
+                let key = unsafe { zq_menu_held() };
+                // Up, then down
+                let held = [0, 1].map(|way| if seat.host.id == KEYBOARD { key == way as c_int } else { ways[way].iter().any(|s| self.pads.is_down(seat.host.id, *s)) });
+                if let Some(menu) = &mut self.menu {
+                    menu.hold_roll(seat.host.id, held[1] as i32 as f64 - held[0] as i32 as f64);
+                }
+            }
+            for (host, press) in presses {
+                let outcome = lobby.press(&host, press);
+                show |= outcome != Outcome::Nothing;
+                let Some(menu) = &self.menu else { continue };
+                match outcome {
+                    Outcome::Nothing => {}
+                    Outcome::Confirmed => menu.confirm_sound(),
+                    Outcome::Moved => menu.cursor_sound(),
+                    Outcome::Cancelled => menu.cancel_sound(),
+                    Outcome::Start => {
+                        menu.confirm_sound();
+                        return Choice::Picked(lobby.plugged());
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    fn show_row(&self, lobby: &Lobby, row: usize, host: &Host) {
+        let bus = match host.bus {
+            crate::input::Bus::Usb => "USB ",
+            crate::input::Bus::Bluetooth => "Bluetooth ",
+            crate::input::Bus::Wireless => t!("Wireless "),
+            crate::input::Bus::BuiltIn => t!("Built in "),
+            crate::input::Bus::Other => "",
+        };
+        let seat = lobby.seat(host.id).map(|i| &lobby.seats[i]);
+        // Choosing one beyond the sockets brings the multitap in.
+        let ports = lobby.setup.taps.get(lobby.tap).map_or(0, |t| t.players).max(lobby.open()).min(lobby.most_players());
+        let ports: Vec<_> = (1..=ports).map(|p| t!("Player {n}", n = p)).collect();
+        let (mut types, mut kinds, mut chosen, mut warning) = (String::new(), String::new(), (0, 0), String::new());
+        if let Some(s) = seat {
+            types = lobby.setup.ports[s.port].iter().map(|t| crate::text::shown(&t.name)).collect::<Vec<_>>().join("\n");
+            kinds = s.mappings.iter().map(|m| capital(&crate::text::shown(&m.name))).collect::<Vec<_>>().join("\n");
+            chosen = (lobby.types[s.port], s.mapping);
+            warning = s.mapping().warnings.join(" · ");
+        }
+        let png = host.model.kind.picture().1;
+        unsafe {
+            zq_pads_row(
+                row as c_int, c(&host.name).as_ptr(), c(&format!("{bus}{}", host.address)).as_ptr(), png.as_ptr(), png.len() as c_int,
+                c(&ports.join("\n")).as_ptr(), seat.map_or(-1, |s| s.port as c_int), c(&types).as_ptr(), chosen.0 as c_int, c(&kinds).as_ptr(), chosen.1 as c_int, c(&warning).as_ptr(),
+            )
+        }
+    }
+
+    fn open_table(&self, setup: &Setup) {
+        let system = gamechecker::systems::name_of(&setup.system);
+        unsafe { zq_pads_show(c(&setup.title).as_ptr(), c(&system).as_ptr(), setup.in_game) };
+    }
+
+    /// The desktop window's: a table of the gamepads, whose rows light up when they are used.
+    fn run_table(&mut self, lobby: &mut Lobby) -> Devices {
+        let mut known: Vec<Host> = lobby.seats.iter().map(|s| s.host.clone()).collect();
+        // The keyboard plays until a gamepad comes.
+        let mut stand_in = !lobby.setup.in_game;
+        if stand_in {
+            lobby.put(&Host::keyboard(), Some(0));
+            known.push(Host::keyboard());
+        }
+        let mut shown: Vec<Host> = Vec::new();
+        self.open_table(&lobby.setup);
+        self.forget_presses();
+        loop {
+            let events = self.poll();
+            if events.quit {
+                return Choice::Quit;
+            }
+            if let Some(path) = events.open {
+                return Choice::Open(path);
+            }
+            let hosts = self.pads.hosts();
+            let mut show = false;
+            if hosts != shown {
+                lobby.update(&hosts);
+                known.retain(|k| hosts.iter().any(|h| h.id == k.id));
+                for host in hosts.iter().filter(|h| h.id != KEYBOARD && !known.iter().any(|k| k.id == h.id)) {
+                    if std::mem::take(&mut stand_in) {
+                        lobby.put(&Host::keyboard(), None);
+                    }
+                    if lobby.seats.len() < lobby.most_players() {
+                        lobby.put_anywhere(host);
+                    }
+                }
+                known.extend(hosts.iter().filter(|h| !known.iter().any(|k| k.id == h.id)).cloned().collect::<Vec<_>>());
+                if lobby.seats.is_empty() && hosts.len() == 1 {
+                    // The last gamepad is gone.
+                    lobby.put(&Host::keyboard(), Some(0));
+                    stand_in = true;
+                }
+                unsafe { zq_pads_rows(hosts.len() as c_int) };
+                shown = hosts;
+                show = true;
+            }
+            let light = |id: u32| {
+                if let Some(row) = shown.iter().position(|h| h.id == id) {
+                    unsafe { zq_pads_light(row as c_int) };
+                }
+            };
+            std::mem::take(&mut self.pressed).iter().for_each(|(id, _)| light(*id));
+            let (mut what, mut row, mut value) = (0, 0, 0);
+            while unsafe { zq_pads_input(&mut what, &mut row, &mut value) } {
+                let host = shown.get(row as usize).cloned();
+                let seat = host.as_ref().and_then(|h| lobby.seat(h.id));
+                show = true;
+                match (what, host, seat) {
+                    (0, ..) => return Choice::Picked(lobby.plugged()),
+                    (1, ..) => return Choice::Quit,
+                    (2, Some(host), _) => {
+                        stand_in = false;
+                        lobby.put(&host, usize::try_from(value).ok());
+                    }
+                    (3, _, Some(at)) => lobby.set_type(lobby.seats[at].port, value as usize),
+                    (4, _, Some(at)) => lobby.seats[at].mapping = (value as usize).min(lobby.seats[at].mappings.len() - 1),
+                    (5, Some(host), Some(_)) => {
+                        if let Some(choice) = self.customize(lobby, host.id) {
+                            return choice;
+                        }
+                        self.open_table(&lobby.setup);
+                        break;
+                    }
+                    (7, ..) => {
+                        if let Some(tap) = lobby.tap_choices().get(value as usize) {
+                            lobby.set_tap(*tap);
+                        }
+                    }
+                    (6, ..) => {
+                        light(KEYBOARD);
+                        show = false;
+                    }
+                    _ => {}
+                }
+            }
+            if show {
+                let choices = lobby.tap_choices();
+                let taps = choices.iter().map(|t| lobby.setup.taps[*t].name.as_str()).collect::<Vec<_>>().join("\n");
+                let now = choices.iter().position(|t| *t == lobby.tap).unwrap_or(0);
+                unsafe { zq_pads_taps(c(&taps).as_ptr(), now as c_int) };
+                shown.iter().enumerate().for_each(|(row, host)| self.show_row(lobby, row, host));
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// Lets a player change what their buttons do, in the desktop window. Some: something else came up.
+    fn customize(&mut self, lobby: &mut Lobby, id: u32) -> Option<Devices> {
+        self.mode = Mode::Menu;
+        let result = self.run_customize(lobby, id);
+        unsafe { zq_capture_key(false) };
+        self.mode = Mode::Pads;
+        self.forget_presses();
+        result
+    }
+
+    fn run_customize(&mut self, lobby: &mut Lobby, id: u32) -> Option<Devices> {
+        let at = lobby.seat(id)?;
+        let (host, port) = (lobby.seats[at].host.clone(), lobby.seats[at].port);
+        let pad = lobby.pad(port).clone();
+        let title = format!("{}\n{}", t!("Player {n}", n = port + 1), host.name);
+        let mut layout = lobby.seats[at].mapping().layout.clone();
+        let (mut line, mut problem) = (0, String::new());
+        // Set while waiting for a button for the current line
+        let mut waiting: Option<Instant> = None;
+        // Does the new button go beside what there is, or in place of it?
+        let mut add = false;
+        let mut show = true;
+        loop {
+            if std::mem::take(&mut show) {
+                let items = pad.targets.iter().map(|(target, name)| {
+                    let (pictures, names) = pressed_with(host.model, &layout[*target]);
+                    Item { name, value: if names.is_empty() { "-".into() } else { names }, glyphs: (Some(glyphs::emulated(&pad.system, *target, name)), pictures), ..Default::default() }
+                }).collect();
+                let warnings = shortcomings(&lobby.setup.system, host.model, &pad, &layout);
+                let warnings = if warnings.is_empty() { String::new() } else { format!("\u{26a0} {}", warnings.join(" · ")) };
+                self.show(&title, &warnings, &problem, items, Some(t!("Set…")));
+                unsafe {
+                    zq_edits(true);
+                    zq_select(line as c_int);
+                }
+            }
+            let events = self.poll();
+            if events.quit {
+                return Some(Choice::Quit);
+            }
+            if let Some(path) = events.open {
+                return Some(Choice::Open(path));
+            }
+            // Unplugged meanwhile
+            self.pads.host(id)?;
+            if let Some(since) = waiting {
+                let mine = std::mem::take(&mut self.pressed).into_iter().find(|p| p.0 == id).map(|p| p.1);
+                let key = std::mem::take(&mut self.captured);
+                let escape = key == ESCAPE || self.answer() == Some(Answer::Back);
+                let new = mine.or((id == KEYBOARD && key != 0).then_some(Source::Key(key)));
+                if new.is_none() && !escape && since.elapsed() < WAIT {
+                    let left = WAIT.as_secs() - since.elapsed().as_secs();
+                    let what = if id == KEYBOARD { t!("Press a key… {left}", left) } else { t!("Press a button… {left}", left) };
+                    unsafe { zq_waiting(c(&format!("{}\n{what}", pad.targets[line].1)).as_ptr()) };
+                    std::thread::sleep(Duration::from_millis(8));
+                    continue;
+                }
+                if let Some(new) = new.filter(|_| !escape) {
+                    let target = pad.targets[line].0;
+                    // It no longer does what it did before.
+                    if !add {
+                        layout[target].retain(|s| *s == new);
+                    }
+                    if !layout[target].contains(&new) {
+                        layout.iter_mut().for_each(|sources| sources.retain(|s| *s != new));
+                        layout[target].push(new);
+                    }
+                    problem = lobby.set_custom(at, Some(&layout)).err().unwrap_or_default();
+                }
+                unsafe { zq_capture_key(false) };
+                (self.mode, waiting, show) = (Mode::Menu, None, true);
+                self.forget_presses();
+                continue;
+            }
+            match self.answer() {
+                Some(what @ (Answer::Line(n) | Answer::Add(n))) if n < pad.targets.len() => {
+                    add = matches!(what, Answer::Add(_));
+                    (line, waiting, self.captured) = (n, Some(Instant::now()), 0);
+                    self.pressed.clear();
+                    self.mode = Mode::Pads;
+                    unsafe { zq_capture_key(true) };
+                }
+                Some(Answer::Line(n)) if n == pad.targets.len() => {
+                    problem = lobby.set_custom(at, None).err().unwrap_or_default();
+                    let (all, best) = mappings(&lobby.setup.system, host.model, &pad, None);
+                    layout = all[best].layout.clone();
+                    (line, show) = (n, true);
+                }
+                Some(Answer::Clear(n)) if n < pad.targets.len() => {
+                    layout[pad.targets[n].0].clear();
+                    problem = lobby.set_custom(at, Some(&layout)).err().unwrap_or_default();
+                    (line, show) = (n, true);
+                }
+                Some(Answer::Line(_) | Answer::Back) => return None,
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_)) => {}
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+}
+
+impl Ui for Qt {
+    fn sdl(&self) -> &Sdl {
+        &self.sdl
+    }
+
+    fn choose_core(&mut self, dirs: &Dirs, question: Question) -> Choice<&'static CoreInfo> {
+        self.may_open = true;
+        let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.cores, "");
+        self.may_open = false;
+        match (core, self.opened.take()) {
+            (Some(core), _) => Choice::Picked(core),
+            (None, Some(path)) => Choice::Open(path),
+            (None, None) => Choice::Quit,
+        }
+    }
+
+    fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize> {
+        let mut items: Vec<_> = lines.iter().map(|name| Item { name, ..Default::default() }).collect();
+        if self.menu.is_none() {
+            items.push(Item { name: t!("Open the folder"), ..Default::default() });
+        }
+        self.show(title, text, "", items, Some(t!("OK")));
+        let mut looked = Instant::now();
+        loop {
+            let events = self.poll();
+            if events.quit {
+                return Choice::Quit;
+            }
+            if let Some(path) = events.open {
+                return Choice::Open(path);
+            }
+            match self.answer() {
+                Some(Answer::Line(n)) if n < lines.len() => return Choice::Picked(n),
+                Some(Answer::Line(_)) => unsafe { zq_open_bios_folder() },
+                Some(Answer::Back) => return Choice::Quit,
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_)) => {}
+            }
+            if looked.elapsed() > Duration::from_millis(500) {
+                if there() {
+                    return Choice::Picked(0);
+                }
+                looked = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn open_screen(&mut self, title: &str, system: &str, aspect: f32, hw: Option<&HwRender>) -> Result<(), String> {
+        let request = GlRequest::new(hw);
+        let (api, major, minor) = match request.api {
+            Api::Compatible => (0, 0, 0),
+            Api::Core(major, minor) => (1, major, minor),
+            Api::Es(major, minor) => (2, major, minor),
+        };
+        if !unsafe { zq_view_open(c(title).as_ptr(), aspect, api, major as c_int, minor as c_int, request.debug, request.for_core) } {
+            return Err(t!("cannot create an OpenGL context ({api})", api = format!("{:?}", request.api)));
+        }
+        self.title = title.into();
+        match Video::new(Box::new(QtSurface), &request) {
+            Ok(video) => {
+                self.video = Some(video);
+                self.start_with_shader(system);
+            }
+            Err(e) => {
+                unsafe { zq_view_close() };
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_up_pads(&mut self, setup: &Setup) -> Choice<Plugged> {
+        // It may have been changed since.
+        mappings::load(&self.mappings);
+        let mut lobby = match self.lobby.take().filter(|_| setup.in_game) {
+            // The setup is the same one, except for this.
+            Some(mut before) => {
+                before.setup.in_game = true;
+                before
+            }
+            None => Lobby::new(setup.clone(), Layouts { path: self.layouts.clone() }),
+        };
+        // They may have been plugged in anew.
+        for seat in &mut lobby.seats {
+            if let Some(player) = self.pads.players.iter().find(|p| p.host.same_device(&seat.host)) {
+                seat.host = player.host.clone();
+            }
+        }
+        (self.mode, self.over_game) = (Mode::Pads, true);
+        let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
+        unsafe { zq_capture_key(false) };
+        lobby.seats.iter_mut().for_each(|s| s.edit = None);
+        (self.mode, self.over_game) = (Mode::Menu, false);
+        self.pads.players = lobby.players();
+        self.send_keys();
+        self.lobby = Some(lobby);
+        // What was pressed for this is not for the game.
+        self.swallow = true;
+        if self.video.is_some() {
+            unsafe { zq_menu_close(c(&self.title).as_ptr()) };
+        }
+        choice
+    }
+
+    fn pause(&mut self, game: &mut dyn Game, place: Place) -> Choice<After> {
+        (self.over_game, self.pausing, self.guide) = (true, true, false);
+        let choice = self.run_pause(game, place);
+        // What was pressed for this is not for the game.
+        (self.over_game, self.pausing, self.guide, self.swallow) = (false, false, false, true);
+        if let Some(menu) = &mut self.menu {
+            menu.set_backdrop(None);
+        }
+        if matches!(choice, Choice::Picked(After::Resume | After::Reset)) {
+            unsafe { zq_menu_close(c(&self.title).as_ptr()) };
+        }
+        choice
+    }
+
+    fn close_screen(&mut self) {
+        self.video = None;
+        unsafe { zq_view_close() };
+    }
+
+    fn screen(&mut self) -> &mut Video {
+        self.video.as_mut().expect("no game is open")
+    }
+
+    fn poll(&mut self) -> Events {
+        let mut quit = false;
+        let mut pressed = Vec::new();
+        while let Some(event) = self.sdl.poll() {
+            quit |= event == Event::Quit;
+            let Some((id, source)) = self.pads.event(&event) else { continue };
+            self.used(id);
+            if let Some(way) = self.pads.host(id).and_then(|h| action(h.model, source)).filter(is_way) {
+                self.held = Some(Held::new(Some((id, source)), way));
+            }
+            self.guide |= source == Source::Button(Button::Guide) && !self.from_steam && self.mode == Mode::Menu;
+            if self.mode != Mode::Menu {
+                self.pressed.push((id, source));
+            } else if let Some(host) = self.pads.host(id) {
+                pressed.extend(action(host.model, source));
+            }
+        }
+        let mut e = std::mem::MaybeUninit::uninit();
+        let e: ZqEvents = unsafe {
+            zq_poll(e.as_mut_ptr());
+            e.assume_init()
+        };
+        self.closing |= quit || e.quit;
+        if e.keys != 0 {
+            self.used(KEYBOARD);
+        }
+        if e.captured != 0 {
+            self.captured = e.captured;
+        }
+        for (folders, used) in [(e.add_folder, true), (e.remove_folder, false)] {
+            if folders.is_null() {
+                continue;
+            }
+            for folder in unsafe { CStr::from_ptr(folders) }.to_string_lossy().lines() {
+                if let Err(e) = self.settings.set_folder(folder, used) {
+                    unsafe { zq_warn(c(&e).as_ptr()) };
+                }
+            }
+            self.folders_changed = true;
+            self.send_folders();
+        }
+        self.wants_server |= e.add_server;
+        if let Some(what) = game_page::What::of(e.game_action).filter(|_| !e.game.is_null()) {
+            self.wants_done = Some((what, OsStr::from_bytes(unsafe { CStr::from_ptr(e.game) }.to_bytes()).into()));
+        }
+        if e.cache >= 0.0 {
+            if let Err(e) = self.settings.set_cache(e.cache).and_then(|_| self.settings.set_small_games(e.reserve, e.small)) {
+                unsafe { zq_warn(c(&e).as_ptr()) };
+            }
+        }
+        if e.scan_at_start >= 0 {
+            if let Err(e) = self.settings.set_scans_at_start(e.scan_at_start > 0) {
+                unsafe { zq_warn(c(&e).as_ptr()) };
+            }
+        }
+        self.wants_rescan |= e.rescan;
+        let mut input = self.pads.read(e.keys);
+        let in_menu = self.video.is_none() || self.over_game;
+        // The desktop window is for the mouse and the keyboard.
+        if in_menu {
+            self.run_menu(pressed);
+        } else {
+            self.held = None;
+        }
+        if !e.api_key.is_null() {
+            let key = unsafe { CStr::from_ptr(e.api_key) }.to_string_lossy().into_owned();
+            if let Err(e) = self.save_key(&key) {
+                unsafe { zq_warn(c(&e).as_ptr()) };
+            }
+        }
+        let held = self.pads.wants_menu() && !self.swallow;
+        let mut menu = match e.page {
+            1 => Some(Place::Main),
+            2 => Some(Place::Save),
+            3 => Some(Place::Load),
+            4 => Some(Place::Options(None)),
+            5 => Some(Place::Shaders),
+            _ => None,
+        };
+        let covered = crate::gamescope::taken() && self.menu.is_some();
+        if !in_menu && (std::mem::take(&mut self.guide) || held || covered) {
+            menu = Some(Place::Main);
+        } else if in_menu && !self.pausing {
+            (menu, self.guide) = (None, false);
+        }
+        self.swallow = self.menu.is_some() && in_menu || self.swallow && (self.pads.any_button() || e.keys != 0);
+        if self.swallow {
+            input = Input::default();
+        }
+        if let Some(video) = &self.video {
+            // The mouse belongs to whoever has the keyboard, unless a gamepad does the aiming.
+            let port = self.pads.players.iter().find(|p| p.host.id == KEYBOARD).map_or(0, |p| p.port);
+            if !self.pads.players.iter().any(|p| p.port == port && p.aims && p.host.id != KEYBOARD) {
+                add_qt_input(&mut input, port, &e, video.viewport);
+            }
+        }
+        Events {
+            // Not only once: whoever is told may be deep inside of others.
+            quit: self.closing, retime: e.retime, reset: e.reset, gamepads: e.gamepads, menu, paused: e.paused, input,
+            open: (!e.open.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(e.open) }.to_bytes()).into()),
+        }
+    }
+
+    fn show_paused(&mut self) -> Result<(), String> {
+        // The last frame again, as the window may have been resized.
+        let s = crate::core::state();
+        let Some(video) = &mut self.video else { return Ok(()) };
+        video.show(&Picture::of(&s, &s.frame, false), true)
+    }
+}
+
+fn add_qt_input(input: &mut Input, port: usize, e: &ZqEvents, viewport: (i32, i32, i32, i32)) {
+    let point = &mut input.points[port];
+    point.at = e.mouse_inside.then(|| pointer(e.mouse_x as f32, e.mouse_y as f32, viewport)).flatten();
+    point.left = e.mouse_left;
+    point.right = e.mouse_right;
+    point.moved = (e.moved_x.clamp(-0x7fff, 0x7fff) as i16, e.moved_y.clamp(-0x7fff, 0x7fff) as i16);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holding_a_direction() {
+        let mut held = Held::new(None, Action::Down);
+        let start = held.since;
+        let due: Vec<u64> = (0..3000).filter(|ms| held.is_due(start + Duration::from_millis(*ms))).collect();
+        assert!((375..=385).contains(&due[0]) && due[1] - due[0] == 110 && due[due.len() - 1] - due[due.len() - 2] == 45, "{due:?}");
+        assert!(is_way(&Action::Left) && !is_way(&Action::Accept));
+    }
+
+    #[test]
+    fn shift_on_gamepads() {
+        assert_eq!(shift(Kind::Nes.into()), None);
+        assert_eq!(shift(Kind::Snes.into()), Some(Source::Button(Button::LeftShoulder)));
+        assert_eq!(shift(Kind::Xbox360.into()), Some(Source::Axis(Axis::TriggerLeft, false)));
+        // Its Z is where others have that trigger.
+        assert_eq!(shift(Kind::N64.into()), Some(Source::Button(Button::LeftShoulder)));
+        assert_eq!(shift(Kind::Keyboard.into()), None);
+    }
+}

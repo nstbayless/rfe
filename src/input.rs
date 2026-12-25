@@ -1,0 +1,1227 @@
+//! Host gamepads (and the keyboard): what they are, who has which port, and what their buttons
+//! do on the emulated pad.
+use std::time::{Duration, Instant};
+use crate::core::Input;
+use crate::mappings;
+use crate::sdl::{Axis, Button, ButtonLabel, Event, Gamepad, GamepadType, Sdl};
+
+/// SDL's gamepad types, which are those of the gamepads people have, and what we add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Standard,
+    /// The first one
+    Xbox,
+    Xbox360,
+    XboxOne,
+    Ps1,
+    Ps2,
+    Ps3,
+    Ps4,
+    Ps5,
+    SwitchPro,
+    Switch2Pro,
+    JoyConLeft,
+    JoyConRight,
+    JoyConPair,
+    GameCube,
+    /// The one of 2015, with a trackpad for a right stick
+    Steam,
+    /// The one of 2026, which is also the Steam Machine's
+    Steam2,
+    /// Not a type of its own to SDL, but it looks nothing like the controller.
+    SteamDeck,
+    Nes,
+    Snes,
+    N64,
+    /// By itself, held sideways
+    Wii,
+    WiiNunchuk,
+    WiiClassic,
+    WiiUPro,
+    /// With six buttons
+    Genesis,
+    Genesis3,
+    Saturn,
+    Dreamcast,
+    Keyboard,
+}
+
+/// What is printed on the diamond of buttons: at the bottom, right, left and top
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Faces {
+    Abxy,
+    Bayx,
+    Axby,
+    Shapes,
+}
+
+/// What is known of a gamepad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub kind: Kind,
+    /// Not always as usual for its kind: many of 8BitDo's have Nintendo's letters.
+    pub faces: Faces,
+    /// What can be pressed on it, as bits: see `bit`.
+    has: u32,
+    /// The maker's number and the product's; 0 if unknown
+    pub ids: (u16, u16),
+}
+
+/// What there is to tell a gamepad by, most of it from SDL
+struct Facts<'a> {
+    sdl: GamepadType,
+    described_as: &'a str,
+    /// What it says is printed at the bottom and on the right
+    labels: (ButtonLabel, ButtonLabel),
+    ids: (u16, u16),
+    name: &'a str,
+    has: u32,
+    by_hid: bool,
+}
+
+const fn bit(source: Source) -> u32 {
+    match source {
+        Source::Button(b) => 1 << b as u32,
+        Source::Axis(a, _) => 1 << (26 + a as u32),
+        Source::Key(_) => 0,
+    }
+}
+
+const fn bits(buttons: &[Button], axes: &[Axis]) -> u32 {
+    let (mut all, mut i) = (0, 0);
+    while i < buttons.len() {
+        all |= bit(Source::Button(buttons[i]));
+        i += 1;
+    }
+    i = 0;
+    while i < axes.len() {
+        all |= bit(Source::Axis(axes[i], false));
+        i += 1;
+    }
+    all
+}
+
+const CROSS: u32 = bits(&[Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight], &[]);
+const FACES: u32 = bits(&[Button::South, Button::East, Button::West, Button::North], &[]);
+const SHOULDERS: u32 = bits(&[Button::LeftShoulder, Button::RightShoulder], &[]);
+const CLICKS: u32 = bits(&[Button::LeftStick, Button::RightStick], &[]);
+const BACK: u32 = bits(&[Button::Back], &[]);
+const START: u32 = bits(&[Button::Start], &[]);
+const STICK: u32 = bits(&[], &[Axis::LeftX, Axis::LeftY]);
+const STICKS: u32 = STICK | bits(&[], &[Axis::RightX, Axis::RightY]);
+const TRIGGERS: u32 = bits(&[], &[Axis::TriggerLeft, Axis::TriggerRight]);
+
+/// Nintendo's Mega Drive pad for the Switch, and what only the one with six buttons has of it:
+/// X, Y, Z and Mode
+const SWITCH_GENESIS: (u16, u16) = (0x057e, 0x201e);
+const SIX: u32 = bits(&[Button::West, Button::North, Button::LeftShoulder], &[Axis::TriggerRight]);
+
+/// Pads of the first Xbox, with an adapter for the plug. Linux knows them (from its xpad driver).
+fn old_xbox((vendor, product): (u16, u16)) -> bool {
+    let products: &[u16] = match vendor {
+        0x045e => &[0x0202, 0x0285, 0x0287, 0x0288, 0x0289],
+        0x046d => &[0xca84, 0xca88],
+        0x05fd => &[0x1007, 0x107a],
+        0x062a => &[0x0020],
+        0x0738 => &[0x4506, 0x4516, 0x4520, 0x4522, 0x4526, 0x4536, 0x4556, 0x4586],
+        0x0c12 => &[0x0005, 0x8801, 0x8802, 0x880a, 0x8810, 0x9902],
+        0x0e4c => &[0x1097, 0x2390, 0x3510],
+        0x0e6f => &[0x0003, 0x0005, 0x0006, 0x0008],
+        0x0e8f => &[0x3008],
+        0x0f30 => &[0x0202, 0x8888],
+        0x102c => &[0xff0c],
+        _ => &[],
+    };
+    products.contains(&product)
+}
+
+/// Is it 8BitDo's Ultimate 2, and which: the Wireless one, which has Xbox's letters, or the Bluetooth
+/// one, which has Nintendo's? The names of their buttons are those of 8BitDo's manuals.
+fn ultimate2(ids: (u16, u16)) -> Option<bool> {
+    match ids {
+        (0x2dc8, 0x6012 | 0x310b) => Some(true),
+        (0x2dc8, 0x6011) => Some(false),
+        _ => None,
+    }
+}
+
+/// 8BitDo's that have L4 and R4 in front, and maybe PL and PR on the back, where SDL has paddles
+fn has_pl_pr((vendor, product): (u16, u16)) -> bool {
+    vendor == 0x2dc8 && matches!(product, 0x6009 | 0x6011 | 0x6012 | 0x301b..=0x301d | 0x202f | 0x2067)
+}
+
+/// SDL leaves out the white and the black button of most of these, though it has them for one.
+const OLD_XBOX: &str = "a:b0,b:b1,x:b3,y:b4,back:b6,start:b7,leftstick:b8,rightstick:b9,leftshoulder:b5,rightshoulder:b2,\
+    dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,type:xbox,";
+
+macro_rules! picture {
+    ($name:literal) => {
+        ($name, include_bytes!(concat!("../assets/gamepads/host/", $name, ".png")) as &[u8])
+    };
+}
+
+impl Kind {
+    pub const ALL: [Kind; 30] = {
+        use Kind::*;
+        [
+            Standard, Xbox, Xbox360, XboxOne, Ps1, Ps2, Ps3, Ps4, Ps5, SwitchPro, Switch2Pro, JoyConLeft, JoyConRight, JoyConPair, GameCube, Steam, Steam2, SteamDeck,
+            Nes, Snes, N64, Wii, WiiNunchuk, WiiClassic, WiiUPro, Genesis, Genesis3, Saturn, Dreamcast, Keyboard,
+        ]
+    };
+
+    /// Its name in files
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Standard => "standard",
+            Kind::Xbox => "xbox",
+            Kind::Xbox360 => "xbox360",
+            Kind::XboxOne => "xboxone",
+            Kind::Ps1 => "ps1",
+            Kind::Ps2 => "ps2",
+            Kind::Ps3 => "ps3",
+            Kind::Ps4 => "ps4",
+            Kind::Ps5 => "ps5",
+            Kind::SwitchPro => "switchpro",
+            Kind::Switch2Pro => "switch2pro",
+            Kind::JoyConLeft => "joyconleft",
+            Kind::JoyConRight => "joyconright",
+            Kind::JoyConPair => "joyconpair",
+            Kind::GameCube => "gamecube",
+            Kind::Steam => "steam",
+            Kind::Steam2 => "steam2",
+            Kind::SteamDeck => "steamdeck",
+            Kind::Nes => "nes",
+            Kind::Snes => "snes",
+            Kind::N64 => "n64",
+            Kind::Wii => "wii",
+            Kind::WiiNunchuk => "wiinunchuk",
+            Kind::WiiClassic => "wiiclassic",
+            Kind::WiiUPro => "wiiupro",
+            Kind::Genesis => "genesis",
+            Kind::Genesis3 => "genesis3",
+            Kind::Saturn => "saturn",
+            Kind::Dreamcast => "dreamcast",
+            Kind::Keyboard => "keyboard",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    fn of(sdl: GamepadType) -> Kind {
+        match sdl {
+            GamepadType::XBOX360 => Kind::Xbox360,
+            GamepadType::XBOXONE => Kind::XboxOne,
+            GamepadType::PS3 => Kind::Ps3,
+            GamepadType::PS4 => Kind::Ps4,
+            GamepadType::PS5 => Kind::Ps5,
+            GamepadType::NINTENDO_SWITCH_PRO => Kind::SwitchPro,
+            GamepadType::NINTENDO_SWITCH_JOYCON_LEFT => Kind::JoyConLeft,
+            GamepadType::NINTENDO_SWITCH_JOYCON_RIGHT => Kind::JoyConRight,
+            GamepadType::NINTENDO_SWITCH_JOYCON_PAIR => Kind::JoyConPair,
+            GamepadType::GAMECUBE => Kind::GameCube,
+            GamepadType::STEAM => Kind::Steam,
+            GamepadType::NES => Kind::Nes,
+            GamepadType::SNES => Kind::Snes,
+            GamepadType::N64 => Kind::N64,
+            GamepadType::WII => Kind::Wii,
+            GamepadType::SEGA_GENESIS => Kind::Genesis,
+            _ => Kind::Standard,
+        }
+    }
+
+    /// SDL's mappings have finer types than it tells.
+    fn described(as_type: &str) -> Option<Kind> {
+        Some(match as_type {
+            "xbox" => Kind::Xbox,
+            "psx" => Kind::Ps1,
+            "ps2" => Kind::Ps2,
+            "wiiclassic" => Kind::WiiClassic,
+            "wiiu" | "wiiupro" => Kind::WiiUPro,
+            "saturn" => Kind::Saturn,
+            "dreamcast" => Kind::Dreamcast,
+            _ => return None,
+        })
+    }
+
+    /// For pads and adapters that SDL has no type for, but which say what they are.
+    fn named(name: &str) -> Option<Kind> {
+        let name = name.to_lowercase();
+        let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let has = |phrase: &[&str]| words.windows(phrase.len()).any(|w| w == phrase);
+        let any = |phrases: &[&[&str]]| phrases.iter().any(|p| has(p));
+        // The "pro" ones have sticks, and are closer to a standard gamepad.
+        if any(&[&["wii", "u"], &["wiiu"], &["wii", "remote", "pro"]]) {
+            Some(Kind::WiiUPro)
+        } else if has(&["brawler64"]) {
+            Some(Kind::N64)
+        } else if has(&["pro"]) {
+            None
+        } else if any(&[&["snes"], &["super", "nintendo"], &["super", "nes"], &["super", "famicom"], &["sfc"]]) {
+            Some(Kind::Snes)
+        } else if any(&[&["nes"], &["famicom"]]) {
+            Some(Kind::Nes)
+        } else if any(&[&["n64"], &["nintendo", "64"]]) {
+            Some(Kind::N64)
+        } else if any(&[&["gamecube"], &["game", "cube"]]) {
+            Some(Kind::GameCube)
+        } else if any(&[&["classic", "controller"]]) && has(&["wii"]) {
+            Some(Kind::WiiClassic)
+        } else if has(&["dreamcast"]) {
+            Some(Kind::Dreamcast)
+        } else if has(&["saturn"]) {
+            Some(Kind::Saturn)
+        } else if any(&[&["ps2"], &["playstation", "2"], &["playstation2"]]) {
+            Some(Kind::Ps2)
+        } else if any(&[&["psx"], &["ps1"], &["playstation"]]) && !any(&[&["3"], &["4"], &["5"], &["ps3"]]) {
+            Some(Kind::Ps1)
+        } else {
+            None
+        }
+    }
+
+    fn usual_faces(self) -> Faces {
+        match self {
+            Kind::Ps1 | Kind::Ps2 | Kind::Ps3 | Kind::Ps4 | Kind::Ps5 => Faces::Shapes,
+            Kind::Nes | Kind::Snes | Kind::SwitchPro | Kind::Switch2Pro | Kind::JoyConLeft | Kind::JoyConRight | Kind::JoyConPair | Kind::WiiClassic | Kind::WiiUPro => Faces::Bayx,
+            // SDL calls these two the other way round than its drivers have them.
+            Kind::Wii | Kind::WiiNunchuk => Faces::Bayx,
+            Kind::GameCube => Faces::Axby,
+            _ => Faces::Abxy,
+        }
+    }
+
+    fn usually_has(self) -> u32 {
+        let ab = bits(&[Button::South, Button::East], &[]);
+        match self {
+            Kind::Nes => ab | BACK | START | CROSS,
+            Kind::Snes => FACES | SHOULDERS | BACK | START | CROSS,
+            Kind::Ps1 => FACES | SHOULDERS | TRIGGERS | BACK | START | CROSS,
+            Kind::N64 => FACES | SHOULDERS | bits(&[Button::Misc2], &[Axis::TriggerLeft]) | BACK | START | CROSS | STICK,
+            Kind::GameCube => FACES | bits(&[Button::RightShoulder], &[]) | TRIGGERS | START | CROSS | STICKS,
+            Kind::Wii => FACES | BACK | START | CROSS,
+            Kind::WiiNunchuk => FACES | BACK | START | CROSS | STICK | bits(&[Button::LeftShoulder], &[Axis::TriggerLeft]),
+            Kind::WiiClassic => FACES | SHOULDERS | TRIGGERS | BACK | START | CROSS | STICKS,
+            Kind::Genesis => FACES | bits(&[Button::RightShoulder], &[Axis::TriggerRight]) | BACK | START | CROSS,
+            Kind::Genesis3 => ab | bits(&[], &[Axis::TriggerRight]) | START | CROSS,
+            Kind::Saturn => FACES | SHOULDERS | TRIGGERS | START | CROSS,
+            Kind::Dreamcast => FACES | TRIGGERS | START | CROSS | STICK,
+            Kind::JoyConLeft | Kind::JoyConRight => FACES | SHOULDERS | START | STICK,
+            Kind::Keyboard => 0,
+            _ => FACES | SHOULDERS | TRIGGERS | CLICKS | BACK | START | CROSS | STICKS,
+        }
+    }
+
+    /// Are its triggers more than on or off?
+    pub fn has_analog_triggers(self) -> bool {
+        use Kind::*;
+        matches!(self, Standard | Xbox | Xbox360 | XboxOne | Ps3 | Ps4 | Ps5 | GameCube | Steam | Steam2 | SteamDeck | Dreamcast)
+    }
+
+    /// A PNG of it, and the name of that
+    pub fn picture(self) -> (&'static str, &'static [u8]) {
+        match self {
+            Kind::Standard => picture!("standard"),
+            Kind::Xbox => picture!("xbox"),
+            Kind::Xbox360 => picture!("xbox360"),
+            Kind::XboxOne => picture!("xboxone"),
+            Kind::Ps1 => picture!("ps1"),
+            Kind::Ps2 => picture!("ps2"),
+            Kind::Ps3 => picture!("ps3"),
+            Kind::Ps4 => picture!("ps4"),
+            Kind::Ps5 => picture!("ps5"),
+            // The Wii U's Pro Controller is its forerunner in shape, too, and the Switch 2's looks the same.
+            Kind::SwitchPro | Kind::Switch2Pro | Kind::WiiUPro => picture!("switchpro"),
+            Kind::JoyConLeft => picture!("joyconleft"),
+            Kind::JoyConRight => picture!("joyconright"),
+            Kind::JoyConPair => picture!("joyconpair"),
+            Kind::GameCube => picture!("gamecube"),
+            Kind::Steam => picture!("steam"),
+            Kind::Steam2 => picture!("steam2"),
+            Kind::SteamDeck => picture!("steamdeck"),
+            Kind::Nes => picture!("nes"),
+            Kind::Snes => picture!("snes"),
+            Kind::N64 => picture!("n64"),
+            Kind::Wii | Kind::WiiNunchuk | Kind::WiiClassic => picture!("wii"),
+            Kind::Genesis | Kind::Genesis3 => picture!("genesis"),
+            Kind::Saturn => picture!("saturn"),
+            Kind::Dreamcast => picture!("dreamcast"),
+            Kind::Keyboard => picture!("keyboard"),
+        }
+    }
+
+    /// None: only the pad itself can say.
+    pub fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Kind::Standard => return None,
+            Kind::Xbox => "Xbox",
+            Kind::Xbox360 => "Xbox 360",
+            Kind::XboxOne => "Xbox One",
+            Kind::Ps1 => "PlayStation",
+            Kind::Ps2 => "DualShock 2",
+            Kind::Ps3 => "DualShock 3",
+            Kind::Ps4 => "DualShock 4",
+            Kind::Ps5 => "DualSense",
+            Kind::SwitchPro => "Switch Pro",
+            Kind::Switch2Pro => "Switch 2 Pro",
+            Kind::JoyConLeft => "Joy-Con (L)",
+            Kind::JoyConRight => "Joy-Con (R)",
+            Kind::JoyConPair => "Joy-Con pair",
+            Kind::GameCube => "GameCube",
+            Kind::Steam => "Steam Controller (2015)",
+            Kind::Steam2 => "Steam Controller",
+            Kind::SteamDeck => "Steam Deck",
+            Kind::Nes => "NES",
+            Kind::Snes => "SNES",
+            Kind::N64 => "N64",
+            Kind::Wii => "Wii Remote",
+            Kind::WiiNunchuk => "Wii Remote + Nunchuk",
+            Kind::WiiClassic => "Wii Classic Controller",
+            Kind::WiiUPro => "Wii U Pro",
+            Kind::Genesis => "Genesis (6 buttons)",
+            Kind::Genesis3 => "Genesis (3 buttons)",
+            Kind::Saturn => "Saturn",
+            Kind::Dreamcast => "Dreamcast",
+            Kind::Keyboard => "Keyboard",
+        })
+    }
+}
+
+impl From<Kind> for Model {
+    fn from(kind: Kind) -> Model {
+        Model { kind, faces: kind.usual_faces(), has: kind.usually_has(), ids: (0, 0) }
+    }
+}
+
+impl Model {
+    /// SDL's word for it first, unless the player's mappings.json has another.
+    fn of(facts: &Facts) -> Model {
+        let has = |button| facts.has & bit(Source::Button(button)) != 0;
+        let stick = facts.has & bit(Source::Axis(Axis::LeftX, false)) != 0;
+        let model = Model { has: facts.has, ids: facts.ids, ..Kind::Standard.into() };
+        if let Some(kind) = mappings::kind_for(facts.ids) {
+            return Model { kind, faces: kind.usual_faces(), ..model };
+        }
+        let sdl = Kind::of(facts.sdl);
+        if let (Kind::Standard, None, Some(kind)) = (sdl, Kind::described(facts.described_as), Kind::named(facts.name)) {
+            // Its adapter may well claim more buttons than are on the pad.
+            let has = if matches!(kind, Kind::Nes | Kind::Snes) { facts.has & (kind.usually_has() | STICK) } else { facts.has };
+            return Model { kind, faces: kind.usual_faces(), has, ..model };
+        }
+        let kind = match Kind::described(facts.described_as).unwrap_or(sdl) {
+            _ if old_xbox(facts.ids) => Kind::Xbox,
+            _ if facts.ids == (0x28de, 0x1205) => Kind::SteamDeck,
+            _ if matches!(facts.ids, (0x28de, 0x1302..=0x1305)) => Kind::Steam2,
+            // Hori's for Steam has two sticks and no trackpads, and 8BitDo's is no Switch Pro.
+            Kind::Steam if facts.ids.0 == 0x0f0d => Kind::Standard,
+            _ if ultimate2(facts.ids).is_some() => Kind::Standard,
+            // Nintendo's, Turtle Beach's and Zuiki's
+            _ if matches!(facts.ids, (0x057e, 0x2069) | (0x0e6f, 0x0193) | (0x33dd, 0x0021)) => Kind::Switch2Pro,
+            Kind::Wii if stick => Kind::WiiNunchuk,
+            // Until it proves to have six: see `Pads::unfold`.
+            Kind::Genesis if facts.ids == SWITCH_GENESIS || !has(Button::West) => Kind::Genesis3,
+            kind => kind,
+        };
+        let has = if kind == Kind::Genesis3 && facts.ids == SWITCH_GENESIS { facts.has & !SIX } else { facts.has };
+        let faces = match facts.labels {
+            // SDL's own driver goes by the letters here, and then says they are swapped.
+            _ if kind == Kind::Nes && facts.by_hid => Faces::Abxy,
+            _ if matches!(kind, Kind::Wii | Kind::WiiNunchuk) => Faces::Bayx,
+            (ButtonLabel::CROSS, _) => Faces::Shapes,
+            (ButtonLabel::B, _) => Faces::Bayx,
+            (ButtonLabel::A, ButtonLabel::X) => Faces::Axby,
+            (ButtonLabel::A, _) => Faces::Abxy,
+            _ => kind.usual_faces(),
+        };
+        Model { kind, faces, has, ids: facts.ids }
+    }
+
+    pub fn has(self, source: Source) -> bool {
+        self.has & bit(source) != 0
+    }
+
+    /// Everything that can be pressed or pushed on it
+    pub fn sources(self) -> impl Iterator<Item = Source> {
+        let axes = Axis::ALL.iter().flat_map(|a| {
+            let trigger = matches!(a, Axis::TriggerLeft | Axis::TriggerRight);
+            [Some(Source::Axis(*a, false)), (!trigger).then_some(Source::Axis(*a, true))].into_iter().flatten()
+        });
+        Button::ALL.iter().map(|b| Source::Button(*b)).chain(axes).filter(move |s| self.has(*s))
+    }
+
+    /// The buttons that mean yes and no in menus
+    pub fn accept_and_back(self) -> (Source, Source) {
+        let ui = mappings::ui(self);
+        let first = |list: &[Source], or| list.first().copied().unwrap_or(Source::Button(or));
+        (first(&ui.confirm, Button::South), first(&ui.cancel, Button::East))
+    }
+
+    /// An N64 pad's C buttons, and what else SDL has no words for. They are elsewhere for each
+    /// driver: SDL's own (and 8BitDo's pad), Linux's, and adapters that make a stick of them.
+    fn n64_label(self, button: Button) -> Option<&'static str> {
+        let by_sdl = self.has(Source::Button(Button::Misc2));
+        Some(match (button, by_sdl) {
+            (Button::West, true) => "C down",
+            (Button::North, true) => "C left",
+            (Button::Back, true) => "C up",
+            (Button::Misc2, true) => "C right",
+            (Button::West, false) => "C left",
+            (Button::North, false) => "C up",
+            (Button::Back, false) if self.has(Source::Button(Button::West)) => "C right",
+            (Button::LeftStick, false) => "ZR",
+            _ => return None,
+        })
+    }
+
+    /// What the Steam Deck and the Steam Controller of 2026 have in common
+    fn valve_label(self, button: Button) -> Option<&'static str> {
+        use Button::*;
+        Some(match button {
+            Back => "View",
+            Start => "Menu",
+            Guide => "Steam",
+            LeftShoulder => "L1",
+            RightShoulder => "R1",
+            LeftStick => "L3",
+            RightStick => "R3",
+            LeftPaddle1 => "L4",
+            RightPaddle1 => "R4",
+            LeftPaddle2 => "L5",
+            RightPaddle2 => "R5",
+            Misc1 => "Quick access",
+            Touchpad => "Left trackpad click",
+            Misc2 => "Right trackpad click",
+            Misc3 => "L2 click",
+            Misc4 => "R2 click",
+            _ => return None,
+        })
+    }
+
+    /// What is printed on it, or the usual name.
+    pub fn label(self, button: Button) -> &'static str {
+        use Button::*;
+        // Of these, Nintendo's for the Switch, whose buttons SDL has elsewhere
+        let switch_genesis = matches!(self.kind, Kind::Genesis | Kind::Genesis3) && self.ids == SWITCH_GENESIS;
+        let face = match button {
+            // A Wii Remote's other two
+            West if matches!(self.kind, Kind::Wii | Kind::WiiNunchuk) => return "1",
+            North if matches!(self.kind, Kind::Wii | Kind::WiiNunchuk) => return "2",
+            _ if self.kind == Kind::N64 && self.n64_label(button).is_some() => return self.n64_label(button).unwrap_or_default(),
+            South => 0,
+            East => 1,
+            West => 2,
+            North => 3,
+            _ => 4,
+        };
+        let faces = match self.faces {
+            Faces::Abxy => ["A", "B", "X", "Y"],
+            Faces::Bayx => ["B", "A", "Y", "X"],
+            Faces::Axby => ["A", "X", "B", "Y"],
+            Faces::Shapes => ["Cross", "Circle", "Square", "Triangle"],
+        };
+        if let Some(label) = faces.get(face) {
+            return label;
+        }
+        let shapes = self.faces == Faces::Shapes;
+        let sideways = matches!(self.kind, Kind::JoyConLeft | Kind::JoyConRight);
+        let nintendo = self.ids.0 == 0x057e || matches!(self.kind, Kind::SwitchPro | Kind::Switch2Pro | Kind::JoyConPair) || sideways;
+        match (self.kind, button) {
+            (Kind::Steam2 | Kind::SteamDeck, _) if self.valve_label(button).is_some() => self.valve_label(button).unwrap_or_default(),
+            (Kind::Steam, Guide) => "Steam",
+            (Kind::Steam, Back) => "Back",
+            (Kind::Steam, LeftShoulder) => "LB",
+            (Kind::Steam, RightShoulder) => "RB",
+            (Kind::Steam, LeftPaddle1) => "LG",
+            (Kind::Steam, RightPaddle1) => "RG",
+            (Kind::Steam, RightStick) => "Right trackpad click",
+            (_, LeftPaddle1) if has_pl_pr(self.ids) => "L4",
+            (_, RightPaddle1) if has_pl_pr(self.ids) => "R4",
+            (_, LeftPaddle2) if has_pl_pr(self.ids) => "PL",
+            (_, RightPaddle2) if has_pl_pr(self.ids) => "PR",
+            (_, Back) if ultimate2(self.ids).is_some() => "-",
+            (_, Start) if ultimate2(self.ids).is_some() => "+",
+            (_, LeftShoulder) if ultimate2(self.ids).is_some() => if ultimate2(self.ids) == Some(true) { "LB" } else { "L1" },
+            (_, RightShoulder) if ultimate2(self.ids).is_some() => if ultimate2(self.ids) == Some(true) { "RB" } else { "R1" },
+            (_, Guide) if shapes => "PS",
+            (Kind::Xbox360 | Kind::XboxOne, Guide) => "Xbox",
+            (Kind::XboxOne, Misc1) => "Share",
+            // The Elite's, as they are numbered on the back
+            (Kind::XboxOne, RightPaddle1) => "P1",
+            (Kind::XboxOne, RightPaddle2) => "P2",
+            (Kind::XboxOne, LeftPaddle1) => "P3",
+            (Kind::XboxOne, LeftPaddle2) => "P4",
+            (Kind::Ps5, Misc1) => "Mute",
+            // The DualSense Edge's
+            (Kind::Ps5, LeftPaddle1) => "LB",
+            (Kind::Ps5, RightPaddle1) => "RB",
+            (Kind::Ps5, LeftPaddle2) => "Left Fn",
+            (Kind::Ps5, RightPaddle2) => "Right Fn",
+            (Kind::Switch2Pro, LeftPaddle1) => "GL",
+            (Kind::Switch2Pro, RightPaddle1) => "GR",
+            // An N64 pad's is a C button, see above.
+            (_, Misc2) if nintendo => "C",
+            (_, Misc1) if nintendo => "Capture",
+            (Kind::GameCube, LeftShoulder) => "ZL",
+            // Pressed all the way down
+            (Kind::GameCube, Misc3) => "L click",
+            (Kind::GameCube, Misc4) => "R click",
+            (_, LeftShoulder) if shapes => "L1",
+            (_, RightShoulder) if shapes => "R1",
+            (_, LeftStick) if shapes => "L3",
+            (_, RightStick) if shapes => "R3",
+            (_, LeftShoulder) if switch_genesis => "Z",
+            (_, RightShoulder) if switch_genesis => "C",
+            (_, LeftShoulder) if sideways => "SL",
+            (_, RightShoulder) if sideways => "SR",
+            (Kind::Ps4, Back) => "Share",
+            (Kind::Ps5, Back) => "Create",
+            (Kind::Ps4 | Kind::Ps5, Start) => "Options",
+            (Kind::WiiNunchuk, LeftShoulder) => "C",
+            (Kind::GameCube | Kind::Genesis | Kind::Genesis3 | Kind::Saturn, RightShoulder) => "Z",
+            (Kind::Genesis | Kind::Genesis3 | Kind::Saturn, Back) => "Mode",
+            (Kind::Xbox, LeftShoulder) => "White",
+            (Kind::Xbox, RightShoulder) => "Black",
+            (Kind::SwitchPro | Kind::Switch2Pro | Kind::JoyConPair | Kind::Wii | Kind::WiiNunchuk | Kind::WiiClassic | Kind::WiiUPro, Back) => "-",
+            (Kind::SwitchPro | Kind::Switch2Pro | Kind::JoyConPair | Kind::Wii | Kind::WiiNunchuk | Kind::WiiClassic | Kind::WiiUPro, Start) => "+",
+            (Kind::Xbox | Kind::Xbox360, Back) => "Back",
+            (Kind::XboxOne, Back) => "View",
+            (Kind::XboxOne, Start) => "Menu",
+            (Kind::Xbox360 | Kind::XboxOne, LeftShoulder) => "LB",
+            (Kind::Xbox360 | Kind::XboxOne, RightShoulder) => "RB",
+            (_, Back) => "Select",
+            (_, Start) => "Start",
+            (_, Guide) => "Home",
+            (_, LeftShoulder) => "L",
+            (_, RightShoulder) => "R",
+            (_, LeftStick) => "Left stick click",
+            (_, RightStick) => "Right stick click",
+            (_, DPadUp) => "D-pad up",
+            (_, DPadDown) => "D-pad down",
+            (_, DPadLeft) => "D-pad left",
+            (_, DPadRight) => "D-pad right",
+            (_, LeftPaddle1) => "Left paddle",
+            (_, RightPaddle1) => "Right paddle",
+            (_, LeftPaddle2) => "Lower left paddle",
+            (_, RightPaddle2) => "Lower right paddle",
+            (_, Touchpad) => "Touchpad",
+            _ => "Extra button",
+        }
+    }
+
+    /// A cross, whatever its adapter makes of it?
+    pub fn stick_is_cross(self) -> bool {
+        matches!(self.kind, Kind::Nes | Kind::Snes | Kind::Genesis | Kind::Genesis3 | Kind::Saturn | Kind::Wii)
+    }
+
+    fn axis_label(self, axis: Axis, negative: bool) -> &'static str {
+        const WAYS: [&str; 4] = ["left", "right", "up", "down"];
+        let ways = |names: [&'static str; 4]| {
+            let vertical = matches!(axis, Axis::LeftY | Axis::RightY);
+            debug_assert!(names.iter().zip(WAYS).all(|(n, w)| n.ends_with(w)));
+            names[vertical as usize * 2 + !negative as usize]
+        };
+        let switch_genesis = self.ids == SWITCH_GENESIS;
+        match (self.kind, axis) {
+            (_, Axis::LeftX | Axis::LeftY) if self.stick_is_cross() => ways(["D-pad left", "D-pad right", "D-pad up", "D-pad down"]),
+            (Kind::N64 | Kind::GameCube | Kind::Dreamcast | Kind::WiiNunchuk | Kind::JoyConLeft | Kind::JoyConRight, Axis::LeftX | Axis::LeftY) => {
+                ways(["Stick left", "Stick right", "Stick up", "Stick down"])
+            }
+            (_, Axis::LeftX | Axis::LeftY) => ways(["Left stick left", "Left stick right", "Left stick up", "Left stick down"]),
+            (Kind::N64, Axis::RightX | Axis::RightY) => ways(["C left", "C right", "C up", "C down"]),
+            (Kind::GameCube, Axis::RightX | Axis::RightY) => ways(["C stick left", "C stick right", "C stick up", "C stick down"]),
+            (Kind::Steam, Axis::RightX | Axis::RightY) => ways(["Right trackpad left", "Right trackpad right", "Right trackpad up", "Right trackpad down"]),
+            (_, Axis::RightX | Axis::RightY) => ways(["Right stick left", "Right stick right", "Right stick up", "Right stick down"]),
+            (Kind::Genesis | Kind::Genesis3, Axis::TriggerRight) if switch_genesis => "Mode",
+            (Kind::Genesis | Kind::Genesis3 | Kind::Saturn, Axis::TriggerRight) => "C",
+            (Kind::Genesis | Kind::Genesis3 | Kind::Saturn, Axis::TriggerLeft) => "R",
+            (Kind::WiiNunchuk, Axis::TriggerLeft) => "Z",
+            (Kind::N64, Axis::TriggerLeft) => "Z",
+            (Kind::N64, Axis::TriggerRight) if !self.has(Source::Axis(Axis::TriggerLeft, false)) => "Z",
+            (Kind::N64, Axis::TriggerRight) if self.has(Source::Button(Button::West)) && !self.has(Source::Button(Button::Misc2)) => "C down",
+            (Kind::N64, Axis::TriggerRight) => "ZR",
+            (Kind::GameCube | Kind::Dreamcast, Axis::TriggerLeft) => "L",
+            (Kind::GameCube | Kind::Dreamcast, Axis::TriggerRight) => "R",
+            _ => {
+                let names = match self.faces {
+                    Faces::Shapes => ["L2", "R2"],
+                    _ if matches!(self.kind, Kind::Steam2 | Kind::SteamDeck) || ultimate2(self.ids) == Some(false) => ["L2", "R2"],
+                    Faces::Bayx => ["ZL", "ZR"],
+                    _ => ["LT", "RT"],
+                };
+                names[(axis == Axis::TriggerRight) as usize]
+            }
+        }
+    }
+}
+
+/// Something that can be pressed on the host's side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Button(Button),
+    /// One direction of an axis; negative is left or up.
+    Axis(Axis, bool),
+    /// Qt's number for it.
+    Key(i32),
+}
+
+impl Source {
+    /// The names are SDL's, as in its mappings.
+    pub fn to_text(self) -> String {
+        match self {
+            Source::Button(b) => b.string(),
+            Source::Axis(a, negative) => format!("{}{}", if negative { '-' } else { '+' }, a.string()),
+            Source::Key(k) => format!("key {k}"),
+        }
+    }
+
+    pub fn from_text(text: &str) -> Option<Source> {
+        if let Some(key) = text.strip_prefix("key ") {
+            return key.parse().ok().map(Source::Key);
+        }
+        match text.strip_prefix(['-', '+']) {
+            Some(axis) => Axis::from_string(axis).map(|a| Source::Axis(a, text.starts_with('-'))),
+            None => Button::from_string(text).map(Source::Button),
+        }
+    }
+
+    /// Not for keys, whose names Qt has.
+    pub fn label(self, model: Model) -> &'static str {
+        match self {
+            Source::Button(b) => model.label(b),
+            Source::Axis(a, negative) => model.axis_label(a, negative),
+            Source::Key(_) => "Key",
+        }
+    }
+}
+
+/// The emulated pad: libretro's 16 buttons, then left, right, up and down of either stick.
+pub const TARGETS: usize = 24;
+
+/// What each target is pressed with; any of several will do.
+pub type Layout = [Vec<Source>; TARGETS];
+
+/// Qt has only one number for both, so this is X's for the right one.
+pub const RIGHT_SHIFT: i32 = 0xffe2;
+const SPECIAL: i32 = 0x0100_0000;
+/// What each target usually is on the keyboard: Z A right-Shift Enter, arrows, X S Q W E R D C, then
+/// I J K L for the left stick and T F G H for the right one
+pub const KEYS: [i32; TARGETS] = [
+    0x5a, 0x41, RIGHT_SHIFT, SPECIAL + 4, SPECIAL + 0x13, SPECIAL + 0x15, SPECIAL + 0x12, SPECIAL + 0x14,
+    0x58, 0x53, 0x51, 0x57, 0x45, 0x52, 0x44, 0x43, 0x4a, 0x4c, 0x49, 0x4b, 0x46, 0x48, 0x54, 0x47,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bus {
+    Usb,
+    Bluetooth,
+    /// By radio, to a receiver of its own
+    Wireless,
+    /// Part of the device that this runs on
+    BuiltIn,
+    Other,
+}
+
+/// `number` is Linux's, see `Gamepad::bus`. `ids` are the real gamepad's, also through Steam, which
+/// hides the rest.
+fn bus_of(number: u16, ids: (u16, u16), is_fixed: bool) -> Bus {
+    match (ids, number) {
+        // The new Steam Controller through its puck, or through the receiver in a Steam Machine
+        ((0x28de, 0x1304 | 0x1305), _) => Bus::Wireless,
+        ((0x28de, 0x1303), _) => Bus::Bluetooth,
+        // Steam Deck, ROG Ally, Legion Go, MSI Claw
+        ((0x28de, 0x1205) | (0x0b05, 0x1abe | 0x1b4c) | (0x17ef, 0x6182..=0x6185) | (0x0db0, 0x1901..=0x1903), _) => Bus::BuiltIn,
+        (_, 5) => Bus::Bluetooth,
+        _ if is_fixed => Bus::BuiltIn,
+        (_, 3) => Bus::Usb,
+        // Some handhelds' are not on USB.
+        _ => Bus::Other,
+    }
+}
+
+/// A connected gamepad, or the keyboard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    pub id: u32,
+    pub model: Model,
+    pub name: String,
+    pub bus: Bus,
+    /// Its address on Bluetooth, else its maker's and its product's number.
+    pub address: String,
+}
+
+pub const KEYBOARD: u32 = u32::MAX;
+
+impl Host {
+    pub fn keyboard() -> Host {
+        Host { id: KEYBOARD, model: Kind::Keyboard.into(), name: "Keyboard".into(), bus: Bus::Other, address: String::new() }
+    }
+
+    /// Is it this one, plugged in again?
+    pub fn same_device(&self, other: &Host) -> bool {
+        let same = self.model.kind == other.model.kind || self.model.ids != (0, 0) && self.model.ids == other.model.ids;
+        same && self.address == other.address
+    }
+
+    fn of(pad: &Gamepad) -> Host {
+        let (ids, name, serial) = (pad.ids(), pad.name(), pad.serial());
+        let bus = bus_of(pad.bus(), ids, pad.is_fixed);
+        let mut has = 0;
+        Button::ALL.iter().filter(|b| pad.has_button(**b)).for_each(|b| has |= bit(Source::Button(*b)));
+        Axis::ALL.iter().filter(|a| pad.has_axis(**a)).for_each(|a| has |= bit(Source::Axis(*a, false)));
+        let model = Model::of(&Facts {
+            sdl: pad.kind(), described_as: &pad.described_as(), labels: (pad.label(Button::South), pad.label(Button::East)), ids, name: &name, has, by_hid: pad.by_hid(),
+        });
+        let numbers = if ids.0 != 0 { format!("{:04X}:{:04X}", ids.0, ids.1) } else { String::new() };
+        Host {
+            id: pad.id, model, bus, name: model.kind.name().map_or(name, String::from),
+            address: if bus == Bus::Bluetooth && !serial.is_empty() { serial.replace('-', ":").to_uppercase() } else { numbers },
+        }
+    }
+}
+
+/// Which of these gamepads are there twice, as Steam has a copy of them: the real ones. Steam tells
+/// games to ignore those, but not all that it knows. `pads`: id, numbers of maker and product, and
+/// whether it is Steam's.
+fn doubled(pads: &[(u32, (u16, u16), bool)]) -> Vec<u32> {
+    let mut copies: Vec<(u16, u16)> = pads.iter().filter(|p| p.2 && p.1 != (0, 0)).map(|p| p.1).collect();
+    pads.iter().filter(|p| !p.2).filter_map(|p| {
+        // One copy stands for one gamepad.
+        copies.swap_remove(copies.iter().position(|c| *c == p.1)?);
+        Some(p.0)
+    }).collect()
+}
+
+/// How far a stick or trigger has to go to count as pressed.
+const PRESSED: i16 = 0x4000;
+
+/// Someone playing. Several can work the same pad.
+#[derive(Clone, Debug)]
+pub struct Player {
+    pub host: Host,
+    pub port: usize,
+    pub layout: Layout,
+    /// The emulated thing is aimed, like a light gun or a mouse; a stick does that.
+    pub aims: bool,
+    /// It has a knob, like a paddle. Going round with a stick turns it.
+    pub turns: bool,
+}
+
+/// How far a stick has to be pushed to turn a knob
+const RIM: f32 = 0.25;
+/// What a whole turn of the stick does, where all of the knob's way is 2: that is 270 degrees.
+const TURN: f32 = 2.0 * 360.0 / 270.0;
+/// The same for each frame that a button for turning is held
+const STEP: f32 = 0.016;
+
+/// How a knob is turned, from -1 to 1, and where the stick was that turns it
+#[derive(Clone, Copy, Debug, Default)]
+struct Knob {
+    at: f32,
+    stick: Option<(usize, f32)>,
+}
+
+impl Knob {
+    /// `sticks`: where they are, down being positive. `buttons`: -1, 0 or 1
+    fn turn(&mut self, sticks: [(i16, i16); 2], buttons: f32) -> i16 {
+        let far = |s: (i16, i16)| (s.0 as f32).hypot(s.1 as f32) / 32767.0;
+        // The one that turns it already goes on doing so.
+        let first = self.stick.map_or(0, |s| s.0);
+        let stick = [first, 1 - first].into_iter().find(|s| far(sticks[*s]) > RIM);
+        let now = stick.map(|s| (s, (sticks[s].1 as f32).atan2(sticks[s].0 as f32) / std::f32::consts::TAU));
+        if let (Some((before, from)), Some((stick, to))) = (self.stick, now) {
+            if before == stick {
+                // The short way round
+                let turned = to - from;
+                self.at += (turned - turned.round()) * TURN;
+            }
+        }
+        self.stick = now;
+        self.at = (self.at + buttons * STEP).clamp(-1.0, 1.0);
+        (self.at * 32767.0) as i16
+    }
+}
+
+pub struct Pads {
+    sdl: Sdl,
+    connected: Vec<(Host, Gamepad)>,
+    /// Axis directions held at the moment, to notice new ones.
+    held: Vec<(u32, Axis, bool)>,
+    /// Those whose gamepad was unplugged stay, and get it back when it returns.
+    pub players: Vec<Player>,
+    /// Where each player aims, from -1 to 1.
+    aims: Vec<(f32, f32)>,
+    knobs: Vec<Knob>,
+    /// Which gamepad holds Select and Start, and since when
+    holding: Option<(u32, Instant)>,
+}
+
+/// So long, as games use these two together
+const HOLD: Duration = Duration::from_secs(5);
+
+impl Pads {
+    pub fn new(sdl: &Sdl) -> Pads {
+        Pads { sdl: sdl.clone(), connected: Vec::new(), held: Vec::new(), players: Vec::new(), aims: Vec::new(), knobs: Vec::new(), holding: None }
+    }
+
+    /// Those that Steam has a copy of. It may say so only a while after a gamepad is plugged in.
+    fn hidden(&self) -> Vec<u32> {
+        doubled(&self.connected.iter().map(|(h, pad)| (h.id, pad.ids(), pad.is_steams())).collect::<Vec<_>>())
+    }
+
+    /// Gives a player whose gamepad is gone this one, if it is the same.
+    fn give_back(&mut self, host: &Host) {
+        let hidden = self.hidden();
+        let gone = |p: &Player| p.host.id != KEYBOARD && (hidden.contains(&p.host.id) || !self.connected.iter().any(|c| c.0.id == p.host.id));
+        if let Some(at) = self.players.iter().position(|p| gone(p) && p.host.same_device(host)) {
+            self.players[at].host = host.clone();
+        }
+    }
+
+    /// Follows gamepads being plugged in (also those there from the start) and out. Returns what
+    /// was newly pressed on one.
+    pub fn event(&mut self, event: &Event) -> Option<(u32, Source)> {
+        self.follow(event).filter(|p| !self.hidden().contains(&p.0))
+    }
+
+    fn follow(&mut self, event: &Event) -> Option<(u32, Source)> {
+        match *event {
+            Event::Added(which) => {
+                let pad = Gamepad::open(&self.sdl, which).map_err(|e| eprintln!("cannot use a gamepad: {e}")).ok()?;
+                if old_xbox(pad.ids()) && !pad.has_button(Button::LeftShoulder) {
+                    pad.describe(OLD_XBOX);
+                }
+                let host = Host::of(&pad);
+                if self.connected.iter().any(|c| c.0.id == host.id) {
+                    return None;
+                }
+                self.connected.push((host.clone(), pad));
+                if !self.hidden().contains(&host.id) {
+                    self.give_back(&host);
+                }
+                None
+            }
+            Event::Removed(which) => {
+                let before = self.hidden();
+                self.connected.retain(|c| c.0.id != which);
+                // Without Steam's copy, the real one is back.
+                let after = self.hidden();
+                for id in before.into_iter().filter(|id| !after.contains(id)) {
+                    if let Some(host) = self.host(id) {
+                        self.give_back(&host);
+                    }
+                }
+                self.held.retain(|h| h.0 != which);
+                None
+            }
+            Event::Button(which, button) => {
+                self.unfold(which, Source::Button(button));
+                Some((which, Source::Button(button)))
+            }
+            Event::Axis(which, axis, value) => {
+                let direction = (which, axis, value < 0);
+                self.held.retain(|h| (h.0, h.1) != (which, axis) || (h.2 == direction.2 && value.saturating_abs() > PRESSED / 2));
+                if value.saturating_abs() > PRESSED && !self.held.contains(&direction) {
+                    self.held.push(direction);
+                    self.unfold(which, Source::Axis(axis, value < 0));
+                    return Some((which, Source::Axis(axis, value < 0)));
+                }
+                None
+            }
+            Event::Quit => None,
+        }
+    }
+
+    /// Nintendo's Mega Drive pads with three and with six buttons say the same of themselves, until
+    /// one of the additional ones is pressed.
+    fn unfold(&mut self, which: u32, source: Source) {
+        if let Some((host, _)) = self.connected.iter_mut().find(|c| c.0.id == which) {
+            if host.model.kind == Kind::Genesis3 && host.model.ids == SWITCH_GENESIS && !host.model.has(source) && bit(source) & SIX != 0 {
+                host.model = Model { kind: Kind::Genesis, has: host.model.has | SIX, ..host.model };
+            }
+        }
+    }
+
+    /// The keyboard comes last.
+    pub fn hosts(&self) -> Vec<Host> {
+        let hidden = self.hidden();
+        self.connected.iter().map(|c| c.0.clone()).filter(|h| !hidden.contains(&h.id)).chain([Host::keyboard()]).collect()
+    }
+
+    pub fn host(&self, id: u32) -> Option<Host> {
+        self.hosts().into_iter().find(|h| h.id == id)
+    }
+
+    /// `keys`: the keyboard player's targets that are held, as bits.
+    pub fn read(&mut self, keys: u32) -> Input {
+        let mut input = Input::default();
+        self.aims.resize(self.players.len(), (0.0, 0.0));
+        self.knobs.resize(self.players.len(), Knob::default());
+        for ((player, aim), knob) in self.players.iter().zip(&mut self.aims).zip(&mut self.knobs) {
+            if player.host.id == KEYBOARD {
+                apply(&mut input, player.port, |target| if keys >> target & 1 == 1 { i16::MAX } else { 0 });
+                if player.turns {
+                    turn_knob(&mut input, player.port, knob, Default::default());
+                }
+                continue;
+            }
+            let Some((_, pad)) = self.connected.iter().find(|c| c.0.id == player.host.id) else { continue };
+            // On a pad without a stick, ours moves its cross.
+            let idle = !player.layout.iter().flatten().any(|s| matches!(s, Source::Axis(Axis::LeftX | Axis::LeftY, _)));
+            if idle && !player.aims && !player.turns {
+                let (x, y) = (pad.axis(Axis::LeftX), pad.axis(Axis::LeftY));
+                apply(&mut input, player.port, |target| match target {
+                    4 => y.min(0).saturating_neg(),
+                    5 => y.max(0),
+                    6 => x.min(0).saturating_neg(),
+                    7 => x.max(0),
+                    _ => 0,
+                });
+            }
+            apply(&mut input, player.port, |target| player.layout[target].iter().map(|s| strength(pad, *s)).max().unwrap_or(0));
+            if player.aims {
+                move_aim(&mut input, player.port, aim);
+            }
+            if player.turns {
+                let sticks = [(Axis::LeftX, Axis::LeftY), (Axis::RightX, Axis::RightY)].map(|(x, y)| (pad.axis(x), pad.axis(y)));
+                turn_knob(&mut input, player.port, knob, sticks);
+            }
+        }
+        input
+    }
+
+    /// Is any button of any gamepad down?
+    pub fn any_button(&self) -> bool {
+        self.connected.iter().any(|(_, pad)| {
+            use Button::*;
+            [South, East, West, North, Back, Start, LeftShoulder, RightShoulder, DPadUp, DPadDown, DPadLeft, DPadRight].into_iter().any(|b| pad.button(b))
+        })
+    }
+
+    /// Has a gamepad had Select (or what stands in for it) and Start down for long enough? To be
+    /// called all the time.
+    pub fn wants_menu(&mut self) -> bool {
+        let holds = |id: &u32| {
+            let alt = self.connected.iter().find(|c| c.0.id == *id).and_then(|c| {
+                let alt = mappings::ui(c.0.model).alt;
+                let select = Source::Button(Button::Back);
+                if alt.contains(&select) { Some(select) } else { alt.first().copied() }
+            });
+            self.is_down(*id, Source::Button(Button::Start)) && alt.is_some_and(|a| self.is_down(*id, a))
+        };
+        let since = self.holding.filter(|h| holds(&h.0));
+        self.holding = since.or_else(|| self.connected.iter().map(|c| c.0.id).find(|id| holds(id)).map(|id| (id, Instant::now())));
+        self.holding.is_some_and(|h| h.1.elapsed() >= HOLD)
+    }
+
+    pub fn is_down(&self, id: u32, source: Source) -> bool {
+        self.connected.iter().any(|(h, pad)| h.id == id && strength(pad, source) > PRESSED)
+    }
+}
+
+/// How far something is pressed, from 0.
+fn strength(pad: &Gamepad, source: Source) -> i16 {
+    match source {
+        Source::Button(b) if pad.button(b) => i16::MAX,
+        Source::Axis(a, false) => pad.axis(a).max(0),
+        Source::Axis(a, true) => pad.axis(a).min(0).saturating_neg(),
+        _ => 0,
+    }
+}
+
+/// `strength`: how far a target is pressed, from 0.
+fn apply(input: &mut Input, port: usize, strength: impl Fn(usize) -> i16) {
+    for button in 0..16 {
+        input.buttons[port] |= ((strength(button) > PRESSED) as u16) << button;
+    }
+    for axis in 0..4 {
+        let value = strength(17 + axis * 2) - strength(16 + axis * 2);
+        // Of several who share this pad, whoever pushes hardest
+        if value.saturating_abs() > input.sticks[port][axis].saturating_abs() {
+            input.sticks[port][axis] = value;
+        }
+    }
+}
+
+/// The core gets the knob's position as that of its left stick. It would turn it by itself with these
+/// buttons, too, and then not know where it is.
+fn turn_knob(input: &mut Input, port: usize, knob: &mut Knob, sticks: [(i16, i16); 2]) {
+    let held = |button: u16| (input.buttons[port] >> button & 1) as f32;
+    let at = knob.turn(sticks, held(7) - held(6));
+    input.buttons[port] &= !(1 << 6 | 1 << 7);
+    input.sticks[port] = [at, 0, 0, 0];
+}
+
+/// The emulated left stick moves what is aimed, across the picture in about a second.
+fn move_aim(input: &mut Input, port: usize, aim: &mut (f32, f32)) {
+    let step = |axis: usize| {
+        let v = input.sticks[port][axis] as f32 / 32767.0;
+        if v.abs() < 0.15 { 0.0 } else { v * v.abs() * 0.035 }
+    };
+    let (dx, dy) = (step(0), step(1));
+    *aim = ((aim.0 + dx).clamp(-1.0, 1.0), (aim.1 + dy).clamp(-1.0, 1.0));
+    let point = &mut input.points[port];
+    point.at = Some(((aim.0 * 32767.0) as i16, (aim.1 * 32767.0) as i16));
+    point.moved = ((dx * 300.0) as i16, (dy * 300.0) as i16);
+    point.left = input.buttons[port] & 1 != 0;
+    point.right = input.buttons[port] >> 8 & 1 != 0;
+}
+
+/// Where a point in the window (in pixels) is on the picture, for a touch screen.
+pub fn pointer(x: f32, y: f32, viewport: (i32, i32, i32, i32)) -> Option<(i16, i16)> {
+    let place = |at: f32, start: i32, size: i32| {
+        let f = (at - start as f32) / size.max(1) as f32;
+        (0.0..=1.0).contains(&f).then_some(((f * 2.0 - 1.0) * 32767.0) as i16)
+    };
+    let (left, top, width, height) = viewport;
+    place(x, left, width).zip(place(y, top, height))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    #[test]
+    fn steams_copies() {
+        let (eight, xbox) = ((0x2dc8, 0x310b), (0x045e, 0x028e));
+        // As on a Steam Machine: Steam's of its own controller, which is hidden already, and an 8BitDo
+        assert_eq!(doubled(&[(1, (0x28de, 0x1302), true), (2, eight, false), (3, eight, true)]), [2]);
+        assert_eq!(doubled(&[(1, eight, true), (2, eight, false), (3, eight, false), (4, xbox, false)]), [2], "Steam has only one of the two");
+        assert!(doubled(&[(1, eight, false), (2, eight, false), (3, (0, 0), true), (4, (0, 0), false)]).is_empty());
+    }
+
+    #[test]
+    fn pointing() {
+        let view = (100, 0, 200, 100);
+        assert_eq!(super::pointer(200.0, 50.0, view), Some((0, 0)));
+        assert_eq!(super::pointer(300.0, 0.0, view), Some((32767, -32767)));
+        assert_eq!(super::pointer(99.0, 50.0, view), None);
+    }
+
+    /// By SDL's names for what is on it
+    pub fn model_with(kind: Kind, has: &str) -> Model {
+        let has = has.split(' ').map(|name| {
+            bit(Button::from_string(name).map(Source::Button).or_else(|| Axis::from_string(name).map(|a| Source::Axis(a, false))).unwrap())
+        });
+        Model { has: has.fold(0, |all, one| all | one), ..kind.into() }
+    }
+
+    #[test]
+    fn models() {
+        let ab = (ButtonLabel::A, ButtonLabel::B);
+        let ba = (ButtonLabel::B, ButtonLabel::A);
+        let everything = u32::MAX;
+        let model = |sdl, labels, ids, name: &str| Model::of(&Facts { sdl, described_as: "", labels, ids, name, has: everything, by_hid: false });
+        let both = |m: Model| (m.kind, m.faces);
+        let usual = |k: Kind| (k, k.usual_faces());
+        assert_eq!(both(model(GamepadType::N64, ab, (0x057e, 0x2019), "")), usual(Kind::N64));
+        assert_eq!(both(model(GamepadType::PS4, (ButtonLabel::CROSS, ButtonLabel::CIRCLE), (0, 0), "")), usual(Kind::Ps4));
+        assert_eq!(both(model(GamepadType::GAMECUBE, (ButtonLabel::A, ButtonLabel::X), (0, 0), "")), usual(Kind::GameCube));
+        // Ours: the Deck, and by their names those that SDL does not know
+        assert_eq!(model(GamepadType::STEAM, ab, (0x28de, 0x1205), "").kind, Kind::SteamDeck);
+        // Two Steam Controllers, two Switches, and two 8BitDos that are nobody else's
+        let (old, new) = (model(GamepadType::STEAM, ab, (0x28de, 0x1102), ""), model(GamepadType::STEAM, ab, (0x28de, 0x1302), ""));
+        assert_eq!((old.kind, old.label(Button::Back), old.label(Button::LeftPaddle1)), (Kind::Steam, "Back", "LG"));
+        assert_eq!((new.kind, new.label(Button::Back), new.label(Button::LeftPaddle2), new.axis_label(Axis::TriggerLeft, false)), (Kind::Steam2, "View", "L5", "L2"));
+        let two = model(GamepadType::NINTENDO_SWITCH_PRO, ba, (0x057e, 0x2069), "");
+        assert_eq!((two.kind, two.label(Button::Misc2), two.label(Button::RightPaddle1), two.label(Button::Misc1)), (Kind::Switch2Pro, "C", "GR", "Capture"));
+        let (xbox, nintendo) = (model(GamepadType::STANDARD, ab, (0x2dc8, 0x6012), ""), model(GamepadType::NINTENDO_SWITCH_PRO, ba, (0x2dc8, 0x6011), ""));
+        assert_eq!([xbox, nintendo].map(|m| (m.kind, m.label(Button::South), m.label(Button::LeftShoulder), m.axis_label(Axis::TriggerRight, false))), [(Kind::Standard, "A", "LB", "RT"), (Kind::Standard, "B", "L1", "R2")]);
+        assert_eq!([Button::LeftPaddle1, Button::RightPaddle1, Button::LeftPaddle2, Button::RightPaddle2, Button::Back].map(|b| xbox.label(b)), ["L4", "R4", "PL", "PR", "-"]);
+        for (name, kind) in [
+            ("Cheap USB SNES Controller", Kind::Snes), ("Nintendo 64 adapter", Kind::N64), ("Business Gamepad", Kind::Standard), ("Wii U Pro Controller", Kind::WiiUPro),
+            ("Sega Dreamcast pad", Kind::Dreamcast), ("Retro Fighters Brawler64 Pro", Kind::N64), ("PlayStation 2 to USB", Kind::Ps2), ("Playstation Controller", Kind::Ps1),
+        ] {
+            assert_eq!(both(model(GamepadType::STANDARD, ab, (0, 0), name)), usual(kind), "{name}");
+        }
+        assert_eq!(model(GamepadType::XBOX360, ab, (0, 0), "NES-like pad").kind, Kind::Xbox360);
+        assert_eq!(model(GamepadType::STANDARD, ab, (0x045e, 0x0289), "Microsoft X-Box pad v2 (US)").kind, Kind::Xbox);
+        // An adapter for a Super Nintendo pad has no triggers, whatever it says.
+        let snes = model(GamepadType::STANDARD, ab, (0, 0), "SNES");
+        assert!(snes.has(Source::Button(Button::LeftShoulder)) && !snes.has(Source::Axis(Axis::TriggerLeft, false)));
+        // 8BitDo's have Nintendo's letters on them.
+        let m30 = model(GamepadType::SEGA_GENESIS, ba, (0x2dc8, 0x5006), "8BitDo M30");
+        assert_eq!((m30.kind, m30.label(Button::South), m30.accept_and_back().0), (Kind::Genesis, "B", Source::Button(Button::East)));
+        let n30 = model(GamepadType::STANDARD, ba, (0x2dc8, 0x9015), "8BitDo N30 Pro 2");
+        assert_eq!((n30.kind, n30.label(Button::North), n30.axis_label(Axis::TriggerLeft, false)), (Kind::Standard, "X", "ZL"));
+        // By SDL's finer types, and by what there is
+        let described = |sdl, described_as, has| Model::of(&Facts { sdl, described_as, labels: ab, ids: (0, 0), name: "", has, by_hid: false }).kind;
+        assert_eq!(described(GamepadType::SEGA_GENESIS, "saturn", everything), Kind::Saturn);
+        assert_eq!(described(GamepadType::PS3, "psx", everything), Kind::Ps1);
+        assert_eq!(described(GamepadType::SEGA_GENESIS, "genesis", CROSS | START), Kind::Genesis3);
+        assert_eq!((described(GamepadType::WII, "wii", FACES), described(GamepadType::WII, "wii", FACES | STICK)), (Kind::Wii, Kind::WiiNunchuk));
+        let nintendos = model(GamepadType::SEGA_GENESIS, ab, SWITCH_GENESIS, "");
+        assert_eq!((nintendos.kind, nintendos.label(Button::RightShoulder), nintendos.has(Source::Button(Button::West))), (Kind::Genesis3, "C", false));
+        let ids: Vec<_> = Kind::ALL.iter().map(|k| k.id()).collect();
+        assert!(ids.iter().enumerate().all(|(i, id)| !ids[..i].contains(id) && Kind::from_id(id) == Some(Kind::ALL[i])));
+    }
+
+    #[test]
+    fn sources_as_text() {
+        for source in [Source::Button(Button::South), Source::Axis(Axis::LeftX, true), Source::Axis(Axis::TriggerLeft, false), Source::Key(KEYS[2])] {
+            assert_eq!(Source::from_text(&source.to_text()), Some(source));
+        }
+        assert_eq!(Source::from_text("nonsense"), None);
+    }
+
+    #[test]
+    fn pressing() {
+        let mut input = Input::default();
+        // D-pad right, a stick half way left, a trigger
+        apply(&mut input, 1, |t| match t { 7 | 12 => i16::MAX, 16 => 0x4000, _ => 0 });
+        assert_eq!(input.buttons[..3], [0, 1 << 7 | 1 << 12, 0]);
+        assert_eq!(input.sticks[1], [-0x4000, 0, 0, 0]);
+        // Someone else on the same pad
+        apply(&mut input, 1, |t| if t == 0 { i16::MAX } else { 0 });
+        assert_eq!((input.buttons[1], input.sticks[1][0]), (1 << 7 | 1 << 12 | 1, -0x4000));
+    }
+
+    #[test]
+    fn buses() {
+        let of = |ids, number, fixed| bus_of(number, ids, fixed);
+        assert_eq!([0x1302, 0x1303, 0x1304, 0x1205].map(|p| of((0x28de, p), 3, false)), [Bus::Usb, Bus::Bluetooth, Bus::Wireless, Bus::BuiltIn]);
+        assert_eq!([(3, false), (3, true), (5, false), (0x19, false)].map(|(n, f)| of((0x2dc8, 0x310b), n, f)), [Bus::Usb, Bus::BuiltIn, Bus::Bluetooth, Bus::Other]);
+    }
+
+    #[test]
+    fn aiming() {
+        let mut aim = (0.0, 0.0);
+        let mut input = Input::default();
+        input.sticks[2] = [0x7fff, 0, 0, 0];
+        input.buttons[2] = 1;
+        (0..100).for_each(|_| move_aim(&mut input, 2, &mut aim));
+        assert_eq!((input.points[2].at, input.points[2].left, input.points[2].right), (Some((32767, 0)), true, false));
+    }
+
+    #[test]
+    fn knobs() {
+        let at = |degrees: f32, far: f32| ((degrees.to_radians().cos() * far * 32767.0) as i16, (degrees.to_radians().sin() * far * 32767.0) as i16);
+        let mut k = Knob::default();
+        // Pushing the stick does not turn it, going round does, in either direction and past the left side.
+        assert_eq!((k.turn([at(0.0, 1.0), (0, 0)], 0.0), k.turn([at(0.0, 0.5), (0, 0)], 0.0)), (0, 0));
+        let mut turned = 0;
+        for degrees in 1..=90 {
+            turned = k.turn([at(degrees as f32, 0.9), (0, 0)], 0.0);
+        }
+        assert!((21700..21900).contains(&turned), "90 of 270 degrees: {turned}");
+        for degrees in 1..=135 {
+            turned = k.turn([at(90.0 - degrees as f32, 0.3), (0, 0)], 0.0);
+        }
+        assert!((-11100..-10800).contains(&turned), "{turned}");
+        // In the middle nothing happens, and it goes on from wherever the stick comes out.
+        assert_eq!((k.turn([at(100.0, 0.24), (0, 0)], 0.0), k.turn([at(170.0, 0.26), (0, 0)], 0.0)), (turned, turned));
+        assert!(k.turn([at(190.0, 0.26), (0, 0)], 0.0) > turned);
+        // The other stick, and buttons, up to the end
+        let before = k.at;
+        assert_eq!((k.turn([(0, 0), at(30.0, 1.0)], 0.0), k.at), ((before * 32767.0) as i16, before));
+        assert!(k.turn([(0, 0), at(40.0, 1.0)], 0.0) as f32 > before * 32767.0);
+        for _ in 0..200 {
+            k.turn(Default::default(), 1.0);
+        }
+        assert_eq!(k.at, 1.0);
+        let mut input = Input::default();
+        input.buttons[1] = 1 << 6 | 1;
+        turn_knob(&mut input, 1, &mut k, Default::default());
+        assert_eq!((input.buttons[1], input.sticks[1][0] < 32767, input.sticks[1][0] > 32000), (1, true, true));
+    }
+}

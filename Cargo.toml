@@ -1,0 +1,63 @@
+[package]
+name = "zanzodo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+# Picks versions of dependencies that suit rust-version.
+resolver = "3"
+description = "Play a game with `zanzodo <rom>`: finds the system, fetches the libretro core, runs it"
+
+[features]
+# Gamepads from a file instead of real ones, for trying things: src/fakepads.rs
+fake-pads = []
+
+[dependencies]
+# Its databases' downloads too (src/databases.rs)
+gamechecker = { path = "misc/gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
+# Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro
+# gamepads apart; the window is Qt's, so SDL needs none of its own.
+sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
+    "build-from-source-static", "sdl-unix-console-build", "no-sdl-video", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor",
+    "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
+] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "aiff", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
+encoding_rs = "0.8"
+# Big picture mode's menus. Blitz is young and its parts have to match, hence the exact versions.
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["woff", "system-fonts"] }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", default-features = false }
+blitz-traits = "=0.3.0-beta.6"
+anyrender = "0.15"
+anyrender_vello_cpu = "0.19"
+kurbo = "0.13"
+peniko = "0.6"
+# The letters on the labels of src/artwork.rs; the version that Blitz uses
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+# Also lets Blitz read materia-ui's sprites.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+glow = "0.18"
+libloading = "0.9"
+libc = "0.2"
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+# FTP and FTPS (src/remote.rs), built from its source: not every system's has them. It resumes the
+# TLS session for each file, which strict servers insist on.
+curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "protocol-ftp"] }
+curl-sys = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+crc32fast = "1.5"
+serde_json = "1"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
+# Keeps target/ small: crash traces still have zanzodo's line numbers, but not its libraries'.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

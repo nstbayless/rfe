@@ -1,0 +1,108 @@
+/* Only where things go; how they look is up to materia-ui. */
+body { margin: 0; overflow-x: hidden; }
+main { box-sizing: border-box; max-width: 1100px; margin: 0 auto; padding: 40px 56px; display: flex; flex-direction: column; gap: 10px; }
+main .mako-window { overflow-wrap: anywhere; white-space: pre-line; }
+main .mako-list { padding-left: 32px; }
+main .mako-list--grid { row-gap: 8px; }
+footer { display: flex; gap: 10px; }
+main .mako-list-item .value { margin-left: auto; padding-right: 12px; color: var(--mako-ink-muted); }
+#log { height: 450px; font-size: 17px; line-height: 25px; white-space: pre; overflow: hidden; color: #d0d4e4; }
+main .mako-list-item .mark { margin-left: 8px; width: 24px; height: 24px; line-height: 24px; border-radius: 12px; text-align: center; font-size: 20px; color: #fff; background: #d81e28; }
+main .mako-list-item .swatch { margin-left: auto; width: 64px; height: 24px; margin-right: 14px; border: 1.5px solid #d8d8e8; border-radius: 5px; }
+main .mako-list-item .swatch + .value { margin-left: 0; min-width: 130px; text-align: right; }
+/* Buttons, on any page */
+@font-face { font-family: "PromptFont"; src: url("/fonts/promptfont.ttf"); }
+@font-face { font-family: "ZanzodoPads"; src: url("/fonts/kenney.ttf"); }
+.glyph { font-family: "PromptFont", "ZanzodoPads"; font-size: 1.5em; line-height: 1; }
+/* Sega's X, Y and Z are smaller than A, B and C. So are N64's C buttons and the GameCube's C stick, which are yellow. */
+.glyph.small, .glyph.yellow { font-size: 1.1em; }
+.glyph.yellow { color: #ffd23c; }
+/* As it is printed beside the button */
+.word { font-size: .8em; line-height: 1; letter-spacing: .04em; }
+.framed { display: inline-block; line-height: 1.15; border: 1.5px solid currentColor; border-radius: 7px; padding: 0 6px; font-size: .9em; }
+main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-item > .word { margin-right: 10px; }
+/* The gamepad setup, on top of its drawing (stage.rs) */
+.pads { position: absolute; left: 0; top: 0; width: 100vw; height: 100vh; text-align: center; color: #999; overflow: hidden; }
+.pads > div { position: absolute; box-sizing: border-box; }
+.type { top: 47%; font-size: 16px; color: #777; }
+.choice { top: 50%; font-size: 21px; color: #fff; }
+.prompts { top: 54.5%; font-size: 16px; }
+.choice .turn { font-size: 1.15em; line-height: 1; }
+.prompt { white-space: nowrap; margin: 0 5px; }
+.prompts.narrow { font-size: 13px; }
+.narrow .prompt { margin: 0 1px; }
+.narrow .words, .narrow .head.small { font-size: 13px; }
+.mapping.narrow { padding: 0 8px; }
+.join { top: 62%; font-size: 68px; line-height: 1.15; color: #aaa; }
+.join.next { top: 66%; font-size: 28px; }
+.mapping { top: 60%; padding: 0 22px; font-size: 17px; }
+.mapping .mako-window { opacity: .8; }
+.mapping.large { top: 6.5%; padding: 0 9px; z-index: 1; color: #fff; }
+.mapping.large .mako-window { opacity: 1; }
+.tap { top: 1%; left: 0; width: 100%; font-size: 19px; color: #fff; }
+.head { font-size: 21px; text-align: center; }
+.head.small { font-size: 16px; height: 24px; margin: 6px 0 10px; }
+.rows, .roll { position: relative; }
+.rows.scrolls { padding-right: 14px; }
+.selected { background: rgba(255, 255, 255, .22); border-radius: 6px; }
+.bar, .thumb { position: absolute; right: 0; width: 7px; border-radius: 4px; }
+.bar { top: 0; height: 100%; background: rgba(0, 0, 0, .55); }
+.thumb { background: #d8d8e8; }
+.mapping .glyph { font-size: 1.1em; }
+.mapping .glyph.small, .mapping .glyph.yellow { font-size: .8em; }
+.mapping .line .glyph { font-size: .9em; }
+.mapping .line .glyph.small, .mapping .line .glyph.yellow { font-size: .66em; }
+.mapping .framed { font-size: .8em; line-height: 1; padding: 2px 6px; }
+.mapping .line { display: flex; justify-content: space-between; align-items: center; height: 30px; padding: 0 14px; }
+.warning { margin-bottom: 6px; padding: 5px 10px; font-size: 14px; line-height: 1.25; color: #ffd060; background: #000; border: 1px solid #a07820; border-radius: 7px; }
+.host { top: 86.5%; padding-left: 60px; font-size: 21px; line-height: 1.3; }
+.host.plain { padding-left: 0; }
+.host.bluetooth { color: #8080ff; }
+.help { top: 95.5%; left: 0; width: 100%; font-size: 15px; color: #777; }
+/* The pause menu's shader pages, beside the game */
+main.beside { max-width: 620px; margin: 0; padding: 28px; }
+main .mako-list-item .value.turns { white-space: nowrap; }
+.slider { display: inline-block; box-sizing: border-box; width: 204px; height: 12px; margin: 0 14px 0 4px; border: 2px solid #d8d8e8; border-radius: 6px; background: rgba(0, 0, 0, .55); overflow: hidden; }
+.percent { display: inline-block; width: 70px; text-align: right; }
+.level { display: block; height: 8px; background: #d8d8e8; }
+/* The main screen (home.rs): each of these is a picture of its own. */
+.caption { box-sizing: border-box; padding: 3px; text-align: center; line-height: 1.15; color: #fff; text-shadow: 1px 0 0 #000, -1px 0 0 #000, 0 1px 0 #000, 0 -1px 0 #000, 2px 2px 0 #000; }
+.caption .name { font-size: 21px; max-height: 48px; overflow: hidden; }
+.caption .detail { font-size: 18px; letter-spacing: 1px; color: #e4e9f4; }
+.heading { text-align: center; white-space: nowrap; letter-spacing: .13em; color: #fff; text-shadow: 3px 3px 0 #000; }
+.message { display: flex; justify-content: center; text-align: center; font-size: 24px; line-height: 1.5; }
+.message .mako-window { max-width: 760px; padding: 26px 34px; }
+.foot { display: flex; justify-content: space-between; padding: 0 40px; font-size: 22px; color: #fff; text-shadow: 1px 0 0 #000, -1px 0 0 #000, 0 1px 0 #000, 0 -1px 0 #000, 2px 2px 0 #000; }
+.foot .prompt { display: inline-block; margin: 0 30px 0 0; }
+.corner { display: flex; justify-content: flex-end; font-size: 22px; }
+.corner .mako-window { padding: 5px 16px; }
+.toast { display: flex; justify-content: flex-end; align-items: flex-end; height: 100vh; font-size: 21px; line-height: 1.3; }
+.toast .mako-window { padding: 12px 20px; border-color: #ff9d5c; }
+.tile { box-sizing: border-box; width: 100vw; height: 100vh; }
+/* A chosen game's page */
+.options .mako-window { box-sizing: border-box; height: 100vh; padding: 10px 14px 10px 50px; overflow: hidden; }
+.options .mako-list-item { box-sizing: border-box; height: 48px; font-size: 27px; white-space: nowrap; }
+.options .value { margin-left: auto; font-size: 21px; color: #b8c4e4; }
+.path { box-sizing: border-box; height: 100vh; padding: 0 40px; display: flex; align-items: flex-end; font-size: 18px; line-height: 1.2; overflow-wrap: anywhere; color: #e4e9f4; text-shadow: 1px 1px 0 #000; }
+/* Along the bottom of the screen, while games are looked for */
+.scan { height: 100vh; background: rgba(0, 0, 0, .6); }
+.scan > div { height: 100%; }
+.part { height: 100vh; padding: 4px 6px; box-sizing: border-box; }
+.part > .scan { height: 100%; border: 2px solid #e4e9f4; border-radius: 4px; box-sizing: border-box; overflow: hidden; }
+.note { white-space: pre-line; padding: 6px 24px; font-size: 19px; line-height: 1.25; color: #e4e9f4; text-shadow: 1px 0 0 #000, -1px 0 0 #000, 0 1px 0 #000, 0 -1px 0 #000, 2px 2px 0 #000; }
+.mako-badge > .glyph { font-size: 1.25em; vertical-align: middle; }
+.mako-badge > .glyph.small, .mako-badge > .glyph.yellow { font-size: .95em; }
+footer .framed { font-size: .85em; }
+/* On the line that is under the text, where the next letter goes */
+#caret { display: inline-block; position: relative; top: 9px; width: 18px; height: 5px; background: #fff; }
+/* What is done with a list, above it: up to the edges of the window */
+main .mako-list.actions { margin: -8px -14px 0; padding: 8px 14px 6px 46px; background: linear-gradient(#a88410, #745706); border-radius: 6px 6px 0 0; }
+.actions + .mako-separator { margin-bottom: 6px; }
+main .rows > .bar, main .rows > .thumb { width: 9px; }
+main .rows.scrolls { padding-right: 20px; }
+/* What takes how much of the disk, and which line is which part of it */
+.shares { display: flex; gap: 2px; height: 34px; }
+.share { box-sizing: border-box; min-width: 5px; height: 34px; border: 2px solid transparent; border-radius: 3px; }
+main .mako-list-item > .key { width: 18px; height: 18px; margin-right: 12px; border-radius: 4px; }
+/* Text and bytes as they are */
+.mono .mako-list-item { font-family: "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace; font-size: 18px; line-height: 24px; min-height: 24px; padding-top: 0; padding-bottom: 0; white-space: pre; }

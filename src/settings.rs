@@ -1,0 +1,354 @@
+//! settings.json: what is set while playing. The options of each core, and the shader of each system.
+use crate::look::{self, Look};
+use crate::warm::{Limits, GIB, MIB};
+use crate::cores::write_atomic;
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Settings {
+    pub path: PathBuf,
+    /// The game that is played (see `game_key`). What was set only for it goes before what is usual,
+    /// and is what gets changed then.
+    pub game: Option<String>,
+}
+
+/// What a game is called in the settings. Its folder is not in it, as that can change; nor is it in
+/// the names of saves.
+pub fn game_key(system: &str, path: &Path) -> String {
+    format!("{system}/{}", path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+const OPTIONS: &str = "core options";
+const SHADERS: &str = "shaders";
+const LAST_CORES: &str = "last cores";
+const PARAMETERS: &str = "shader parameters";
+const MULTITAPS: &str = "multitaps";
+const LIBRARY: &str = "library";
+const INTERFACE: &str = "interface";
+/// What was set or edited for single games, and the options of cores for them
+const GAMES: &str = "games";
+const GAME_OPTIONS: &str = "game core options";
+
+impl Settings {
+    pub fn new(path: PathBuf) -> Settings {
+        Settings { path, game: None }
+    }
+
+    fn load(&self) -> Result<Map<String, Value>, String> {
+        match std::fs::read(&self.path) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", self.path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
+    }
+
+    fn section(&self, kind: &str, of: &str) -> Map<String, Value> {
+        let all = self.load().map_err(|e| eprintln!("{e}")).unwrap_or_default();
+        all.get(kind).and_then(|k| k.get(of)).and_then(Value::as_object).cloned().unwrap_or_default()
+    }
+
+    /// Null: no longer set
+    fn set(&self, kind: &str, of: &str, key: &str, value: Value) -> Result<(), String> {
+        let mut all = self.load()?;
+        let mut inside = &mut all;
+        for name in [kind, of] {
+            let next = inside.entry(name).or_insert_with(|| Map::new().into());
+            if !next.is_object() {
+                *next = Map::new().into();
+            }
+            inside = next.as_object_mut().expect("just made one");
+        }
+        if value.is_null() {
+            inside.remove(key);
+        } else {
+            inside.insert(key.into(), value);
+        }
+        let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+        write_atomic(&self.path, &text).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+
+    pub fn options(&self, core: &str) -> HashMap<String, String> {
+        let mut all: HashMap<_, _> = self.section(OPTIONS, core).into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_string()))).collect();
+        if let Some(game) = &self.game {
+            all.extend(self.own_options(game, core));
+        }
+        all
+    }
+
+    /// None: back to the core's own
+    pub fn set_option(&self, core: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+        if let Some(game) = self.game.as_ref().filter(|g| self.own_options(g, core).contains_key(key)) {
+            self.set_own_option(game, core, key, value)?;
+            if value.is_some() {
+                return Ok(());
+            }
+        }
+        self.set(OPTIONS, core, key, value.into())
+    }
+
+    /// Those that are only for this game
+    pub fn own_options(&self, game: &str, core: &str) -> HashMap<String, String> {
+        let start = format!("{core}/");
+        self.section(GAME_OPTIONS, game).into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&start)?.to_string(), v.as_str()?.to_string()))).collect()
+    }
+
+    /// None: as usual
+    pub fn set_own_option(&self, game: &str, core: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+        self.set(GAME_OPTIONS, game, &format!("{core}/{key}"), value.into())
+    }
+
+    pub fn shader(&self, system: &str) -> Option<String> {
+        let usual = || self.section(SHADERS, system).get("shader")?.as_str().map(String::from);
+        self.game.as_ref().and_then(|g| self.own_shader(g)).unwrap_or_else(usual)
+    }
+
+    pub fn set_shader(&self, system: &str, shader: Option<&str>) -> Result<(), String> {
+        match self.game.as_ref().filter(|g| self.own_shader(g).is_some()) {
+            Some(game) => self.set_own_shader(game, Some(shader)),
+            None => self.set(SHADERS, system, "shader", shader.into()),
+        }
+    }
+
+    /// The outer None: as usual. The inner: no shader
+    pub fn own_shader(&self, game: &str) -> Option<Option<String>> {
+        let id = self.of_game(game, "shader")?;
+        Some(Some(id).filter(|i| !i.is_empty()))
+    }
+
+    pub fn set_own_shader(&self, game: &str, shader: Option<Option<&str>>) -> Result<(), String> {
+        self.set_of_game(game, "shader", shader.map(|s| s.unwrap_or_default()))
+    }
+
+    /// Something set or edited for a game: "core", "shader", "title", "series", ...
+    pub fn of_game(&self, game: &str, what: &str) -> Option<String> {
+        self.section(GAMES, game).get(what)?.as_str().map(String::from)
+    }
+
+    pub fn set_of_game(&self, game: &str, what: &str, value: Option<&str>) -> Result<(), String> {
+        self.set(GAMES, game, what, value.into())
+    }
+
+    /// The core last used with any game of a system
+    pub fn last_core(&self, system: &str) -> Option<String> {
+        self.section(LAST_CORES, system).get("core")?.as_str().map(String::from)
+    }
+
+    /// A game has started with this core, which stays its core from now on.
+    pub fn started_with(&self, system: &str, game: &str, core: &str) -> Result<(), String> {
+        if self.of_game(game, "core").as_deref() != Some(core) {
+            self.set_of_game(game, "core", Some(core))?;
+        }
+        if self.last_core(system).as_deref() != Some(core) {
+            self.set(LAST_CORES, system, "core", core.into())?;
+        }
+        Ok(())
+    }
+
+    /// All of that at once
+    pub fn games(&self) -> Map<String, Value> {
+        self.load().ok().and_then(|mut all| Some(all.get_mut(GAMES)?.as_object_mut()?.clone())).unwrap_or_default()
+    }
+
+    /// The one last used with a game
+    pub fn multitap(&self, system: &str, game: &str) -> Option<String> {
+        self.section(MULTITAPS, system).get(game)?.as_str().map(String::from)
+    }
+
+    pub fn set_multitap(&self, system: &str, game: &str, id: &str) -> Result<(), String> {
+        self.set(MULTITAPS, system, game, id.into())
+    }
+
+    /// Where the user's games are
+    pub fn folders(&self) -> Vec<PathBuf> {
+        self.section(LIBRARY, "folders").into_iter().filter(|f| f.1 == true).map(|f| f.0.into()).collect()
+    }
+
+    pub fn set_folder(&self, folder: &str, used: bool) -> Result<(), String> {
+        self.set(LIBRARY, "folders", folder, if used { true.into() } else { Value::Null })
+    }
+
+    /// Download pictures of the games' boxes? Yes, unless the user has turned it off.
+    pub fn boxes(&self) -> bool {
+        self.section(LIBRARY, "boxes").get("download").is_none_or(|v| *v == true)
+    }
+
+    pub fn set_boxes(&self, on: bool) -> Result<(), String> {
+        self.set(LIBRARY, "boxes", "download", on.into())
+    }
+
+    /// How much room copies of games from servers may take, in GiB
+    pub fn cache(&self) -> f64 {
+        self.of_cache("gigabytes", 4.0)
+    }
+
+    pub fn set_cache(&self, gigabytes: f64) -> Result<(), String> {
+        self.set(LIBRARY, "cache", "gigabytes", gigabytes.into())
+    }
+
+    fn of_cache(&self, key: &str, usual: f64) -> f64 {
+        self.section(LIBRARY, "cache").get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0).unwrap_or(usual)
+    }
+
+    /// What small games have of it for themselves, and up to where a game is small: both in MiB
+    pub fn small_games(&self) -> (f64, f64) {
+        (self.of_cache("reserve_megabytes", 128.0), self.of_cache("small_megabytes", 4.0))
+    }
+
+    pub fn set_small_games(&self, reserve: f64, small: f64) -> Result<(), String> {
+        self.set(LIBRARY, "cache", "reserve_megabytes", reserve.into())?;
+        self.set(LIBRARY, "cache", "small_megabytes", small.into())
+    }
+
+    pub fn cache_limits(&self) -> Limits {
+        let (reserve, small) = self.small_games();
+        Limits { all: (self.cache() * GIB) as u64, reserve: (reserve * MIB) as u64, small: (small * MIB) as u64 }
+    }
+
+    /// Games from servers that are to be kept, but could not be downloaded yet
+    pub fn wanted(&self) -> Vec<PathBuf> {
+        self.section(LIBRARY, "keep").into_iter().filter(|w| w.1 == true).map(|w| w.0.into()).collect()
+    }
+
+    pub fn set_wanted(&self, game: &Path, on: bool) -> Result<(), String> {
+        if self.wanted().iter().any(|w| w == game) == on {
+            return Ok(());
+        }
+        self.set(LIBRARY, "keep", &game.to_string_lossy(), if on { true.into() } else { Value::Null })
+    }
+
+    /// Are the games looked for whenever zanzodo starts?
+    pub fn scans_at_start(&self) -> bool {
+        self.section(LIBRARY, "scan").get("at_start").is_none_or(|v| *v == true)
+    }
+
+    pub fn set_scans_at_start(&self, on: bool) -> Result<(), String> {
+        self.set(LIBRARY, "scan", "at_start", on.into())
+    }
+
+    /// Is it seen on the main screen how far that is?
+    pub fn shows_scan(&self) -> bool {
+        self.section(LIBRARY, "scan").get("progress").is_none_or(|v| *v == true)
+    }
+
+    pub fn set_shows_scan(&self, on: bool) -> Result<(), String> {
+        self.set(LIBRARY, "scan", "progress", on.into())
+    }
+
+    pub fn look(&self) -> Look {
+        let mut look = look::DEFAULT;
+        let (colours, sounds) = (self.section(INTERFACE, "colours"), self.section(INTERFACE, "sounds"));
+        for (part, now) in look::PARTS.iter().zip(&mut look.colours) {
+            let name = colours.get(*part).and_then(Value::as_str).unwrap_or_default();
+            // What it was called before
+            let name = if name.eq_ignore_ascii_case("orange") { "Fire" } else { name };
+            *now = look::COLOURS.iter().position(|c| c.0.eq_ignore_ascii_case(name)).unwrap_or(*now);
+        }
+        // Settings from before the background had its own
+        if !colours.contains_key(look::PARTS[look::BACKGROUND]) {
+            look.colours[look::BACKGROUND] = look.colours[0];
+        }
+        for (sound, now) in look::SOUNDS.iter().zip(&mut look.sounds) {
+            *now = sounds.get(*sound).and_then(Value::as_u64).map_or(*now, |v| v.min(100) as u32);
+        }
+        look
+    }
+
+    /// `part`: a number in `look::PARTS`, `colour`: one in `look::COLOURS`
+    pub fn set_colour(&self, part: usize, colour: usize) -> Result<(), String> {
+        let background = look::PARTS[look::BACKGROUND];
+        if part == 0 && !self.section(INTERFACE, "colours").contains_key(background) {
+            // Or it would change along with the windows.
+            let now = self.look().colours[look::BACKGROUND];
+            self.set(INTERFACE, "colours", background, look::COLOURS[now].0.to_lowercase().into())?;
+        }
+        self.set(INTERFACE, "colours", look::PARTS[part], look::COLOURS[colour].0.to_lowercase().into())
+    }
+
+    /// `sound`: a number in `look::SOUNDS`
+    pub fn set_sound(&self, sound: usize, percent: u32) -> Result<(), String> {
+        self.set(INTERFACE, "sounds", look::SOUNDS[sound], percent.into())
+    }
+
+    /// The key of an FTPS server's certificate that the user has vouched for
+    pub fn certificate(&self, server: &str) -> Option<String> {
+        self.section(LIBRARY, "certificates").get(server)?.as_str().map(String::from)
+    }
+
+    pub fn set_certificate(&self, server: &str, key: Option<&str>) -> Result<(), String> {
+        self.set(LIBRARY, "certificates", server, key.into())
+    }
+
+    pub fn parameters(&self, shader: &str) -> HashMap<String, f32> {
+        self.section(PARAMETERS, shader).into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect()
+    }
+
+    pub fn set_parameter(&self, shader: &str, key: &str, value: Option<f32>) -> Result<(), String> {
+        self.set(PARAMETERS, shader, key, value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeping() {
+        let s = Settings::new(std::env::temp_dir().join(format!("zanzodo-settings-{}", std::process::id())));
+        assert_eq!((s.shader("nes"), s.options("x").len()), (None, 0));
+        s.set_shader("nes", Some("crt/crt-geom")).unwrap();
+        s.set_parameter("crt/crt-geom", "d", Some(1.5)).unwrap();
+        s.set_multitap("nes", "Spot (USA)", "fourscore").unwrap();
+        assert_eq!((s.multitap("nes", "Spot (USA)").as_deref(), s.multitap("nes", "x")), (Some("fourscore"), None));
+        s.set_option("mesen", "region", Some("PAL")).unwrap();
+        s.set_option("mesen", "speed", Some("1")).unwrap();
+        s.set_option("mesen", "speed", None).unwrap();
+        assert_eq!((s.shader("nes").as_deref(), s.shader("gb")), (Some("crt/crt-geom"), None));
+        assert_eq!((s.parameters("crt/crt-geom")["d"], s.options("mesen")), (1.5, HashMap::from([("region".into(), "PAL".into())])));
+        assert!(s.folders().is_empty() && s.boxes());
+        s.set_folder("/a", true).unwrap();
+        s.set_folder("/b", true).unwrap();
+        s.set_folder("/a", false).unwrap();
+        s.set_boxes(false).unwrap();
+        assert_eq!((s.cache_limits().all, s.certificate("ftps://nas")), (4 << 30, None));
+        s.set_cache(0.5).unwrap();
+        s.set_certificate("ftps://nas", Some("sha256//x")).unwrap();
+        assert_eq!((s.cache_limits().all, s.certificate("ftps://nas").as_deref()), (512 << 20, Some("sha256//x")));
+        assert_eq!((s.small_games(), s.cache_limits()), ((128.0, 4.0), Limits { all: 512 << 20, reserve: 128 << 20, small: 4 << 20 }));
+        s.set_small_games(50.0, 8.0).unwrap();
+        assert_eq!((s.cache_limits().reserve, s.cache_limits().small), (50 << 20, 8 << 20));
+        assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
+        assert_eq!(s.look(), look::DEFAULT);
+        s.set_colour(2, 8).unwrap();
+        s.set_sound(1, 0).unwrap();
+        // A background without a colour of its own has that of the windows, but does not follow it.
+        s.set(INTERFACE, "colours", "base", "red".into()).unwrap();
+        assert_eq!(s.look().colours[..2], [8, 8]);
+        s.set_colour(0, 1).unwrap();
+        assert_eq!(s.look().colours[..2], [1, 8]);
+        s.set(INTERFACE, "colours", "player1", "orange".into()).unwrap();
+        assert_eq!(look::COLOURS[s.look().colours[2]].0, "Fire");
+        s.set_colour(2, 8).unwrap();
+        s.set_colour(look::BACKGROUND, 0).unwrap();
+        s.set_colour(0, 0).unwrap();
+        assert_eq!((s.look().colours[..3].to_vec(), s.look().sounds[..3].to_vec()), (vec![0, 0, 8], vec![100, 0, 100]));
+        assert_eq!((s.folders(), s.boxes()), (vec![PathBuf::from("/b")], false));
+        // For one game: what is not set for it is as usual, and changes go where the value is from.
+        let game = game_key("nes", Path::new("/b/Spot (USA).nes"));
+        s.set_option("mesen", "speed", Some("1")).unwrap();
+        s.set_own_option(&game, "mesen", "region", Some("NTSC")).unwrap();
+        s.set_own_shader(&game, Some(None)).unwrap();
+        let own = Settings { game: Some(game.clone()), ..s.clone() };
+        assert_eq!((own.shader("nes"), own.options("mesen")["region"].as_str(), own.options("mesen")["speed"].as_str()), (None, "NTSC", "1"));
+        own.set_option("mesen", "region", Some("Dendy")).unwrap();
+        own.set_option("mesen", "speed", Some("2")).unwrap();
+        own.set_shader("nes", Some("x")).unwrap();
+        assert_eq!((s.options("mesen")["region"].as_str(), s.options("mesen")["speed"].as_str(), s.shader("nes").as_deref()), ("PAL", "2", Some("crt/crt-geom")));
+        assert_eq!((own.shader("nes").as_deref(), own.options("mesen")["region"].as_str(), s.games().len()), (Some("x"), "Dendy", 1));
+        std::fs::write(&s.path, "broken").unwrap();
+        // Better an error than losing what may be mended
+        assert!(s.set_shader("nes", None).is_err() && s.shader("nes").is_none());
+        std::fs::remove_file(&s.path).unwrap();
+    }
+}

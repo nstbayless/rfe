@@ -1,0 +1,467 @@
+//! What can be done with a game: on its page of big picture mode's main screen, and in the menu
+//! that it has in the desktop window. What there is to choose then is the same for both.
+use crate::fetches;
+use super::*;
+use crate::core::{options_of, CoreOption, Options};
+use crate::cores::{for_system, Progress};
+use crate::home::Line;
+use crate::library::{edited, Entry, EDITS};
+use crate::remote::{is_remote, Address};
+use crate::settings::game_key;
+use crate::warm::Warm;
+use std::sync::Arc;
+
+/// The numbers are known to qt.cpp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum What {
+    Launch = 1,
+    /// Whether it stays here, of one from a server
+    Keep,
+    Core,
+    Settings,
+    Edit,
+    Header,
+    Contents,
+}
+
+impl What {
+    pub fn of(number: c_int) -> Option<What> {
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Header, What::Contents].into_iter().find(|w| *w as c_int == number)
+    }
+}
+
+pub enum Done {
+    Nothing,
+    Edited,
+}
+
+/// Lines without notes
+fn plain(lines: &[(String, String)]) -> Vec<Line> {
+    lines.iter().map(|(name, value)| Line { name: name.clone(), value: value.clone(), note: String::new(), ..Default::default() }).collect()
+}
+
+const USUAL: &str = mark!("Restore defaults");
+
+/// The one after or before this, round the ends. None is one of them: as usual
+fn turned<'a>(all: &[&'a str], now: Option<&str>, up: bool) -> Option<&'a str> {
+    let count = all.len() + 1;
+    let at = now.and_then(|n| all.iter().position(|v| *v == n)).map_or(0, |i| i + 1);
+    let next = (at + if up { 1 } else { count - 1 }) % count;
+    next.checked_sub(1).map(|i| all[i])
+}
+
+/// What became of a download
+pub(super) enum Download {
+    Done,
+    /// In the background
+    GoesOn,
+    Cancelled,
+}
+
+/// Takes note of the end of one.
+fn finish(dirs: &Dirs, settings: &Settings, fetch: fetches::Fetch, end: Result<(), String>) -> Result<(), String> {
+    let warm = Warm::new(dirs, 0);
+    let game = fetch.game.clone();
+    // That may have been wished for when it was just over.
+    let keep = fetch.keep || settings.wanted().contains(&game);
+    fetch.forget();
+    end?;
+    if keep && !warm.is_kept(&game) {
+        warm.keep(&game, true)?;
+    }
+    settings.set_wanted(&game, false)
+}
+
+impl Qt {
+    /// The game that is about to be played: what is set for it alone counts now.
+    pub fn plays(&mut self, key: String) {
+        self.settings.game = Some(key);
+    }
+
+    /// The core that plays a game, if one is there
+    fn core_of(&self, dirs: &Dirs, game: &Entry) -> Option<&'static CoreInfo> {
+        crate::cores::for_game(&self.settings, &game.system, &game_key(&game.system, &game.path), |c| dirs.core_path(c).exists())
+    }
+
+    pub(super) fn game_lines(&self, dirs: &Dirs, game: &Entry) -> Vec<(What, Line)> {
+        let line = |what, name: &str, value: String, note: &str| (what, Line { name: name.into(), value, note: note.into(), ..Default::default() });
+        let (star, first) = if Warm::new(dirs, 0).is_here(&game.path) { ("", "") } else { ("*", t!("* Download required")) };
+        let mut lines = vec![match self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()) {
+            Some(fetch) => line(What::Launch, &format!("{}{star}", t!("Launch")), format!("{:.0}%", fetch.part() * 100.0), t!("* Downloading")),
+            None => line(What::Launch, &format!("{}{star}", t!("Launch")), String::new(), first),
+        }];
+        if is_remote(&game.path) {
+            let on = self.keeps(dirs, &game.path);
+            let note = match (on, star) {
+                (true, "") => t!("Stored permanently"),
+                (true, _) => t!("Stored permanently once downloaded"),
+                (false, "") if Warm::new(dirs, self.cache_limit()).is_too_large(&game.path) => t!("Exceeds the cache size: removed on exit"),
+                (false, "") => t!("Cached: may be removed when the cache is full"),
+                (false, _) => t!("* Downloads now"),
+            };
+            let mut keep = line(What::Keep, &format!("{}{}", t!("Keep"), if on { "" } else { star }), if on { t!("On") } else { t!("Off") }.into(), note);
+            keep.1.turns = true;
+            lines.push(keep);
+        }
+        let core = self.core_of(dirs, game).map_or(t!("Not set"), |c| c.name);
+        lines.push(line(What::Core, t!("Set Core"), core.into(), t!("Emulator core for this game")));
+        lines.push(line(What::Settings, t!("Settings"), String::new(), t!("Settings for this game only")));
+        lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release")));
+        if crate::inspect::has_header(&game.system, &game.path) {
+            lines.push(line(What::Header, t!("Header..."), String::new(), t!("Fields of the ROM or disc header")));
+        }
+        if crate::inspect::has_contents(&game.system, &game.path) {
+            lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
+        }
+        lines
+    }
+
+    pub(super) fn show_game_page(&mut self, dirs: &Dirs) {
+        let Some(game) = self.home.as_ref().and_then(|h| h.selected()).cloned() else { return };
+        let lines = self.game_lines(dirs, &game).into_iter().map(|l| l.1).collect();
+        let part = self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()).map(|f| f.part());
+        if let Some(home) = &mut self.home {
+            home.show_lines(lines, part);
+        }
+    }
+
+    /// Gets a game from its server, before it is played.
+    pub(super) fn download(&mut self, dirs: &Dirs, game: &Path) -> Result<Download, String> {
+        let address = Address::of(game).ok_or(t!("Not a remote game."))?;
+        let mut fetch = match fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
+            Some(fetch) => fetch,
+            None => {
+                // This asks for a password and the like, which the other process could not.
+                if self.connect(&address)?.is_none() {
+                    return Ok(Download::Cancelled);
+                }
+                fetches::start(dirs, game, false)?
+            }
+        };
+        let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
+        self.answers.clear();
+        if let Some(menu) = &mut self.menu {
+            menu.show(&Page { title: &t!("Downloading {name}", name), progress: Some(0.0), alt: Some(t!("download in background")), ..Default::default() });
+        }
+        loop {
+            if self.poll().quit {
+                fetch.cancel();
+                return Ok(Download::Cancelled);
+            }
+            match self.answer() {
+                Some(Answer::Back) => {
+                    fetch.cancel();
+                    return Ok(Download::Cancelled);
+                }
+                Some(Answer::Alt) => return Ok(Download::GoesOn),
+                _ => {}
+            }
+            fetch.look();
+            if let Some(end) = fetch.end.clone() {
+                return finish(dirs, &self.settings, fetch, end).map(|()| Download::Done);
+            }
+            if let Some(menu) = self.menu.as_mut().filter(|_| fetch.total > 0) {
+                menu.progress(&t!("Downloading {name}: {done} of {total} MiB", name, done = format!("{:.1}", fetch.done as f64 / crate::warm::MIB), total = format!("{:.1}", fetch.total as f64 / crate::warm::MIB)), fetch.part() * 100.0);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Looks after those in the background. What there is to say of any that are over
+    pub(super) fn look_after_fetches(&mut self, dirs: &Dirs, games: &[Entry]) -> Vec<String> {
+        let mut news = Vec::new();
+        self.fetching = Vec::new();
+        for fetch in fetches::all(dirs) {
+            let Some(end) = fetch.end.clone() else {
+                self.fetching.push(fetch);
+                continue;
+            };
+            // Those that were only tried again say nothing.
+            let quiet = end.is_err() && self.retried.contains(&fetch.game);
+            let title = games.iter().find(|g| g.path == fetch.game).map_or_else(|| fetch.game.file_name().unwrap_or_default().to_string_lossy().into_owned(), |g| self.title_of(g));
+            let result = finish(dirs, &self.settings, fetch, end);
+            if !quiet {
+                news.push(match result {
+                    Ok(()) => t!("{title}: download complete", title),
+                    Err(e) => t!("{title}: download failed: {e}", title, e),
+                });
+            }
+        }
+        news
+    }
+
+    /// Downloads what is to be kept and is not here yet, one after another. Each is tried once, until
+    /// `retried` is cleared.
+    pub(super) fn fetch_wanted(&mut self, dirs: &Dirs) {
+        if !self.fetching.is_empty() {
+            return;
+        }
+        let Some(game) = self.settings.wanted().into_iter().find(|w| !self.retried.contains(w)) else { return };
+        self.retried.insert(game.clone());
+        let warm = Warm::new(dirs, self.cache_limit());
+        let done = if warm.is_kept(&game) || warm.is_here(&game) && warm.keep(&game, true).is_ok() {
+            self.settings.set_wanted(&game, false)
+        } else {
+            fetches::start(dirs, &game, true).map(|f| self.fetching.push(f))
+        };
+        if let Err(e) = done {
+            eprintln!("zanzodo: {}: {e}", game.display());
+        }
+    }
+
+    /// Is this game kept, or will it be?
+    pub(super) fn keeps(&self, dirs: &Dirs, game: &Path) -> bool {
+        self.fetching.iter().any(|f| f.game == game && f.end.is_none() && f.keep) || Warm::new(dirs, 0).is_kept(game) || self.settings.wanted().iter().any(|w| w == game)
+    }
+
+    /// `game`: as it was recognised, without the user's edits
+    pub(super) fn do_with_game(&mut self, dirs: &Dirs, game: &Entry, what: What) -> Result<Done, String> {
+        match what {
+            What::Launch => Ok(Done::Nothing),
+            What::Keep => self.keep(dirs, &game.path),
+            What::Core => self.set_core(dirs, game).map(|()| Done::Nothing),
+            What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
+            What::Edit => self.edit(game),
+            What::Header => self.show_header(dirs, game).map(|()| Done::Nothing),
+            What::Contents => self.show_contents(dirs, game).map(|()| Done::Nothing),
+        }
+    }
+
+    pub(super) fn title_of(&self, game: &Entry) -> String {
+        edited(vec![game.clone()], &self.settings).pop().map_or(String::new(), |g| g.tags.title)
+    }
+
+    /// In the desktop window, which shows a download until it is over
+    fn keep(&mut self, dirs: &Dirs, game: &Path) -> Result<Done, String> {
+        let warm = Warm::new(dirs, self.cache_limit());
+        if self.keeps(dirs, game) {
+            self.settings.set_wanted(game, false)?;
+            if warm.is_kept(game) {
+                warm.keep(game, false)?;
+            }
+            return Ok(Done::Nothing);
+        }
+        // It stays on, even if that does not work now.
+        self.settings.set_wanted(game, true)?;
+        self.retried.insert(game.into());
+        if self.bring_all(dirs, game)?.is_some() {
+            warm.keep(game, true)?;
+            self.settings.set_wanted(game, false)?;
+        }
+        Ok(Done::Nothing)
+    }
+
+    /// On a game's page, which shows how far a download is
+    pub(super) fn switch_keep(&mut self, dirs: &Dirs, game: &Path) -> Result<(), String> {
+        let warm = Warm::new(dirs, self.cache_limit());
+        let on = !self.keeps(dirs, game);
+        // It stays as it was set, even if the server cannot be reached now.
+        self.settings.set_wanted(game, on)?;
+        self.retried.remove(game);
+        if let Some(fetch) = fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
+            fetch.set_keep(on)?;
+        } else if !on {
+            if warm.is_kept(game) {
+                warm.keep(game, false)?;
+            }
+        } else if warm.is_here(game) && warm.keeps_at_once() {
+            warm.keep(game, true)?;
+            self.settings.set_wanted(game, false)?;
+        } else {
+            fetches::start(dirs, game, true)?;
+        }
+        self.fetching = fetches::all(dirs).into_iter().filter(|f| f.end.is_none()).collect();
+        Ok(())
+    }
+
+    fn set_core(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {
+        let at = self.core_of(dirs, game).map_or("", |c| c.id);
+        match self.pick_core(dirs, &self.title_of(game), "", String::new(), &for_system(&game.system).iter().collect::<Vec<_>>(), at) {
+            Some(core) => self.settings.set_of_game(&game_key(&game.system, &game.path), "core", Some(core.id)),
+            None => Ok(()),
+        }
+    }
+
+    /// Lets the user choose one of these cores, and downloads it if need be. `at`: the id of the one that
+    /// the hand is on at first
+    pub(super) fn pick_core(&mut self, dirs: &Dirs, name: &str, text: &str, mut problem: String, known: &[&'static CoreInfo], at: &str) -> Option<&'static CoreInfo> {
+        let there = |core: &CoreInfo| dirs.core_path(core).exists();
+        let title = format!("{name}\n{}", t!("Select a core"));
+        let mut at = known.iter().position(|c| c.id == at).unwrap_or(0);
+        loop {
+            let lines: Vec<Line> = known.iter().map(|c| Line { name: c.name.into(), value: if there(c) { t!("Installed") } else { t!("Download") }.into(), note: crate::text::of(c.note).into(), ..Default::default() }).collect();
+            at = self.pick_at(&title, text, &problem, &lines, at, false)?.0;
+            let core = *known.get(at)?;
+            if there(core) {
+                return Some(core);
+            }
+            let (progress, dest) = (Arc::new(Progress::default()), dirs.core_path(core));
+            let shared = progress.clone();
+            problem = match self.wait(&t!("Downloading {name}", name = core.name), &progress, move || crate::cores::download(core, &dest, &shared)) {
+                Some(Ok(())) => return Some(core),
+                Some(Err(e)) => t!("Download failed: {e}", e),
+                None if self.closing => return None,
+                None => String::new(),
+            };
+        }
+    }
+
+    /// Like `pick`, from the line `at` on. Whether left or right was pressed is told too: up or down
+    pub(super) fn pick_at(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool) -> Option<(usize, Option<bool>)> {
+        self.answers.clear();
+        let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
+        if let Some(menu) = &mut self.menu {
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), ..Default::default() }).collect();
+            menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, ..Default::default() });
+            menu.point_at(at.min(lines.len().saturating_sub(1)));
+        } else {
+            // There the value is next to the name.
+            let names: Vec<String> = lines.iter().map(|l| if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) }).collect();
+            let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
+            self.show(title, text, problem, items, Some(if self.mono { t!("OK") } else if turns { t!("Next Value") } else { t!("Choose") }));
+            unsafe { zq_turns(turns) };
+            unsafe { zq_mono(self.mono) };
+            unsafe { zq_select(at.min(lines.len().saturating_sub(1)) as c_int) };
+        }
+        loop {
+            let events = self.poll();
+            self.opened = events.open.filter(|_| self.may_open);
+            if events.quit || self.opened.is_some() {
+                return None;
+            }
+            match self.answer() {
+                Some(Answer::Line(n)) => return Some((n, None)),
+                Some(Answer::Turn(n, up)) => return Some((n, Some(up))),
+                Some(Answer::Back) => return None,
+                _ => std::thread::sleep(Duration::from_millis(8)),
+            }
+        }
+    }
+
+    /// The shader and the core's options, for this game alone
+    fn set_up_game(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {
+        let key = game_key(&game.system, &game.path);
+        let core = self.core_of(dirs, game);
+        let (mut options, mut problem) = (Options::default(), String::new());
+        if let Some(core) = core {
+            let asked = self.wait(&t!("Loading {core} options...", core = core.name), &Arc::<Progress>::default(), move || options_of(core.id));
+            match asked {
+                None => return Ok(()),
+                Some(Ok(o)) => options = o,
+                Some(Err(e)) => problem = e,
+            }
+        }
+        let title = self.title_of(game);
+        let name = core.map_or("", |c| c.name);
+        let id = core.map_or("", |c| c.id);
+        options.categories.retain(|c| options.all.iter().any(|o| o.category == c.0));
+        let categories = options.categories.clone();
+        let in_page = |category: Option<&str>| -> Vec<CoreOption> {
+            let belongs = |o: &&CoreOption| match category {
+                Some(c) => o.category == c,
+                None => !categories.iter().any(|k| k.0 == o.category),
+            };
+            options.all.iter().filter(belongs).cloned().collect()
+        };
+        let shaders = self.shaders.list(&game.system);
+        // On which page, and where the hand was on the first
+        let (mut page, mut at, mut first): (Option<String>, usize, usize) = (None, 0, 0);
+        loop {
+            let own = self.settings.own_options(&key, id);
+            let usual = self.settings.options(id);
+            let shown = in_page(page.as_deref());
+            let mut lines: Vec<(String, String)> = Vec::new();
+            if page.is_none() {
+                let called = |id: Option<&str>| id.map_or(t!("None").into(), |id| shaders.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone()));
+                let shader = match self.settings.own_shader(&key) {
+                    Some(own) => called(own.as_deref()),
+                    None => t!("Default ({value})", value = called(self.settings.shader(&game.system).as_deref())),
+                };
+                lines.push((t!("Shader").into(), shader));
+                lines.extend(categories.iter().map(|c| (c.1.clone(), "...".into())));
+            }
+            let before = lines.len();
+            lines.extend(shown.iter().map(|o| {
+                let label = |v: &str| o.values.iter().find(|x| x.0 == v).map_or(v.to_string(), |x| x.1.clone());
+                let value = own.get(&o.key).map_or_else(|| t!("Default ({value})", value = label(usual.get(&o.key).unwrap_or(&o.usual))), |v| label(v));
+                (o.name.clone(), value)
+            }));
+            if page.is_none() {
+                lines.push((USUAL.into(), String::new()));
+            }
+            let subtitle = match &page {
+                None => t!("Settings for this game only").to_string(),
+                Some(c) => categories.iter().find(|k| k.0 == *c).map_or(String::new(), |k| k.1.clone()),
+            };
+            let text = if core.is_none() { t!("Core options require an installed core.") } else if page.is_none() { name } else { "" };
+            let Some((n, turn)) = self.pick_at(&format!("{title}\n{subtitle}"), text, &std::mem::take(&mut problem), &plain(&lines), at, true) else {
+                if self.closing || page.is_none() {
+                    return Ok(());
+                }
+                (page, at) = (None, first);
+                continue;
+            };
+            at = n;
+            let up = turn.unwrap_or(true);
+            let result = if page.is_none() && n == 0 {
+                // "" is no shader.
+                let all: Vec<&str> = std::iter::once("").chain(shaders.iter().map(|s| s.id.as_str())).collect();
+                let now = self.settings.own_shader(&key).map(|s| s.unwrap_or_default());
+                let next = turned(&all, now.as_deref(), up);
+                self.settings.set_own_shader(&key, next.map(|s| Some(s).filter(|s| !s.is_empty())))
+            } else if n < before {
+                if turn.is_none() {
+                    (page, first, at) = (Some(categories[n - 1].0.clone()), n, 0);
+                }
+                Ok(())
+            } else if let Some(o) = shown.get(n - before) {
+                let all: Vec<&str> = o.values.iter().map(|v| v.0.as_str()).collect();
+                self.settings.set_own_option(&key, id, &o.key, turned(&all, own.get(&o.key).map(String::as_str), up))
+            } else if turn.is_none() {
+                own.keys().try_for_each(|o| self.settings.set_own_option(&key, id, o, None)).and_then(|()| self.settings.set_own_shader(&key, None))
+            } else {
+                Ok(())
+            };
+            problem = result.err().unwrap_or_default();
+        }
+    }
+
+    fn edit(&mut self, game: &Entry) -> Result<Done, String> {
+        let key = game_key(&game.system, &game.path);
+        let mut at = 0;
+        let mut changed = false;
+        loop {
+            let now = edited(vec![game.clone()], &self.settings).pop().unwrap_or_default();
+            let mut lines: Vec<(String, String)> = EDITS.iter().map(|e| (crate::text::of(e.1).to_string(), now.shown(e.0))).collect();
+            let own = EDITS.iter().any(|e| self.settings.of_game(&key, e.0).is_some());
+            if own {
+                lines.push((t!("Reset all").into(), String::new()));
+            }
+            let file = game.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let picked = self.pick_at(&format!("{}\n{}", now.tags.title, t!("Metadata")), &file, "", &plain(&lines), at, false);
+            let Some((n, _)) = picked else { return Ok(if changed { Done::Edited } else { Done::Nothing }) };
+            at = n;
+            match EDITS.get(n) {
+                Some((what, name, note)) => {
+                    let Some(text) = self.type_in(name, note, "", Some(&now.shown(what))) else { continue };
+                    let text = text.trim();
+                    // A game without a title could not be told from others.
+                    let same = text == game.shown(what) || *what == "title" && text.is_empty();
+                    self.settings.set_of_game(&key, what, Some(text).filter(|_| !same))?;
+                }
+                None => EDITS.iter().try_for_each(|e| self.settings.set_of_game(&key, e.0, None))?,
+            }
+            changed = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn turning() {
+        let all = ["a", "b"];
+        assert_eq!([None, Some("a"), Some("b"), Some("gone")].map(|n| super::turned(&all, n, true)), [Some("a"), Some("b"), None, Some("a")]);
+        assert_eq!([None, Some("a")].map(|n| super::turned(&all, n, false)), [Some("b"), None]);
+    }
+}

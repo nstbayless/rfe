@@ -1,0 +1,104 @@
+# Pictures of gamepads
+
+All but two of these come from others.
+
+## emulated/
+
+Outlines from RetroArch's "monochrome" menu icons,
+[libretro/retroarch-assets](https://github.com/libretro/retroarch-assets) `src/xmb/monochrome`, by the
+libretro team and contributors, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Changed: turned into plain paths of one size, to be drawn as lines instead of filled shapes.
+
+Two are exceptions, drawn for zanzodo in the same style after public domain photos by Evan-Amos:
+
+- `megadrive6`: [Sega-Genesis-6But-Cont.jpg](https://commons.wikimedia.org/wiki/File:Sega-Genesis-6But-Cont.jpg)
+- `paddle`: [Atari-2600-Paddle-Controller-FR.jpg](https://commons.wikimedia.org/wiki/File:Atari-2600-Paddle-Controller-FR.jpg)
+
+`a2600auto` is RetroArch's `a2600` beside `paddle`.
+
+## host/
+
+- `switchpro`, `steam`, `steamdeck`, `xbox360`, `xboxone`, `ps4`, `ps5`, `joyconpair`, `joyconleft`,
+  `joyconright`, `usb`: [AL2009man/Gamepad-Asset-Pack](https://github.com/AL2009man/Gamepad-Asset-Pack)
+  (commit a6d1113), MIT, see `host/LICENSE-Gamepad-Asset-Pack`. Its author advises against commercial
+  use. Changed: made into PNGs; the single Joy-Cons are cut out of the pair and turned, `usb` is cut
+  out of a connector, the Deck's screen has another colour, `ps4` and `steamdeck` have a grey edge.
+- `nes`, `snes`, `n64`, `gamecube`, `wii`, `genesis`, `saturn`, `dreamcast`, `xbox`, `ps1`, `ps2`, `ps3`,
+  `standard`, `bluetooth`: RetroArch's icons,
+  as above, from `src/xmb/retrosystem` and `src/xmb/monochrome`, CC BY 4.0. Changed: made into PNGs;
+  `genesis`, `saturn`, `xbox`, `ps2` and `ps3` have a grey edge.
+- `steam2`: `controller_steam_new` from [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) 1.5A, CC0
+  (by way of [a mirror](https://github.com/Maaack/Kenney-Input-Prompts), commit 68c6f1b). Changed: made
+  into a PNG, dark with a grey edge.
+- `keyboard`: `input-keyboard` from KDE's [Breeze icons](https://invent.kde.org/frameworks/breeze-icons),
+  LGPL 3 or later. Changed: made into a PNG.
+
+## glyphs/
+
+[PromptFont](https://github.com/Shinmera/promptfont) 1.10 by Yukari "Shinmera" Hafner,
+SIL Open Font License 1.1, see `glyphs/LICENSE.txt`. Unchanged.
+
+`kenney.ttf`: D-pads that are not PlayStation's, and buttons of Steam's and the Xbox 360's gamepads, from the
+fonts in [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) 1.5A, CC0 (by way of
+[a mirror](https://github.com/Maaack/Kenney-Input-Prompts), commit 68c6f1b). Changed: put into one font, with
+other character codes (from U+F100), and in PromptFont's size.
+
+# mappings.json
+
+What the buttons of each gamepad do. `mappings.json` here is built into zanzodo. Your own goes to
+`~/.config/zanzodo/mappings.json` (`$XDG_CONFIG_HOME`), has the same format, and only needs what you
+want different. It is read when zanzodo starts and each time the gamepad screen opens; mistakes in it
+are shown there.
+`zanzodo --mappings` prints everything as it is now, to copy from.
+
+```json
+{
+  "gamepads": {
+    "n64": {
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["Z"] },
+      "mappings": {
+        "megadrive, saturn": [
+          { "name": "grid", "buttons": { "A": "A", "B": "C down", "C": "C right", "X": "B", "Y": "C left", "Z": "C up" } },
+          "transposed"
+        ]
+      }
+    },
+    "ps5": { "base": "xbox360" },
+    "2dc8:3019": { "base": "n64" }
+  }
+}
+```
+
+**Gamepads:** `standard`, `xbox`, `xbox360`, `xboxone`, `ps1`, `ps2`, `ps3`, `ps4`, `ps5`,
+`switchpro`, `joyconleft`, `joyconright`, `joyconpair`, `gamecube`, `steam`, `steamdeck`, `nes`,
+`snes`, `n64`, `wii`, `wiinunchuk`, `wiiclassic`, `wiiupro`, `genesis`, `genesis3`, `saturn`,
+`dreamcast`, or a device's USB vendor and product number, like `2dc8:3019`. With a number, `base`
+also says what kind of gamepad it is, from when it is next plugged in or zanzodo started.
+
+**base:** the gamepad to copy everything from that is not said here. Between gamepads with different
+letters or shapes, a copied button is the one in the same *place*: Xbox's `A` is a PS5's `Cross`.
+
+**ui:** zanzodo's own menus. `confirm`, `cancel`, `finish` (done customizing or
+typing; anywhere else the same as `confirm`) and `alt` (customize, and there clear; held with Start for 5 seconds,
+the pause menu, for which Select goes before the others), and if needed `up`, `down`, `left`, `right`. The first of each is the one shown.
+
+**mappings:** for each system (or several, with commas; `*` is all others) the list to choose from. The
+first is the default. `megadrive3` is for 3-button pads on Mega Drive, Sega CD and 32X; without it they
+use the system's list. Each is one of these:
+
+- `{ "name", "buttons", "warning" }`. `buttons` has the emulated button first and yours second. Of a
+  list, the first that the gamepad has and that is still free is used. `null` is nothing. Whole
+  crosses and sticks work too: `"C": "Right stick"`. Buttons left out are filled in. `warning` is an
+  additional one of your own; most are found by themselves.
+- `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.
+  `"transposed"`: by place, but with bottom and right, and left and top, swapped.
+- `"automatic"`: nominal and positional if both have an A and a B, otherwise standard and transposed.
+
+**positions:** only for gamepads unlike others: which button counts as `bottom`, `right`, `left`,
+`top`, `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `select`, `start`, `D-pad up` and so on.
+
+**Buttons** go by what is printed on them, by one of those places, or by SDL's number for them
+(0 bottom, 1 right, 2 left, 3 top, 4 back, 5 guide, 6 start, 7 and 8 stick clicks, 9 and 10 shoulders,
+11 to 14 D-pad).
+
+A layout changed in the gamepad screen, where a button can also have several of yours, is kept in `layouts.json` and goes before all of this.

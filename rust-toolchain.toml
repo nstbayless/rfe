@@ -1,0 +1,4 @@
+# sdl3-sys needs 1.99 or later.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

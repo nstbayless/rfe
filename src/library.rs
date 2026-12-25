@@ -1,0 +1,989 @@
+//! The user's games: finds them in the folders of settings.json and recognises them with gamechecker,
+//! in the background. What was found out is kept in library.json in the cache folder: a file is only
+//! read again when it has changed, or when there are other databases and it was not certain.
+//! Folders on servers come last. Of large files there only the start and the end are read, and
+//! they are looked at again once there is a copy (src/warm.rs).
+use crate::cores::{self, write_atomic, Dirs};
+use crate::remote::{self, Address, Failure, Server};
+use crate::secrets::Secrets;
+use crate::settings::{game_key, Settings};
+use crate::warm::{Known as InLibrary, Room, Skeleton, Warm};
+use crate::tree::Tags;
+use gamechecker::{names, readers, systems, Checker};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub path: PathBuf,
+    /// Our name for its system
+    pub system: String,
+    pub tags: Tags,
+    /// "USA", "Japan, Rev 1"
+    pub release: String,
+    /// Which disc of a game it is
+    pub disc: Option<u32>,
+    /// Where its box may be found, the best first
+    pub art: Vec<String>,
+    /// The names of its series and licences, and where their badges are
+    pub badges: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct Found {
+    entries: Vec<Entry>,
+    /// Counts the changes to them.
+    version: u64,
+    done: usize,
+    total: usize,
+    /// Which stage it is at, of how many, and how far the listing of its folders is; 1: over
+    stage: (usize, usize),
+    listed: f64,
+    /// `done` and `total` before this stage
+    before: (usize, usize),
+    finished: bool,
+    live: bool,
+    problems: Vec<String>,
+    /// What was done, for who watches
+    log: VecDeque<String>,
+}
+
+/// How far a search is
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Progress {
+    /// Files that were looked at, of so many
+    pub done: usize,
+    pub all: usize,
+    /// Folders are being listed.
+    pub listing: bool,
+    /// Of everything, from 0 to 1. That is no more than a guess.
+    pub part: f64,
+}
+
+impl Progress {
+    pub fn text(&self) -> String {
+        if self.listing || self.all == 0 { t!("Scanning folders…").into() } else { t!("Scanning file {n} of {all}", n = (self.done + 1).min(self.all), all = self.all) }
+    }
+}
+
+/// How much of the bar is for listing a stage's folders
+const LISTING: f64 = 0.1;
+
+impl Found {
+    fn progress(&self) -> Progress {
+        let listing = self.listed < 1.0;
+        let (done, all) = (self.done - self.before.0, self.total - self.before.1);
+        let files = if listing { 0.0 } else if all == 0 { 1.0 } else { done as f64 / all as f64 };
+        let part = (self.stage.0 as f64 + LISTING * self.listed + (1.0 - LISTING) * files) / self.stage.1.max(1) as f64;
+        Progress { done: self.done, all: self.total, listing, part: part.min(1.0) }
+    }
+
+    fn note(&mut self, line: String) {
+        // Nobody may be watching.
+        if self.log.len() >= 200 {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
+    fn problem(&mut self, text: String) {
+        self.note(format!("! {text}"));
+        self.problems.push(text);
+    }
+}
+
+/// The games as the user has edited them
+pub fn edited(mut entries: Vec<Entry>, settings: &Settings) -> Vec<Entry> {
+    let games = settings.games();
+    if games.is_empty() {
+        return entries;
+    }
+    for e in &mut entries {
+        let Some(edits) = games.get(&game_key(&e.system, &e.path)) else { continue };
+        for what in EDITS {
+            if let Some(text) = edits[what.0].as_str() {
+                e.edit(what.0, text);
+            }
+        }
+    }
+    entries
+}
+
+/// What can be edited: as it is called in the settings, on the screen, and what to say about it
+pub const EDITS: [(&str, &str, &str); 5] = [
+    ("title", mark!("Title"), ""),
+    ("series", mark!("Series"), mark!("Comma-separated")),
+    ("licenses", mark!("Licences"), mark!("Comma-separated")),
+    ("publisher", mark!("Publisher"), ""),
+    ("release", mark!("Release"), mark!("e.g. USA, or Japan, Rev 1")),
+];
+
+impl Entry {
+    pub fn shown(&self, what: &str) -> String {
+        match what {
+            "title" => self.tags.title.clone(),
+            "series" => self.tags.series.join(", "),
+            "licenses" => self.tags.licenses.join(", "),
+            "publisher" => self.tags.publisher.clone().unwrap_or_default(),
+            _ => self.release.clone(),
+        }
+    }
+
+    fn edit(&mut self, what: &str, text: &str) {
+        let list = || text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect::<Vec<_>>();
+        match what {
+            "title" => self.tags.title = text.into(),
+            "series" => {
+                self.tags.series = list();
+                let series = self.tags.series.clone();
+                self.tags.subseries.retain(|s| series.contains(&s.0));
+            }
+            "licenses" => self.tags.licenses = list(),
+            "publisher" => self.tags.publisher = Some(text.trim().to_string()).filter(|p| !p.is_empty()),
+            "release" => self.release = text.into(),
+            _ => {}
+        }
+    }
+}
+
+/// When are the folders looked through?
+#[derive(Clone, Copy, PartialEq)]
+pub enum Scan {
+    /// The user waits for it: what is found is shown right away.
+    Asked,
+    /// In the background, and what has changed is told at the end
+    Quiet,
+    /// It was done already since zanzodo was started. (Unless nothing is known yet)
+    Never,
+}
+
+/// A search has got to its end in this process.
+pub static FINISHED: AtomicBool = AtomicBool::new(false);
+/// This variable tells the next process so.
+pub const SCANNED: &str = "ZANZODO_SCANNED";
+
+
+/// Dropping it stops the search.
+pub struct Library {
+    found: Arc<Mutex<Found>>,
+    stop: Arc<AtomicBool>,
+}
+
+/// The format of library.json, and of what is taken from the databases
+const VERSION: u64 = 3;
+/// The list on the screen is brought up to date this often during a search.
+const UPDATE: Duration = Duration::from_secs(2);
+const KEEP: Duration = Duration::from_secs(10);
+
+impl Library {
+    pub fn search(dirs: Dirs, folders: Vec<PathBuf>, scan: Scan) -> Library {
+        let (found, stop) = (Arc::new(Mutex::new(Found::default())), Arc::new(AtomicBool::new(false)));
+        let shared = (found.clone(), stop.clone());
+        std::thread::spawn(move || {
+            run(&dirs, &folders, scan, &shared.0, &shared.1);
+            shared.0.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
+        });
+        Library { found, stop }
+    }
+
+    /// The games, if they are not the same as at `version`, which is then brought up to date.
+    pub fn news(&self, version: &mut u64) -> Option<Vec<Entry>> {
+        let found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        (found.version != *version).then(|| {
+            *version = found.version;
+            found.entries.clone()
+        })
+    }
+
+    /// Is what it finds to be shown right away?
+    pub fn is_live(&self) -> bool {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).live
+    }
+
+    /// What was done since the last call; only the end of it if that was long ago
+    pub fn log(&self) -> Vec<String> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).log.drain(..).collect()
+    }
+
+    /// Has it got to its end?
+    pub fn is_complete(&self) -> bool {
+        !self.stop.load(Relaxed) && self.progress().is_none()
+    }
+
+    /// Ends the search. What it has found stays.
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed);
+    }
+
+    /// What went wrong since the last call
+    pub fn problems(&self) -> Vec<String> {
+        let problems = std::mem::take(&mut self.found.lock().unwrap_or_else(|e| e.into_inner()).problems);
+        problems.iter().for_each(|p| eprintln!("zanzodo: {p}"));
+        problems
+    }
+
+    /// None: it is over
+    pub fn progress(&self) -> Option<Progress> {
+        let found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        (!found.finished).then(|| found.progress())
+    }
+
+    /// The user waits for it now, as if they had asked for it.
+    pub fn watch(&self) {
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).live = true;
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+/// Changes whenever other databases are used.
+fn stamp(dirs: &Dirs) -> String {
+    let dir = dirs.cache.join("databases");
+    let mut all = String::new();
+    for file in ["libretro.sqlite", "retroachievements.sqlite", "retroachievements-hubs.sqlite"] {
+        let of = |p: PathBuf| p.metadata().ok().map(|m| (m.len(), changed(&m)));
+        all += &match of(dir.join(file)) {
+            Some((size, time)) => format!(" {size}-{time}"),
+            // Built in: of this program
+            None => format!(" {}", of(dir.join("bundled").join(file)).map_or(0, |m| m.0)),
+        };
+    }
+    all
+}
+
+fn changed(m: &std::fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// Could this be a game? Only the start of it is looked at, if its name does not rule it out.
+fn candidate(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    let ext = readers::ext_of(&name);
+    ["zip", "7z"].contains(&ext.as_str()) || readers::DISC_EXTS.contains(&ext.as_str()) || systems::by_file(&name, &mut |n| readers::Source::read_at(&readers::FileSrc(path.into()), 0, n)).0.is_some()
+}
+
+/// Playlists stand for the discs they name.
+fn files(folder: &Path, candidate: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = readers::walk_roms(folder, &[]).into_iter().map(|p| folder.join(p)).filter(|p| p.is_file() && candidate(p)).collect();
+    let mut playlists = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(_) if readers::ext_of(&e.file_name().to_string_lossy()) == "m3u" => playlists.push(e.path()),
+                _ => {}
+            }
+        }
+    }
+    let named: HashSet<PathBuf> = playlists.iter().flat_map(|p| in_playlist(p)).collect();
+    playlists.retain(|p| !in_playlist(p).is_empty());
+    all.retain(|p| !named.contains(p));
+    all.extend(playlists);
+    all.sort();
+    all
+}
+
+fn in_playlist(path: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && readers::ext_of(l) != "m3u");
+    lines.map(|l| readers::resolve_ci(path.parent().unwrap_or(Path::new("")), l)).filter(|p| p.is_file()).collect()
+}
+
+/// What the library knows about a game, for `warm::bring`
+pub fn known_of(dirs: &Dirs, path: &Path) -> InLibrary {
+    load(&dirs.cache.join("library.json")).get(path).map_or(InLibrary::default(), |s| InLibrary {
+        signature: Some(s.signature.clone()), arcade: s.entry.as_ref().is_some_and(|e| e.system == "arcade"),
+    })
+}
+
+/// A folder on a server during a search
+struct Remote {
+    address: Address,
+    server: Box<dyn Server>,
+    skeleton: Skeleton,
+    warm: Warm,
+    /// For copies
+    room: Room,
+}
+
+/// A game up to this size is read completely, and its copy kept if there is room.
+const SMALL: u64 = 4_000_000;
+/// Of others this much of the start, where a disc has its name and a cartridge its header, and of
+/// the end, where archives have their list of files. More of it is only read if that was not enough:
+/// a connection may well be a thousand times slower than a disk.
+const ENDS: [(u64, u64); 2] = [(256 << 10, 64 << 10), (2 << 20, 512 << 10)];
+/// So many files of a disc are looked into: a GD-ROM's third is the one with the game.
+const FILES: usize = 5;
+
+type There = Vec<(PathBuf, String)>;
+
+impl Remote {
+    /// With which files there are, and the folders that cannot be read
+    fn walk(dirs: &Dirs, folder: &Path, stop: &AtomicBool, at: &dyn Fn(f64)) -> Result<(Remote, There, Vec<PathBuf>), String> {
+        let address = Address::of(folder).ok_or_else(|| t!("Invalid server address: {folder}", folder = folder.display()))?;
+        let settings = Settings::new(dirs.settings.clone());
+        let failed = |e: Failure| format!("{}: {e}", address.server());
+        let mut server = remote::connect(&address, &Secrets { path: dirs.secrets.clone() }, &settings, None).map_err(|e| e.explain(&address))?;
+        let mut skeleton = Skeleton::new(dirs).map_err(failed)?;
+        let closed = skeleton.list_all(server.as_mut(), &address.path, &|| stop.load(Relaxed), at).map_err(failed)?;
+        let there = files(&skeleton.local(&address.path), &|p| {
+            let name = p.to_string_lossy();
+            let ext = readers::ext_of(&name);
+            ["zip", "7z"].contains(&ext.as_str()) || readers::DISC_EXTS.contains(&ext.as_str()) || systems::could_be_game(&name)
+        });
+        let there = there.iter().filter_map(|p| skeleton.remote(p)).filter_map(|p| Some((address.at(&p).to_path(), skeleton.items.get(&p)?.signature()))).collect();
+        let closed = closed.iter().map(|p| address.at(p).to_path()).collect();
+        let warm = Warm::new(dirs, settings.cache_limits());
+        let room = warm.room();
+        Ok((Remote { address, server, skeleton, warm, room }, there, closed))
+    }
+
+    fn is_warm(&self, path: &Path) -> bool {
+        Address::of(path).is_some_and(|a| self.skeleton.items.get(&a.path).is_some_and(|i| self.warm.has(&a, i)))
+    }
+
+    /// How much there is to a game. The parts are known after `walk`, unless they are elsewhere.
+    fn size(&mut self, path: &Path) -> u64 {
+        let game = Address::of(path).map(|a| a.path).unwrap_or_default();
+        let parts = self.skeleton.parts(self.server.as_mut(), &game).unwrap_or_default();
+        parts.iter().map(|p| self.skeleton.items[p].size).sum()
+    }
+
+    /// As `identify`. With: was it only looked at in part? Err: with whether the connection is gone
+    fn identify(&mut self, checker: &Checker, path: &Path) -> Result<(Option<(Entry, bool)>, bool), Failure> {
+        let game = Address::of(path).map(|a| a.path).unwrap_or_default();
+        let parts = self.skeleton.parts(self.server.as_mut(), &game)?;
+        let item = |p: &String| &self.skeleton.items[p];
+        let place = |p: &String| self.address.at(p);
+        let look = |file: &Path, part: bool| {
+            let found = catch_unwind(AssertUnwindSafe(|| identify(checker, file, part))).unwrap_or_else(|_| Err(t!("invalid data").into()));
+            let found = found.map_err(|text| Failure { lost: false, text })?;
+            Ok((found.map(|(e, exact)| (Entry { path: path.into(), ..e }, exact)), part))
+        };
+        if parts.iter().all(|p| self.warm.has(&place(p), item(p))) {
+            let copies: Vec<_> = parts.iter().map(|p| self.warm.place(&place(p))).map(|f| { let played = f.metadata().and_then(|m| m.accessed()); (f, played) }).collect();
+            let found = look(&copies[0].0, false);
+            // To look at it is not to play it.
+            for (file, played) in copies {
+                if played.is_ok_and(|t| t < UNIX_EPOCH + Duration::from_secs(86400)) {
+                    self.warm.touch(&file, false);
+                }
+            }
+            return found;
+        }
+        let size: u64 = parts.iter().map(|p| item(p).size).sum();
+        let whole = size <= SMALL;
+        let mut found = Ok((None, true));
+        for ends in if whole { vec![None] } else { ENDS.map(Some).to_vec() } {
+            for part in parts.iter().take(if whole { usize::MAX } else { FILES }) {
+                self.skeleton.fill(self.server.as_mut(), part, ends)?;
+                if !whole {
+                    self.skeleton.fill_boot(self.server.as_mut(), part)?;
+                }
+            }
+            found = look(&self.skeleton.local(&game), !whole);
+            if matches!(found, Ok((Some(_), _))) {
+                break;
+            }
+        }
+        let keep = whole && parts.iter().all(|p| self.room.is_for(item(p).size)) && matches!(found, Ok((Some(_), _)));
+        // The game itself last, as in `warm`
+        for part in parts.iter().rev() {
+            let local = self.skeleton.local(part);
+            // Others may need it too, such as a sheet: a copy of the copy.
+            let copy = local.with_extension("copy");
+            if keep && std::fs::copy(&local, &copy).and_then(|_| self.warm.adopt(&copy, &self.warm.place(&place(part)), item(part), false)).is_ok() {
+                self.room.take(self.skeleton.items[part].size);
+            }
+            self.skeleton.clear(part);
+        }
+        found
+    }
+}
+
+/// Which files are there now, and which of the folders cannot be read
+fn walk(folders: &[PathBuf]) -> (There, Vec<PathBuf>) {
+    let (there, missing): (Vec<PathBuf>, Vec<PathBuf>) = folders.iter().cloned().partition(|f| f.read_dir().is_ok());
+    let mut paths: Vec<PathBuf> = there.iter().flat_map(|f| files(f, &candidate)).collect();
+    paths.sort();
+    paths.dedup();
+    let signature = |p: &Path| p.metadata().map(|m| format!("{}-{}", m.len(), changed(&m))).unwrap_or_default();
+    (paths.into_iter().map(|p| { let s = signature(&p); (p, s) }).collect(), missing)
+}
+
+/// The folders in the order in which they are searched: those that are here at once, then each that
+/// the system has from the network, and then those on servers.
+fn stages(folders: &[PathBuf]) -> Vec<Vec<PathBuf>> {
+    let (remote, mut here): (Vec<PathBuf>, Vec<PathBuf>) = folders.iter().cloned().partition(|f| remote::is_remote(f));
+    let far: Vec<PathBuf> = here.extract_if(.., |f| remote::is_network_mount(f)).collect();
+    [here].into_iter().chain(far.into_iter().chain(remote).map(|f| vec![f])).filter(|s| !s.is_empty()).collect()
+}
+
+fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop: &AtomicBool) {
+    let lock = || found.lock().unwrap_or_else(|e| e.into_inner());
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| Warm::tidy(dirs));
+    let store = dirs.cache.join("library.json");
+    let mut known = load(&store);
+    // Those here that cannot be read. (Games on a server are shown even if it is not there now: some
+    // have a copy, and it may be back when one is started.)
+    let missing: Vec<&PathBuf> = folders.iter().filter(|f| !remote::is_remote(f) && f.read_dir().is_err()).collect();
+    let show = |known: &Known| {
+        // In the order of their paths, for it to be the same each time
+        let mut shown: Vec<_> = known.iter().filter(|(p, _)| folders.iter().any(|f| p.starts_with(f)) && !missing.iter().any(|m| p.starts_with(m))).collect();
+        shown.sort_by_key(|f| f.0);
+        // What the user has copied from a server is there twice.
+        let size = |s: &Seen| s.signature.split('-').next().map(String::from);
+        let kept = |path: &Path, seen: &Seen| {
+            let inside = folders.iter().filter(|f| remote::is_remote(f)).find_map(|f| path.strip_prefix(f).ok());
+            inside.is_some_and(|i| folders.iter().filter(|f| !remote::is_remote(f) && !missing.contains(f)).any(|f| known.get(&f.join(i)).is_some_and(|k| k.entry.is_some() && size(k) == size(seen))))
+        };
+        let entries = tidy(shown.into_iter().filter(|(p, s)| !kept(p, s)).filter_map(|f| f.1.entry.clone()).collect());
+        let mut f = lock();
+        if f.entries != entries {
+            f.entries = entries;
+            f.version += 1;
+        }
+    };
+    // What was there the last time is shown at once.
+    show(&known);
+    let nothing_yet = lock().entries.is_empty();
+    if scan == Scan::Never && !nothing_yet {
+        return;
+    }
+    let live = scan == Scan::Asked || nothing_yet;
+    lock().live = live;
+    let before = known.len();
+    known.retain(|p, _| folders.iter().any(|f| p.starts_with(f)));
+    let (mut gone, mut new, mut all, mut again) = (before - known.len(), 0, 0, 0);
+    let mut unsaved = gone > 0;
+    let mut broken: Vec<PathBuf> = Vec::new();
+    let mut databases = None;
+    let stages = stages(folders);
+    let count = stages.len();
+    for (number, stage) in stages.into_iter().enumerate() {
+        {
+            let mut f = lock();
+            (f.stage, f.listed, f.before) = ((number, count), 0.0, (f.done, f.total));
+        }
+        // First what has come and gone. A folder that cannot be read may only be on a disk that is not
+        // connected, so what is known of it is kept.
+        let mut server = None;
+        stage.iter().for_each(|f| lock().note(t!("Scanning {folder}", folder = f.display())));
+        let (there, closed) = if remote::is_remote(&stage[0]) {
+            match Remote::walk(dirs, &stage[0], stop, &|part| lock().listed = part.min(0.99)) {
+                // A disk there may only not be connected. This would forget all of its games.
+                Ok((_, there, _)) if there.is_empty() && known.keys().any(|p| p.starts_with(&stage[0])) => {
+                    lock().problem(t!("{folder} is empty. Its games remain listed.", folder = stage[0].display()));
+                    continue;
+                }
+                Ok((remote, there, closed)) => {
+                    server = Some(remote);
+                    (there, closed)
+                }
+                Err(e) => {
+                    lock().problem(e);
+                    continue;
+                }
+            }
+        } else {
+            let (there, closed) = walk(&stage);
+            closed.iter().for_each(|m| lock().problem(t!("Cannot read games folder: {folder}", folder = m.display())));
+            (there, closed)
+        };
+        if stop.load(Relaxed) {
+            break;
+        }
+        let paths: HashSet<&PathBuf> = there.iter().map(|f| &f.0).collect();
+        let before = known.len();
+        // What the user keeps stays, even if the server has it no more.
+        let warm = Warm::new(dirs, 0);
+        known.retain(|p, _| paths.contains(p) || warm.is_kept(p) || !stage.iter().any(|f| p.starts_with(f)) || closed.iter().any(|m| p.starts_with(m)));
+        gone += before - known.len();
+        let kept_of_before = known.len();
+        unsaved |= before > known.len();
+        if live {
+            show(&known);
+        }
+        let mut wanted: Vec<&(PathBuf, String)> = there.iter().filter(|f| known.get(&f.0).is_none_or(|k| k.signature != f.1)).collect();
+        new += wanted.len();
+        all += there.len();
+        // This unpacks the databases built in, if need be, so it comes before the stamp.
+        let (checker, stamp) = databases.get_or_insert_with(|| (crate::databases::open(dirs), stamp(dirs)));
+        // With other databases, what was not certain may be found now; so it may with all of a file.
+        let better = |path: &Path, k: &Seen| k.databases != *stamp || (k.part && server.as_ref().is_some_and(|s| s.is_warm(path)));
+        let old = wanted.len();
+        wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && !k.exact && better(&f.0, k))));
+        again += wanted.len() - old;
+        if let Some(server) = &mut server {
+            // A hundred cartridges take as long as one disc.
+            wanted.sort_by_cached_key(|f| server.size(&f.0));
+        }
+        {
+            let mut f = lock();
+            (f.total, f.listed) = (f.total + wanted.len(), 1.0);
+        }
+        lock().note(t!("{all} files: {new} new or changed, {gone} removed", all = there.len(), new = wanted.len(), gone = before.saturating_sub(kept_of_before)));
+        let Some(checker) = checker else {
+            lock().problem(t!("Cannot open the game databases. New games cannot be identified.").into());
+            return;
+        };
+        let (mut shown, mut kept) = (Instant::now(), Instant::now());
+        for (path, signature) in wanted {
+            if stop.load(Relaxed) {
+                break;
+            }
+            // A broken file may be more than a reader of some format was made for.
+            let result = match &mut server {
+                Some(server) => server.identify(checker, path),
+                None => catch_unwind(AssertUnwindSafe(|| identify(checker, path, false))).unwrap_or_else(|_| Err(t!("invalid data").into()))
+                    .map(|found| (found, false)).map_err(|text| Failure { lost: false, text }),
+            };
+            let (entry, exact, part) = match result {
+                Ok((Some((entry, exact)), part)) => (Some(entry), exact, part),
+                Ok((None, part)) => (None, false, part),
+                Err(e) if e.lost => {
+                    // The rest is new the next time as well.
+                    lock().problem(format!("{}: {e}", stage[0].display()));
+                    break;
+                }
+                Err(e) => {
+                    lock().note(format!("! {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+                    eprintln!("zanzodo: {}: {e}", path.display());
+                    broken.push(path.clone());
+                    if server.is_some() {
+                        // That may have been the server's fault, so it is tried again the next time.
+                        continue;
+                    }
+                    (None, false, false)
+                }
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            lock().note(match &entry {
+                Some(e) => format!("{name}: {} ({})", e.tags.title, e.tags.console),
+                None => t!("{name}: not identified", name),
+            });
+            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, entry });
+            unsaved = true;
+            lock().done += 1;
+            if live && shown.elapsed() > UPDATE {
+                show(&known);
+                shown = Instant::now();
+            }
+            if kept.elapsed() > KEEP {
+                if let Err(e) = keep(&store, &known) {
+                    eprintln!("zanzodo: {e}");
+                }
+                kept = Instant::now();
+            }
+        }
+        if std::mem::take(&mut unsaved) {
+            if let Err(e) = keep(&store, &known) {
+                lock().problem(t!("Cannot save the game list: {e}", e));
+            }
+        }
+        if stop.load(Relaxed) {
+            break;
+        }
+        // Those on servers may take a while longer.
+        show(&known);
+    }
+    if stop.load(Relaxed) {
+        return;
+    }
+    if unsaved {
+        if let Err(e) = keep(&store, &known) {
+            lock().problem(t!("Cannot save the game list: {e}", e));
+        }
+    }
+    if let Some(first) = broken.first() {
+        let file = first.file_name().unwrap_or_default().to_string_lossy();
+        lock().problem(match broken.len() - 1 {
+            0 => t!("Cannot read {file}", file),
+            more => t!("Cannot read {file} and {more} more", file, more),
+        });
+    }
+    if std::env::var_os("ZANZODO_VERBOSE").is_some() {
+        eprintln!("zanzodo: games: {all} files, {new} new, {again} looked at again, {gone} gone");
+    }
+    show(&known);
+    Warm::new(dirs, Settings::new(dirs.settings.clone()).cache_limits()).clean();
+    FINISHED.store(true, Relaxed);
+}
+
+/// Err: it could not be read. None: it is no game that zanzodo can start. With: was it recognised
+/// by its contents, so that no other databases would know better? `part`: only its ends are there.
+fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry, bool)>, String> {
+    let file = if readers::ext_of(&path.to_string_lossy()) == "m3u" { in_playlist(path).into_iter().next() } else { Some(path.to_path_buf()) };
+    let Some(file) = file else { return Ok(None) };
+    std::fs::File::open(&file).map_err(|e| e.to_string())?;
+    // Other errors are about files that only look like games.
+    let Ok(game) = (if part { checker.identify_part(&file) } else { checker.identify(&file) }) else { return Ok(None) };
+    let Some(system) = game.system.id.clone().filter(|s| !cores::for_system(s).is_empty()) else { return Ok(None) };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let title = game.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| names::title(&names::of_file(&stem)));
+    let disc = game.tags.iter().find_map(|t| t.strip_prefix("Disc ")?.trim().parse().ok());
+    let others = game.tags.iter().filter(|t| !t.starts_with("Disc ") && Some(t.as_str()) != game.region.as_deref() && !is_languages(t));
+    let release: Vec<&str> = game.region.as_deref().into_iter().chain(others.map(String::as_str)).collect();
+    // The series themselves; subseries are in the same list.
+    let of_kind = |kind: &str| game.hub_links.iter().filter(|l| l.kind == kind).collect::<Vec<_>>();
+    let mut series: Vec<String> = of_kind("Series").iter().map(|l| l.name.clone()).collect();
+    if series.is_empty() {
+        series.extend(game.metadata.get("franchise").and_then(Value::as_str).map(String::from));
+    }
+    let mut subseries: Vec<(String, String)> = of_kind("Subseries").iter().flat_map(|l| checker.hubs.series_of(l.id).into_iter().map(|s| (s, l.name.clone()))).collect();
+    // One that the hubs do not have
+    if title.contains("Luigi's Mansion") {
+        subseries.push(("Mario".into(), "Luigi's Mansion".into()));
+        if !series.iter().any(|s| s == "Mario") {
+            series.push("Mario".into());
+        }
+    }
+    let badges = game.hub_links.iter().filter(|l| ["Series", "Subseries", "License"].contains(&l.kind.as_str())).filter_map(|l| Some((l.name.clone(), l.badge.clone()?))).collect();
+    let publisher = game.publishers.first().cloned().or_else(|| game.metadata.get("publisher")?.as_str().map(String::from)).filter(|p| !p.trim().is_empty());
+    let art = checker.artwork(&game).into_iter().find(|a| a.0 == "boxart").map(|a| a.1.into_iter().map(|a| a.url).collect()).unwrap_or_default();
+    let console = systems::name_of(&system);
+    let entry = Entry {
+        path: path.into(), release: release.join(", "), disc, art, badges, system,
+        tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher },
+    };
+    Ok(Some((entry, game.matched_bytes > 0)))
+}
+
+/// "En,Fr,De"
+fn is_languages(tag: &str) -> bool {
+    tag.split([',', '+', '-']).all(|l| matches!(l.trim().as_bytes(), [a, b] if a.is_ascii_uppercase() && b.is_ascii_lowercase()))
+}
+
+/// "Lion King, The" is how databases sort it.
+fn natural(title: &str) -> String {
+    for article in ["The", "A", "An", "Le", "La", "Les", "L'", "Die", "Der", "Das", "El", "Los"] {
+        let marker = format!(", {article}");
+        if let Some(at) = title.find(&marker) {
+            let (first, rest) = (&title[..at], &title[at + marker.len()..]);
+            if rest.is_empty() || rest.starts_with(" - ") || rest.starts_with(':') {
+                return format!("{article}{}{first}{rest}", if article.ends_with('\'') { "" } else { " " });
+            }
+        }
+    }
+    title.into()
+}
+
+/// "Sega Mega Drive / Genesis" is long for a small picture.
+fn short(console: &str) -> &str {
+    console.split(" / ").next().unwrap_or(console).split(" (").next().unwrap_or(console)
+}
+
+/// Only the first disc of a game: the others are not where it starts.
+fn tidy(entries: Vec<Entry>) -> Vec<Entry> {
+    let key = |e: &Entry| (e.system.clone(), e.tags.title.clone(), e.release.clone(), e.path.parent().map(PathBuf::from));
+    let mut first: HashMap<_, u32> = HashMap::new();
+    for e in &entries {
+        if let Some(disc) = e.disc {
+            first.entry(key(e)).and_modify(|d| *d = disc.min(*d)).or_insert(disc);
+        }
+    }
+    entries.into_iter().filter(|e| e.disc.is_none_or(|d| first[&key(e)] == d)).collect()
+}
+
+/// What was found out about a file
+struct Seen {
+    /// Its size and time then
+    signature: String,
+    /// The stamp of those that were asked
+    databases: String,
+    /// It was recognised by its contents.
+    exact: bool,
+    /// Only its ends were looked at, as it is on a server.
+    part: bool,
+    /// None: not a game
+    entry: Option<Entry>,
+}
+
+type Known = HashMap<PathBuf, Seen>;
+
+fn load(store: &Path) -> Known {
+    let Some(all) = std::fs::read(store).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()) else { return Known::new() };
+    if all["version"] != VERSION {
+        return Known::new();
+    }
+    let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect::<Vec<_>>();
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let pairs = |v: &Value| v.as_array().into_iter().flatten().map(|s| (text(&s[0]), text(&s[1]))).collect::<Vec<_>>();
+    all["files"].as_object().into_iter().flatten().map(|(path, file)| {
+        let path = PathBuf::from(path);
+        let g = &file["game"];
+        let entry = g.is_object().then(|| Entry {
+            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]),
+            tags: Tags {
+                title: text(&g["title"]), console: text(&g["console"]), series: strings(&g["series"]), licenses: strings(&g["licenses"]),
+                publisher: g["publisher"].as_str().map(String::from),
+                subseries: pairs(&g["subseries"]),
+            },
+        });
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, entry })
+    }).collect()
+}
+
+/// Names that are not Unicode are looked at anew each time.
+fn keep(store: &Path, known: &Known) -> Result<(), String> {
+    let files: serde_json::Map<String, Value> = known.iter().filter_map(|(path, seen)| {
+        let game = seen.entry.as_ref().map(|e| json!({
+            "system": e.system, "release": e.release, "disc": e.disc, "art": e.art, "badges": e.badges, "title": e.tags.title, "console": e.tags.console, "series": e.tags.series,
+            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher,
+        }));
+        Some((path.to_str()?.to_string(), json!({ "signature": seen.signature, "databases": seen.databases, "exact": seen.exact, "part": seen.part, "game": game })))
+    }).collect();
+    let text = serde_json::to_vec(&json!({ "version": VERSION, "files": files })).unwrap_or_default();
+    write_atomic(store, &text).map_err(|e| format!("{}: {e}", store.display()))
+}
+
+/// Pictures of the games' boxes, from libretro's collection. Dropping it stops the downloads.
+pub struct Boxes {
+    folder: PathBuf,
+    wanted: Option<mpsc::Sender<(PathBuf, Vec<String>)>>,
+    got: mpsc::Receiver<PathBuf>,
+    asked: HashSet<PathBuf>,
+}
+
+/// No box is larger.
+const LARGEST: u64 = 16 << 20;
+
+/// The longest side of a picture that is stored: what a screen 1080 pixels high has room for
+const SIDE: u32 = 400;
+
+/// The same picture for the cache, a few times smaller: the originals are larger, and lossless.
+fn shrink(original: Vec<u8>) -> Vec<u8> {
+    let Ok(picture) = image::load_from_memory(&original) else { return original };
+    let picture = if picture.width().max(picture.height()) > SIDE { picture.resize(SIDE, SIDE, image::imageops::FilterType::CatmullRom) } else { picture }.to_rgba8();
+    let mut small = Vec::new();
+    let written = if picture.pixels().all(|p| p[3] == 255) {
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut small, 88);
+        image::DynamicImage::ImageRgba8(picture).to_rgb8().write_with_encoder(encoder)
+    } else {
+        picture.write_to(&mut std::io::Cursor::new(&mut small), image::ImageFormat::Png)
+    };
+    if written.is_ok() && small.len() < original.len() { small } else { original }
+}
+
+/// Earlier versions kept the originals, as .png.
+fn shrink_all(folder: &Path) {
+    for old in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "png")) {
+        let Ok(original) = std::fs::read(&old) else { continue };
+        if write_atomic(&old.with_extension(""), &shrink(original)).is_ok() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+}
+
+/// One from the cache; what it is shows only in its contents.
+pub fn open_picture(file: &Path) -> Option<image::RgbaImage> {
+    // It may just have been made smaller.
+    let data = std::fs::read(file).or_else(|_| std::fs::read(file.with_extension(""))).ok()?;
+    Some(image::load_from_memory(&data).ok()?.to_rgba8())
+}
+
+impl Boxes {
+    /// Without `download` there are only those that were downloaded before.
+    pub fn new(dirs: &Dirs, download: bool) -> Boxes {
+        let folder = dirs.cache.join("boxes");
+        let (wanted, jobs) = mpsc::channel::<(PathBuf, Vec<String>)>();
+        let (done, got) = mpsc::channel();
+        let old = folder.clone();
+        std::thread::spawn(move || shrink_all(&old));
+        if download {
+            let jobs = Arc::new(Mutex::new(jobs));
+            for _ in 0..3 {
+                let (jobs, done, folder) = (jobs.clone(), done.clone(), folder.clone());
+                std::thread::spawn(move || loop {
+                    let job = jobs.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((file, urls)) = job else { return };
+                    match urls.iter().find_map(|u| fetch(u).transpose()) {
+                        // An empty file: there is none.
+                        result @ (None | Some(Ok(_))) => {
+                            let picture = result.and_then(Result::ok).map(shrink).unwrap_or_default();
+                            let written = std::fs::create_dir_all(&folder).and_then(|()| write_atomic(&file, &picture));
+                            if written.is_ok() && !picture.is_empty() && done.send(file).is_err() {
+                                return;
+                            }
+                        }
+                        Some(Err(e)) => eprintln!("zanzodo: no box: {e}"),
+                    }
+                });
+            }
+        }
+        Boxes { folder, wanted: download.then_some(wanted), got, asked: HashSet::new() }
+    }
+
+    /// The picture's file, if it is there. If not it is asked for.
+    pub fn of(&mut self, entry: &Entry) -> Option<PathBuf> {
+        self.picture(&entry.art)
+    }
+
+    /// The same for one that may be at any of these addresses
+    pub fn picture(&mut self, urls: &[String]) -> Option<PathBuf> {
+        let file = self.folder.join(format!("{:08x}", crc32fast::hash(urls.first()?.as_bytes())));
+        let there = [file.clone(), file.with_extension("png")].into_iter().find_map(|f| Some((f.metadata().ok()?.len(), f)));
+        match there.ok_or(()) {
+            Ok((size, file)) => (size > 0).then_some(file),
+            Err(_) => {
+                if let Some(wanted) = self.wanted.as_ref().filter(|_| self.asked.insert(file.clone())) {
+                    let _ = wanted.send((file, urls.to_vec()));
+                }
+                None
+            }
+        }
+    }
+
+    /// Has any come since the last call?
+    pub fn news(&self) -> bool {
+        self.got.try_iter().count() > 0
+    }
+}
+
+/// Ok(None): there is no such picture.
+fn fetch(url: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut url = url.to_string();
+    for _ in 0..3 {
+        let (status, body) = gamechecker::web::get_prefix(&url, LARGEST).map_err(|e| e.to_string())?;
+        match status {
+            200 if body.starts_with(b"\x89PNG") => return Ok(Some(body)),
+            // A link within the collection comes as the name of the other file.
+            200 if body.len() < 1024 => {
+                let name = String::from_utf8_lossy(&body).trim().to_string();
+                let folder = url.rsplit_once('/').map_or("", |u| u.0);
+                if !name.ends_with(".png") || name.contains('/') {
+                    return Ok(None);
+                }
+                url = format!("{folder}/{}", gamechecker::art::quote(&name));
+            }
+            200 | 404 => return Ok(None),
+            status => return Err(format!("{url}: HTTP {status}")),
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs(root: &Path) -> Dirs {
+        let p = |name: &str| root.join(name);
+        Dirs {
+            cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets"), layouts: p("layouts"), mappings: p("mappings"),
+            settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"),
+        }
+    }
+
+    fn wait(library: &Library) -> Vec<Entry> {
+        while library.progress().is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        library.news(&mut 0).unwrap_or_default()
+    }
+
+    #[test]
+    fn progress_of_all() {
+        let mut f = Found { stage: (0, 2), ..Default::default() };
+        let mut parts = Vec::new();
+        for (stage, listed, before, done, total) in [(0, 0.0, (0, 0), 0, 0), (0, 0.5, (0, 0), 0, 0), (0, 1.0, (0, 0), 0, 4), (0, 1.0, (0, 0), 3, 4), (1, 0.0, (4, 4), 4, 4), (1, 1.0, (4, 4), 5, 6), (1, 1.0, (4, 4), 6, 6)] {
+            (f.stage.0, f.listed, f.before, f.done, f.total) = (stage, listed, before, done, total);
+            parts.push((f.progress().part * 1000.0).round() / 1000.0);
+        }
+        assert_eq!(parts, [0.0, 0.025, 0.05, 0.388, 0.5, 0.775, 1.0]);
+        // Nothing new: that stage is over once it was listed.
+        assert_eq!(Found { stage: (0, 1), listed: 1.0, ..Default::default() }.progress().part, 1.0);
+    }
+
+    #[test]
+    fn small_pictures() {
+        let folder = std::env::temp_dir().join(format!("zanzodo-boxes-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = |alpha: u8| image::RgbaImage::from_fn(500, 700, |x, y| image::Rgba([(x * y % 251) as u8, (x / 2) as u8, (y / 3) as u8, if x < 9 { alpha } else { 255 }]));
+        picture(255).save(folder.join("1.png")).unwrap();
+        picture(0).save(folder.join("2.png")).unwrap();
+        std::fs::write(folder.join("3.png"), "").unwrap();
+        let size = |name: &str| folder.join(name).metadata().unwrap().len();
+        let before = size("1.png") + size("2.png");
+        shrink_all(&folder);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+        assert!(size("1") + size("2") < before / 2 && size("3") == 0);
+        assert!(std::fs::read(folder.join("1")).unwrap().starts_with(&[0xFF, 0xD8]));
+        let clear = open_picture(&folder.join("2")).unwrap();
+        assert_eq!((clear.dimensions(), clear.get_pixel(1, 9)[3]), ((286, 400), 0));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn finding() {
+        let root = std::env::temp_dir().join(format!("zanzodo-library-{}", std::process::id()));
+        let games = root.join("games");
+        std::fs::create_dir_all(games.join("deeper")).unwrap();
+        let mut nes = b"NES\x1a\x10\x10\x40\0\0\0\0\0\0\0\0\0".to_vec();
+        nes.resize(16 + 0x60000, 0xA5);
+        std::fs::write(games.join("deeper/Super Mario Bros. 3 (USA).nes"), &nes).unwrap();
+        nes[100] = 0;
+        std::fs::write(games.join("My Own Game (World).nes"), &nes).unwrap();
+        std::fs::write(games.join("notes.txt"), "not a game").unwrap();
+        std::fs::write(games.join("film.mkv"), "not one either").unwrap();
+        let search = |scan| Library::search(dirs(&root), vec![games.clone()], scan);
+        let library = search(Scan::Quiet);
+        let first = wait(&library);
+        assert!(library.is_live(), "the first time there is nothing else to show");
+        assert_eq!(first.iter().map(|e| (e.tags.title.as_str(), e.system.as_str())).collect::<Vec<_>>(), [("My Own Game", "nes"), ("Super Mario Bros. 3", "nes")]);
+        assert!(first[1].tags.series.contains(&"Mario".to_string()) && first[1].release == "USA" && first[1].art[0].ends_with(".png"), "{:?}", first[1]);
+        // Then everything is known: a wrong entry stays, unless other databases might know better.
+        let store = root.join("cache/library.json");
+        let change = |exact, databases: Option<&str>| {
+            let mut known = load(&store);
+            assert_eq!(known.len(), 2);
+            let mario = known.get_mut(&first[1].path).unwrap();
+            mario.entry.as_mut().unwrap().tags.title = "Changed".into();
+            (mario.exact, mario.databases) = (exact, databases.map_or(mario.databases.clone(), String::from));
+            keep(&store, &known).unwrap();
+        };
+        for (exact, databases, title) in [(false, None, "Changed"), (true, Some("others"), "Changed"), (false, Some("others"), "Super Mario Bros. 3")] {
+            change(exact, databases);
+            let library = search(Scan::Quiet);
+            assert_eq!(wait(&library)[1].tags.title, title);
+            assert!(!library.is_live() && library.problems().is_empty());
+        }
+        // A file that is gone, first without looking
+        std::fs::remove_file(games.join("My Own Game (World).nes")).unwrap();
+        assert_eq!(wait(&search(Scan::Never)).len(), 2);
+        assert_eq!((wait(&search(Scan::Quiet)), load(&store).len()), (first[1..].to_vec(), 1));
+        // A disk that is not connected
+        std::fs::rename(&games, root.join("elsewhere")).unwrap();
+        let library = search(Scan::Quiet);
+        assert_eq!((wait(&library).len(), library.problems().len(), load(&store).len()), (0, 1, 1));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discs() {
+        let entry = |name: &str, disc| Entry { path: format!("/g/{name}").into(), disc, tags: Tags { title: "FF7".into(), ..Default::default() }, ..Default::default() };
+        let all = tidy(vec![entry("1", Some(1)), entry("2", Some(2)), entry("other", None)]);
+        assert_eq!(all.iter().map(|e| e.path.to_str().unwrap()).collect::<Vec<_>>(), ["/g/1", "/g/other"]);
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(natural("Lion King, The"), "The Lion King");
+        assert_eq!(natural("Legend of Zelda, The - A Link to the Past"), "The Legend of Zelda - A Link to the Past");
+        assert_eq!(natural("Me, Theo"), "Me, Theo");
+        assert!(is_languages("En,Fr,De") && !is_languages("USA") && !is_languages("Rev 1"));
+        assert_eq!(short("Sega Mega Drive / Genesis"), "Sega Mega Drive");
+    }
+}

@@ -1,0 +1,1537 @@
+//! Big picture mode's main screen: rows of pictures over a gradient. Left and right go along a row;
+//! a category's own row comes up from below, and the row it is in stays partly in sight at the top.
+//!
+//! Everything with words on it is drawn once, by materia-ui's style sheet in a thread of its own
+//! (`Painter`); what moves is only where these sprites go.
+use crate::artwork::{self, Picture};
+use crate::glyphs::Glyph;
+use crate::library::{Boxes, Entry};
+use crate::menu::{self, Action, Sprite};
+use crate::look;
+use crate::scheme::{self, Scheme};
+use crate::tree::{self, Kind, Node, Tags};
+use crate::warm::{Whereabouts, Warm};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+// All in parts of the window's height
+/// The most a picture takes, across and down
+const TILE: f64 = 0.36;
+const STEP: f64 = 0.41;
+/// How many tiles beyond either edge of the screen are drawn in advance
+const AHEAD: f64 = 6.0;
+/// What is free between a row's last picture and its first, which comes after it, in steps
+const EDGE: f64 = 1.0;
+/// More room on both sides of the selected one
+const GAP: f64 = 0.04;
+/// How much of the background's lower colour the others get
+const TINT: f64 = 0.2;
+/// How much of their own colours they lose before that
+const GREY: f64 = 0.5;
+/// From one row to the next: of the one above, the lower part of its tiles and their names are seen.
+const ROWS: f64 = 0.54;
+const MIDDLE: f64 = 0.5;
+const CAPTION: f64 = 0.09;
+const MARGIN: f64 = 0.06;
+/// On the corner of a selected game that has to be fetched first
+const CLOUD_SIZE: f64 = 0.075;
+/// How far the captions are from the pictures, whose shadow is between them
+const BELOW: f64 = 0.036;
+/// A line of the prompts at the top right
+const CORNER: (f64, f64) = (0.5, 0.075);
+/// From one to the next
+const CORNER_STEP: f64 = 0.09;
+/// The row above is this much less opaque, and out of focus.
+const ABOVE: f64 = 0.25;
+/// A chosen game's page: where its picture goes, where the lines beside it start, how high one is
+const PAGE: f64 = 0.13;
+const LINES: f64 = 0.68;
+const LINE: f64 = 0.06;
+/// The window around them, above the first and below the last
+const AROUND: f64 = 0.016;
+/// The bar for the download of the game on the page, with what is around it
+const PART: f64 = 0.035;
+/// The bar at the bottom
+const SCAN: f64 = 0.016;
+/// How long a warning stays
+const TOAST: Duration = Duration::from_secs(8);
+
+/// How fast things get where they should be: this part of the way is left after a second
+const LEFT: f64 = 1e-6;
+/// The same for the background's colours, which take longer
+const COLOURS_LEFT: f64 = 5e-4;
+/// How many seconds a row takes to come up from below the screen, or to go back there
+const RISE: f64 = 0.32;
+/// The longest that it waits there for its pictures
+const PATIENCE: Duration = Duration::from_millis(250);
+const FADE: f64 = 0.12;
+const FRAME: Duration = Duration::from_millis(12);
+
+struct Item {
+    kind: Kind,
+    name: String,
+    /// Those of what it is in, and its own; it stays the same when more games are found.
+    id: String,
+    children: Vec<usize>,
+    games: Vec<usize>,
+}
+
+/// How far a row has come up from below the screen (0) to the middle (1), with quadratic easing
+#[derive(Clone, Copy, Debug)]
+struct Rise {
+    from: f64,
+    to: f64,
+    /// Up to 1
+    time: f64,
+}
+
+impl Rise {
+    const DONE: Rise = Rise { from: 1.0, to: 1.0, time: 1.0 };
+    const START: Rise = Rise { from: 0.0, to: 1.0, time: 0.0 };
+
+    fn at(&self) -> f64 {
+        self.from + (self.to - self.from) * (1.0 - (1.0 - self.time).powi(2))
+    }
+
+    fn turn(&mut self, to: f64) {
+        if self.to != to {
+            *self = Rise { from: self.at(), to, time: 0.0 };
+        }
+    }
+
+    /// Is it still on its way?
+    fn go_on(&mut self, seconds: f64) -> bool {
+        let moving = self.time < 1.0;
+        self.time = (self.time + seconds / RISE).min(1.0);
+        moving
+    }
+}
+
+struct Level {
+    item: usize,
+    selected: usize,
+    /// Where the highlight is on its way to `selected`
+    cursor: f64,
+    /// How far the row is moved to the left; None: not placed yet
+    scroll: Option<f64>,
+    rise: Rise,
+}
+
+impl Level {
+    fn new(item: usize, selected: usize) -> Level {
+        Level { item, selected, cursor: selected as f64, scroll: None, rise: Rise::DONE }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Tile(String),
+    Caption(String),
+    /// The highlight that goes over a tile
+    Glow(String),
+    /// These two out of focus
+    TileBlur(String),
+    GlowBlur(String),
+    Head,
+    Foot,
+    Message,
+    Settings,
+    Update,
+    Toast,
+    /// In the place of a tile that is not drawn yet
+    Blank,
+    /// On a game that is on a server, or only in the cache
+    Cloud(Whereabouts),
+    /// On a game's page
+    Lines,
+    Note,
+    Path,
+    Scan,
+    Part,
+}
+
+/// A line of a game's page
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub name: String,
+    pub value: String,
+    pub note: String,
+    /// Left and right change the value, as choosing it does.
+    pub turns: bool,
+}
+
+struct Job {
+    key: Key,
+    version: String,
+    what: What,
+}
+
+#[derive(Debug)]
+enum What {
+    Words { html: String, size: (u32, u32), scale: f32 },
+    Tile { picture: Picture, window: bool, blur: bool, side: u32 },
+    Cloud { place: Whereabouts, side: u32 },
+    Blank { side: u32 },
+}
+
+/// What is to be drawn, the last one first
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Job>,
+    /// What is being drawn now: of nothing are two done at once, as the older might be done last.
+    drawing: HashSet<Key>,
+    over: bool,
+}
+
+/// Draws sprites in the background, the newest wish first.
+struct Painter {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    done: mpsc::Receiver<(Key, String, Sprite)>,
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        self.queue().over = true;
+        self.queue.1.notify_all();
+    }
+}
+
+/// The sprites that one job makes
+fn draw(artist: &mut menu::Artist, key: Key, what: What) -> Vec<(Key, Sprite)> {
+    match (what, key) {
+        (What::Words { html, size, scale }, key) => vec![(key, artist.draw(&html, size, scale))],
+        (What::Cloud { place, side }, key) => {
+            let mut window = artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 50.0);
+            artwork::cloud(&mut window, place);
+            vec![(key, window)]
+        }
+        (What::Blank { side }, key) => vec![(key, artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0))],
+        (What::Tile { picture, window, blur, side }, key) => {
+            let window = window.then(|| artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0));
+            let (tile, glow) = artwork::draw(&picture, window, side);
+            let id = if let Key::Tile(id) = &key { id.clone() } else { String::new() };
+            let mut all = Vec::new();
+            if blur {
+                let reach = artwork::blur_reach(side);
+                all.extend([(Key::GlowBlur(id.clone()), artwork::blur(&glow, reach)), (Key::TileBlur(id.clone()), artwork::blur(&tile, reach))]);
+            }
+            all.extend([(Key::Glow(id), glow), (key, tile)]);
+            all
+        }
+    }
+}
+
+impl Painter {
+    fn new() -> Painter {
+        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
+        let (out, done) = mpsc::channel();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+        for _ in 0..threads {
+            let (queue, out): (Arc<(Mutex<Queue>, Condvar)>, _) = (queue.clone(), out.clone());
+            std::thread::spawn(move || {
+                let mut artist = menu::Artist::default();
+                loop {
+                    let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let job = loop {
+                        if q.over {
+                            return;
+                        }
+                        match q.waiting.iter().rposition(|j| !q.drawing.contains(&j.key)) {
+                            Some(i) => break q.waiting.remove(i),
+                            None => q = queue.1.wait(q).unwrap_or_else(|e| e.into_inner()),
+                        }
+                    };
+                    // Older wishes for the same thing would come later, and replace it.
+                    q.waiting.retain(|j| j.key != job.key);
+                    q.drawing.insert(job.key.clone());
+                    drop(q);
+                    let sprites = draw(&mut artist, job.key.clone(), job.what);
+                    for (key, sprite) in sprites {
+                        if out.send((key, job.version.clone(), sprite)).is_err() {
+                            return;
+                        }
+                    }
+                    queue.0.lock().unwrap_or_else(|e| e.into_inner()).drawing.remove(&job.key);
+                    queue.1.notify_all();
+                }
+            });
+        }
+        Painter { queue, done }
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ask(&self, job: Job) {
+        self.queue().waiting.push(job);
+        self.queue.1.notify_one();
+    }
+
+    /// Has these drawn before all others, the last one first.
+    fn prefer(&self, keys: &[Key]) {
+        let mut q = self.queue();
+        for key in keys {
+            if let Some(i) = q.waiting.iter().rposition(|j| j.key == *key) {
+                let job = q.waiting.remove(i);
+                q.waiting.push(job);
+            }
+        }
+    }
+}
+
+/// Both have their colours multiplied by their alpha. `to` is only the rows from `first` on.
+/// `tint`: a colour, and how far `from` is on its way to looking unselected, with `TINT` of it
+fn blit(to: &mut [u8], width: u32, first: i32, from: &Sprite, x: i32, y: i32, alpha: f64, tint: ([f64; 3], f64)) {
+    let much = tint.1.clamp(0.0, 1.0) * TINT;
+    let grey = (tint.1.clamp(0.0, 1.0) * GREY * 256.0) as u32;
+    let keep = 256 - (much * 256.0) as u32;
+    // For alpha it is 255, so that it stays the same.
+    let add = [tint.0[0], tint.0[1], tint.0[2], 255.0].map(|c| (c.clamp(0.0, 255.0) * (256 - keep) as f64 / 255.0).round() as u32);
+    let alpha = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
+    let (w, h, y) = (from.size.0 as i32, from.size.1 as i32, y - first);
+    let height = (to.len() / 4 / width.max(1) as usize) as i32;
+    let (left, right) = ((-x).clamp(0, w), (width as i32 - x).clamp(0, w));
+    if alpha == 0 || left >= right {
+        return;
+    }
+    for row in (-y).clamp(0, h)..(height - y).clamp(0, h) {
+        let start = (((row + y) as usize) * width as usize + (left + x) as usize) * 4;
+        let source = &from.pixels[((row * w + left) * 4) as usize..((row * w + right) * 4) as usize];
+        for (over, under) in source.chunks_exact(4).zip(to[start..].chunks_exact_mut(4)) {
+            if over[3] == 0 {
+                continue;
+            }
+            let through = 256 - (over[3] as u32 * alpha / 255);
+            // As bright as it looks, by Rec. 709
+            let light = (over[0] as u32 * 54 + over[1] as u32 * 183 + over[2] as u32 * 19) >> 8;
+            let greyer = |c: usize| (over[c] as u32 * (256 - grey) + light * grey) >> 8;
+            let own = [greyer(0), greyer(1), greyer(2), over[3] as u32];
+            for c in 0..4 {
+                let over = (own[c] * keep + over[3] as u32 * add[c]) >> 8;
+                under[c] = ((over * alpha + under[c] as u32 * through) >> 8).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// Something that is on the screen: its left and top, how much it is seen, and how much it looks unselected
+type Put = (Key, i32, i32, f64, f64);
+
+/// What came of something pressed
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Nothing,
+    Moved,
+    Opened,
+    Closed,
+    /// A game: what can be done with it should be shown.
+    Chosen,
+    /// This line of its page
+    Line(usize),
+    Settings,
+    /// The new categories are shown now.
+    Updated,
+}
+
+pub struct Home {
+    entries: Vec<Entry>,
+    /// The first is the root.
+    items: Vec<Item>,
+    /// From the root's to the one that is used now
+    levels: Vec<Level>,
+    /// On their way down, out of sight, with how deep they are
+    leaving: Vec<(usize, Level)>,
+    /// When the last row was opened, and whether its pictures are there
+    opened: Instant,
+    ready: bool,
+    /// Pictures of the row that may come next
+    soon: Vec<String>,
+    /// Tiles beyond the edges of the screen
+    ahead: Vec<String>,
+    /// What can be done with the selected game, which is one of them, and whether that is asked now. It
+    /// takes a moment to go.
+    lines: Vec<Line>,
+    line: usize,
+    open: bool,
+    /// Where the game was, and where it will be
+    /// How much of the game on the page is downloaded, while it is
+    part: Option<f64>,
+    /// How far the game is on its way to the side
+    slide: f64,
+    /// Where the lines are: left, top, width, height
+    places: Vec<(f64, f64, f64, f64)>,
+    /// Where the player was the last time, until those games are found again
+    wanted: Option<Vec<String>>,
+    pub boxes: Boxes,
+    /// Copies of games from servers
+    warm: Warm,
+    /// The game that was selected last, where it is, and when that was seen
+    copy: Option<(PathBuf, Whereabouts, Instant)>,
+    /// Games as a search in the background found them, which would change what is on the screen
+    pending: Option<Vec<Entry>>,
+    /// How far the line about them is folded out
+    fold: f64,
+    settings: Option<Glyph>,
+    back: Option<Glyph>,
+    prompts: Vec<(Glyph, &'static str)>,
+    status: String,
+    scan: Option<f64>,
+    message: String,
+    toasts: Vec<(String, Instant)>,
+    painter: Painter,
+    /// With when it first came, and what it was made from
+    sprites: HashMap<Key, (Sprite, Instant, String)>,
+    asked: HashSet<(Key, String)>,
+    size: (u32, u32),
+    background: Vec<u8>,
+    noise: Vec<scheme::Grain>,
+    /// The background's colours, which `painted` has if it is done
+    colours: Scheme,
+    painted: Option<Scheme>,
+    /// Of the badges that were looked at
+    badges: HashMap<PathBuf, Option<Scheme>>,
+    puts: Vec<Put>,
+    pixels: Vec<u8>,
+    drawn: Option<Instant>,
+    /// Something has changed since.
+    stale: bool,
+    /// The tiles as they were drawn last: level, place in its row, left, top, side
+    tiles: Vec<(usize, usize, f64, f64, f64)>,
+}
+
+/// What the tree of these games looks like as a list, which the root is the first of
+fn items(entries: &[Entry]) -> Vec<Item> {
+    let tags: Vec<Tags> = entries.iter().map(|e| e.tags.local()).collect();
+    let mut all = Vec::new();
+    add(&mut all, entries, &tree::build(&tags), "");
+    all
+}
+
+fn add(all: &mut Vec<Item>, entries: &[Entry], node: &Node, parent: &str) -> usize {
+    let name = match node.kind {
+        // Names can be there twice.
+        Kind::Game(i) => entries[i].path.to_string_lossy().into_owned(),
+        kind => format!("{kind:?} {}", node.name),
+    };
+    let (at, id) = (all.len(), format!("{parent}\u{1f}{name}"));
+    all.push(Item { kind: node.kind, name: node.name.clone(), id: id.clone(), children: Vec::new(), games: if node.kind == Kind::Root { Vec::new() } else { node.games() } });
+    let children = node.children.iter().map(|c| add(all, entries, c, &id)).collect();
+    all[at].children = children;
+    at
+}
+
+fn approach(now: &mut f64, to: f64, seconds: f64) -> bool {
+    let before = *now;
+    *now = to + (*now - to) * LEFT.powf(seconds);
+    if (*now - to).abs() < 0.0015 {
+        *now = to;
+    }
+    before != *now
+}
+
+/// How opaque a sharp picture is, and the blurred one over it: together as much as one of them
+/// would be. `part`: how far it is from sharp to blurred
+fn out_of_focus(alpha: f64, part: f64) -> (f64, f64) {
+    let blurred = alpha * part * part * (3.0 - 2.0 * part);
+    (if blurred < 1.0 { (alpha - blurred) / (1.0 - blurred) } else { 0.0 }, blurred)
+}
+
+/// In a row that fits on the screen: how far a picture makes room for the selected one, from -1 to 1,
+/// and how far the highlight is from it. That goes out at one end and comes in at the other.
+fn round_the_ends(place: f64, cursor: f64, count: f64) -> (f64, f64) {
+    let aside = |cursor: f64| (place - cursor).clamp(-1.0, 1.0);
+    let (last, period) = (count - 1.0, count + EDGE);
+    // On the way from one end to the other all of them move over.
+    let (other, part) = if cursor < 0.0 { (cursor + period, -cursor / (1.0 + EDGE)) } else if cursor > last { (cursor - period, (cursor - last) / (1.0 + EDGE)) } else { (cursor, 0.0) };
+    (aside(cursor) + (aside(other) - aside(cursor)) * part.min(1.0), (place - cursor).abs().min((place - other).abs()))
+}
+
+impl Home {
+    pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
+        let mut home = Home {
+            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), boxes, warm, copy: None,
+            pending: None, fold: 0.0, settings: None, back: None, puts: Vec::new(), toasts: Vec::new(),
+            prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
+            size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
+        };
+        home.set_games(Vec::new());
+        home
+    }
+
+    /// The player stays where they are as far as that is still there.
+    pub fn set_games(&mut self, entries: Vec<Entry>) {
+        let place = self.wanted.clone().unwrap_or_else(|| self.place());
+        let before = self.selected().map(|e| e.path.clone());
+        self.items = items(&entries);
+        self.entries = entries;
+        self.pending = None;
+        self.levels = vec![Level::new(0, 0)];
+        for (i, id) in place.iter().enumerate() {
+            let last = self.levels.last_mut().expect("the root's at least");
+            let Some(at) = self.items[last.item].children.iter().position(|c| self.items[*c].id == *id) else { break };
+            (last.selected, last.cursor) = (at, at as f64);
+            let child = self.items[last.item].children[at];
+            if i + 1 == place.len() {
+                self.wanted = None;
+            } else if !self.items[child].children.is_empty() {
+                self.levels.push(Level::new(child, 0));
+            }
+        }
+        (self.leaving, self.stale) = (Vec::new(), true);
+        if self.open {
+            // Its series may have been edited.
+            let now = before;
+            if self.selected().map(|e| &e.path) != now.as_ref() && !now.is_some_and(|p| self.go_to(&p)) {
+                (self.open, self.slide) = (false, 0.0);
+            }
+        }
+    }
+
+    /// Selects a game, wherever it is.
+    fn go_to(&mut self, game: &std::path::Path) -> bool {
+        fn way(items: &[Item], entries: &[Entry], at: usize, game: &std::path::Path) -> Option<Vec<usize>> {
+            items[at].children.iter().enumerate().find_map(|(i, &child)| match items[child].kind {
+                Kind::Game(e) => (entries[e].path == game).then(|| vec![i]),
+                _ => way(items, entries, child, game).map(|mut rest| {
+                    rest.insert(0, i);
+                    rest
+                }),
+            })
+        }
+        let Some(way) = way(&self.items, &self.entries, 0, game) else { return false };
+        let (mut item, mut levels) = (0, Vec::new());
+        for at in way {
+            levels.push(Level { selected: at, cursor: at as f64, ..Level::new(item, 0) });
+            item = self.items[item].children[at];
+        }
+        (self.levels, self.leaving, self.stale) = (levels, Vec::new(), true);
+        true
+    }
+
+    /// Games that nobody waits for: if they change this row or one above it, the player is asked.
+    pub fn offer(&mut self, entries: Vec<Entry>) {
+        let new = items(&entries);
+        let row = |items: &[Item], at: usize| items[at].children.iter().map(|c| items[*c].id.clone()).collect::<Vec<_>>();
+        let mut at = 0;
+        let same = self.levels.iter().all(|level| {
+            // This level's place in the new tree
+            let id = &self.items[level.item].id;
+            if level.item != 0 {
+                let Some(found) = new[at].children.iter().copied().find(|c| new[*c].id == *id) else { return false };
+                at = found;
+            }
+            row(&self.items, level.item) == row(&new, at)
+        });
+        if same || self.is_empty() {
+            self.set_games(entries);
+        } else {
+            (self.pending, self.stale) = (Some(entries), true);
+        }
+    }
+
+    /// Something went wrong that the player should know.
+    pub fn warn(&mut self, text: String) {
+        self.toasts.push((text, Instant::now()));
+        self.stale = true;
+    }
+
+    /// What is selected on each level, to be here again the next time
+    pub fn place(&self) -> Vec<String> {
+        self.levels.iter().filter_map(|l| self.items[l.item].children.get(l.selected)).map(|c| self.items[*c].id.clone()).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// `buttons`: to choose, to go back, for the settings. `status`: what goes on. `scan`: how
+    /// far a search is, up to 1. `message`: instead
+    /// of games
+    pub fn say(&mut self, [accept, back, settings]: [Glyph; 3], status: String, scan: Option<f64>, message: String) {
+        let mut prompts = Vec::new();
+        if !self.is_empty() {
+            prompts.push((accept, t!("Select")));
+        }
+        // While there is something to update, that is what the button is for.
+        if self.open || self.is_deeper() && self.pending.is_none() {
+            prompts.push((back.clone(), t!("Back")));
+        }
+        let (settings, back) = (Some(settings), Some(back));
+        if (&prompts, &status, &message, &settings, &back, scan) != (&self.prompts, &self.status, &self.message, &self.settings, &self.back, self.scan) {
+            (self.prompts, self.status, self.message, self.settings, self.back, self.scan, self.stale) = (prompts, status, message, settings, back, scan, true);
+        }
+    }
+
+    /// The general colour has changed.
+    pub fn repaint(&mut self) {
+        self.sprites.clear();
+        self.asked.clear();
+        // What is still being drawn is in the old one.
+        self.painter = Painter::new();
+        self.stale = true;
+    }
+
+    /// Of the games in the cache, how large each is: its largest file
+    pub fn cached_sizes(&self) -> Vec<u64> {
+        self.entries.iter().filter_map(|e| self.warm.size(&e.path)).collect()
+    }
+
+    /// Something else was on the screen.
+    pub fn show_again(&mut self) {
+        (self.stale, self.drawn) = (true, None);
+    }
+
+    pub fn is_deeper(&self) -> bool {
+        self.levels.len() > 1 || self.open
+    }
+
+    /// The selected game; None: it is a category.
+    pub fn selected(&self) -> Option<&Entry> {
+        let level = self.levels.last()?;
+        match self.items.get(*self.items.get(level.item)?.children.get(level.selected)?)?.kind {
+            Kind::Game(i) => self.entries.get(i),
+            _ => None,
+        }
+    }
+
+    /// What is selected. Consoles and publishers say little without what they are in: "Misc NES (Hudson)"
+    fn heading(&self) -> String {
+        let below = self.levels.last().and_then(|l| self.items[l.item].children.get(l.selected)).copied();
+        self.levels.iter().skip(1).map(|l| l.item).chain(below).fold(String::new(), |before, item| {
+            let Item { kind, name, .. } = &self.items[item];
+            match kind {
+                Kind::Console if !before.is_empty() => format!("{before} {name}"),
+                Kind::Publisher if !before.is_empty() => format!("{before} ({name})"),
+                _ => name.clone(),
+            }
+        })
+    }
+
+    pub fn is_on_page(&self) -> bool {
+        self.open
+    }
+
+    /// Shows what can be done with the selected game, or shows it anew.
+    pub fn show_lines(&mut self, lines: Vec<Line>, part: Option<f64>) {
+        // Still the same one, though it may have lost its star. When that is gone: the first
+        let name = |l: &Line| l.name.trim_end_matches('*').to_string();
+        let before = self.lines.get(self.line).filter(|_| self.open).map(name);
+        self.line = before.and_then(|b| lines.iter().position(|l| name(l) == b)).unwrap_or(0);
+        (self.lines, self.part, self.open, self.stale) = (lines, part, true, true);
+        // It may just have become one that is kept.
+        self.copy = None;
+    }
+
+    fn act_on_page(&mut self, action: Action) -> Outcome {
+        let count = self.lines.len();
+        let under = |x: i32, y: i32, places: &[(f64, f64, f64, f64)]| {
+            let (x, y) = (x as f64, y as f64);
+            places.iter().position(|p| (p.0..p.0 + p.2).contains(&x) && (p.1..p.1 + p.3).contains(&y))
+        };
+        let before = self.line;
+        match action {
+            Action::Up => self.line = (self.line + count - 1) % count.max(1),
+            Action::Down => self.line = (self.line + 1) % count.max(1),
+            Action::Accept | Action::Done if count > 0 => return Outcome::Line(self.line),
+            Action::Hover(x, y) => self.line = under(x as i32, y as i32, &self.places).unwrap_or(self.line),
+            Action::Click(x, y) => {
+                if let Some(line) = under(x as i32, y as i32, &self.places) {
+                    self.line = line;
+                    return Outcome::Line(line);
+                }
+            }
+            Action::Left | Action::Right if self.lines.get(self.line).is_some_and(|l| l.turns) => return Outcome::Line(self.line),
+            Action::Back | Action::Left => {
+                self.open = false;
+                return Outcome::Closed;
+            }
+            _ => {}
+        }
+        if self.line == before { Outcome::Nothing } else { Outcome::Moved }
+    }
+
+    fn current(&mut self) -> &mut Level {
+        self.levels.last_mut().expect("the root's at least")
+    }
+
+    pub fn handle(&mut self, action: Action) -> Outcome {
+        let outcome = self.act(action);
+        if !matches!(outcome, Outcome::Nothing | Outcome::Settings) {
+            // From here on the player decides.
+            (self.wanted, self.stale) = (None, true);
+        }
+        outcome
+    }
+
+    fn act(&mut self, action: Action) -> Outcome {
+        if self.open && !matches!(action, Action::Alt | Action::Type(_)) {
+            return self.act_on_page(action);
+        }
+        let level = self.levels.last().expect("the root's at least");
+        let (count, selected) = (self.items[level.item].children.len(), level.selected);
+        match action {
+            Action::Alt | Action::Type('s' | 'S' | 'c' | 'C') => Outcome::Settings,
+            Action::Left | Action::Right if count > 1 => {
+                let right = action == Action::Right;
+                // Past an end it goes on in the same direction, and the other end comes from there.
+                if selected == if right { count - 1 } else { 0 } {
+                    let round = if right { -1.0 } else { 1.0 } * (count as f64 + EDGE);
+                    let long = self.is_long(count);
+                    let level = self.current();
+                    level.cursor += round;
+                    level.scroll = level.scroll.map(|s| if long { s + round * STEP } else { s });
+                }
+                self.current().selected = (selected + if right { 1 } else { count - 1 }) % count;
+                Outcome::Moved
+            }
+            Action::Accept | Action::Done | Action::Down if count > 0 => {
+                let child = self.items[level.item].children[selected];
+                match self.items[child].kind {
+                    // Down only leads to rows.
+                    Kind::Game(_) if action == Action::Down => Outcome::Nothing,
+                    Kind::Game(_) => Outcome::Chosen,
+                    _ => {
+                        // Back to where they were in it, if it has not gone yet
+                        let depth = self.levels.len();
+                        let back = self.leaving.iter().position(|l| l.0 == depth && l.1.item == child).map(|i| self.leaving.remove(i).1);
+                        let mut level = back.unwrap_or_else(|| Level { rise: Rise { to: 0.0, ..Rise::START }, ..Level::new(child, 0) });
+                        level.rise.turn(1.0);
+                        self.levels.push(level);
+                        (self.opened, self.ready) = (Instant::now(), false);
+                        Outcome::Opened
+                    }
+                }
+            }
+            Action::Back if self.pending.is_some() => {
+                let games = self.pending.take().expect("there are some");
+                self.set_games(games);
+                self.levels = vec![Level::new(0, 0)];
+                Outcome::Updated
+            }
+            Action::Back | Action::Up if self.is_deeper() => {
+                self.leave(self.levels.len() - 1);
+                Outcome::Closed
+            }
+            Action::Click(x, y) => {
+                let (x, y) = (x as f64, y as f64);
+                let Some(&(level, place, ..)) = self.tiles.iter().find(|t| (t.2..t.2 + t.4).contains(&x) && (t.3..t.3 + t.4).contains(&y)) else { return Outcome::Nothing };
+                if level + 1 < self.levels.len() {
+                    self.leave(level + 1);
+                    return Outcome::Closed;
+                }
+                if place == selected {
+                    return self.act(Action::Accept);
+                }
+                self.current().selected = place;
+                Outcome::Moved
+            }
+            _ => Outcome::Nothing,
+        }
+    }
+
+    /// Lets go of the rows from this one on.
+    fn leave(&mut self, first: usize) {
+        for (i, mut level) in self.levels.split_off(first).into_iter().enumerate() {
+            level.rise.turn(0.0);
+            self.leaving.push((first + i, level));
+        }
+    }
+
+    /// How many rows' heights the one at this depth is above where it was opened
+    fn above(&self, depth: usize) -> f64 {
+        let all = || self.levels.iter().enumerate().chain(self.leaving.iter().map(|l| (l.0, &l.1)));
+        let deepest = all().map(|l| l.0).max().unwrap_or(0);
+        (depth + 1..=deepest).map(|d| all().filter(|l| l.0 == d).map(|l| l.1.rise.at()).fold(0.0, f64::max)).sum()
+    }
+
+    /// Does a row of so many not fit on the screen?
+    fn is_long(&self, count: usize) -> bool {
+        let wide = self.size.0 as f64 / self.size.1.max(1) as f64;
+        STEP * count.saturating_sub(1) as f64 + TILE + 2.0 * GAP > wide - 2.0 * MARGIN
+    }
+
+    /// How far a row should be moved: the selected tile is in the middle if there are more than fit.
+    fn target(&self, level: &Level, wide: f64) -> f64 {
+        let last = self.items[level.item].children.len().saturating_sub(1);
+        let width = STEP * last as f64 + TILE;
+        // Those before and after the selected one are further out.
+        let (before, after) = (if level.selected > 0 { GAP } else { 0.0 }, if level.selected < last { GAP } else { 0.0 });
+        if width + 2.0 * GAP <= wide - 2.0 * MARGIN {
+            return (width - wide) / 2.0;
+        }
+        let (least, most) = (-MARGIN - before, width + after + MARGIN - wide);
+        // At an end, a row that only just does not fit may do so after all.
+        if most <= least {
+            return (least + most) / 2.0;
+        }
+        (level.selected as f64 * STEP + TILE / 2.0 - wide / 2.0).clamp(least, most)
+    }
+
+    /// Moves everything on. Is there anything still moving?
+    fn animate(&mut self, seconds: f64) -> bool {
+        let wide = self.size.0 as f64 / self.size.1.max(1) as f64;
+        // A row stays below the screen until its pictures are there: they should not only appear halfway.
+        let waits = !self.ready && self.opened.elapsed() < PATIENCE;
+        let mut moving = false;
+        for level in self.levels.iter_mut().chain(self.leaving.iter_mut().map(|l| &mut l.1)) {
+            moving |= if waits && level.rise.to == 1.0 && level.rise.time == 0.0 { true } else { level.rise.go_on(seconds) };
+        }
+        self.leaving.retain(|l| l.1.rise.time < 1.0);
+        moving |= approach(&mut self.slide, if self.open { 1.0 } else { 0.0 }, seconds);
+        moving |= approach(&mut self.fold, if self.pending.is_some() && !self.open { 1.0 } else { 0.0 }, seconds);
+        let targets: Vec<f64> = self.levels.iter().map(|l| self.target(l, wide)).collect();
+        for (level, target) in self.levels.iter_mut().zip(targets) {
+            moving |= approach(level.scroll.get_or_insert(target), target, seconds);
+            let selected = level.selected as f64;
+            moving |= approach(&mut level.cursor, selected, seconds);
+        }
+        moving | self.recolour(seconds)
+    }
+
+    /// Goes on towards the colours of where the player is. Is it still on its way?
+    fn recolour(&mut self, seconds: f64) -> bool {
+        let to = self.scheme();
+        if self.colours == to {
+            return false;
+        }
+        let left = COLOURS_LEFT.powf(seconds);
+        let mut there = true;
+        for (now, to) in self.colours.iter_mut().flatten().zip(to.iter().flatten()) {
+            *now = to + (*now - to) * left;
+            there &= (*now - to).abs() < 0.6;
+        }
+        if there {
+            self.colours = to;
+        }
+        !there
+    }
+
+    /// The colours for the series or licence that the player is in
+    pub fn scheme(&mut self) -> Scheme {
+        let mut names: Vec<(String, Vec<usize>)> = Vec::new();
+        for level in self.levels.iter().rev() {
+            let item = &self.items[level.item];
+            if !matches!(item.kind, Kind::Series | Kind::Subseries | Kind::License) {
+                continue;
+            }
+            names.push((item.name.clone(), item.games.clone()));
+            // The series may have nothing else, and is not shown then.
+            if item.kind == Kind::Subseries {
+                let tags = self.entries[item.games[0]].tags.local();
+                names.extend(tags.subseries.into_iter().filter(|s| s.1 == item.name).map(|s| (s.0, item.games.clone())));
+            }
+        }
+        for (name, games) in names {
+            let badge = |home: &mut Home| {
+                let file = home.badge(&name, &games)?;
+                *home.badges.entry(file.clone()).or_insert_with(|| scheme::of_picture(&crate::library::open_picture(&file)?))
+            };
+            if let Some(scheme) = scheme::own(&name).or_else(|| badge(self).map(scheme::settled)) {
+                return scheme;
+            }
+        }
+        look::now().scheme()
+    }
+
+    /// The badge of a series or licence that these games are in, if it is there
+    fn badge(&mut self, name: &str, games: &[usize]) -> Option<PathBuf> {
+        let url = games.iter().flat_map(|g| &self.entries[*g].badges).find(|b| tree::local(&b.0).eq_ignore_ascii_case(name))?.1.clone();
+        self.boxes.picture(&[url])
+    }
+
+    fn ask(&mut self, key: Key, what: What) {
+        let version = format!("{what:?}");
+        if self.sprites.get(&key).is_some_and(|s| s.2 == version) || !self.asked.insert((key.clone(), version.clone())) {
+            return;
+        }
+        self.painter.ask(Job { key, version, what });
+    }
+
+    /// `size` in parts of the window's height
+    fn ask_for_words(&mut self, key: Key, html: String, size: (f64, f64)) {
+        let pixels = |part: f64| (part * self.size.1 as f64).round().max(1.0) as u32;
+        let what = What::Words { html, size: (pixels(size.0), pixels(size.1)), scale: menu::scale(self.size) };
+        self.ask(key, what);
+    }
+
+    /// `blur`: can it be in a row above another?
+    fn ask_for_tile(&mut self, item: usize, blur: bool) {
+        let Item { kind, name, id, games, .. } = &self.items[item];
+        let (kind, name, id, games) = (*kind, name.clone(), id.clone(), games.clone());
+        let badge = if matches!(kind, Kind::Series | Kind::Subseries | Kind::License) { self.badge(&name, &games) } else { None };
+        let few = if badge.is_some() { 0 } else { 12 };
+        let mut boxes: Vec<PathBuf> = badge.into_iter().collect();
+        // Not all of a large category's are asked for.
+        for game in games.iter().take(few) {
+            boxes.extend(self.boxes.of(&self.entries[*game]));
+            if boxes.len() == 4 {
+                break;
+            }
+        }
+        let entry = &self.entries[games[0]];
+        let (shape, detail) = match kind {
+            Kind::Game(_) => (entry.system.clone(), [entry.tags.publisher.as_ref().unwrap_or(&entry.tags.console), &entry.release].into_iter().filter(|s| !s.is_empty()).map(|s| menu::escape(s)).collect::<Vec<_>>().join("<br>")),
+            Kind::Console => (format!("console-{}", entry.system), tn!("{n} game", "{n} games", games.len())),
+            _ => ("folder".into(), tn!("{n} game", "{n} games", games.len())),
+        };
+        if kind == Kind::Console && artwork::is_there(&shape) {
+            boxes.clear();
+        }
+        let side = (TILE * self.size.1 as f64).round().max(1.0) as u32;
+        let html = format!(r#"<div class="caption"><div class="name">{}</div><div class="detail">{detail}</div></div>"#, menu::escape(&name));
+        self.ask(Key::Tile(id.clone()), What::Tile { picture: Picture { boxes, shape, title: name }, window: !matches!(kind, Kind::Game(_)), blur, side });
+        self.ask_for_words(Key::Caption(id), html, (STEP + 2.0 * GAP, CAPTION));
+    }
+
+    /// Is it still fading in?
+    fn put(&mut self, key: Key, x: f64, y: f64, alpha: f64) -> bool {
+        self.put_tinted(key, x, y, alpha, 0.0)
+    }
+
+    fn put_tinted(&mut self, key: Key, x: f64, y: f64, alpha: f64, tint: f64) -> bool {
+        let Some((_, since, _)) = self.sprites.get(&key) else { return false };
+        let age = since.elapsed().as_secs_f64() / FADE;
+        self.puts.push((key, x.round() as i32, y.round() as i32, alpha * age.min(1.0), tint));
+        age < 1.0
+    }
+
+    fn whereabouts(&mut self, item: usize) -> Whereabouts {
+        let Kind::Game(game) = self.items[item].kind else { return Whereabouts::Own };
+        let path = &self.entries[game].path;
+        // A search may add copies.
+        match &self.copy {
+            Some((last, here, since)) if last == path && since.elapsed() < Duration::from_secs(1) => *here,
+            _ => {
+                let here = self.warm.whereabouts(path);
+                self.copy = Some((path.clone(), here, Instant::now()));
+                here
+            }
+        }
+    }
+
+    /// The screen as RGBA, when it has to be drawn anew
+    pub fn draw(&mut self, size: (u32, u32)) -> Option<&[u8]> {
+        let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
+        if self.size != size {
+            (self.size, self.noise, self.painted, self.stale) = (size, scheme::noise(size), None, true);
+            self.background.resize(self.noise.len() * 4, 0);
+            self.sprites.clear();
+            self.asked.clear();
+            // Those still being drawn are of the old size.
+            self.painter = Painter::new();
+            self.levels.iter_mut().for_each(|l| l.scroll = None);
+        }
+        for (key, version, sprite) in self.painter.done.try_iter() {
+            // One that only changes does not fade in.
+            let since = self.sprites.get(&key).map_or_else(Instant::now, |s| s.1);
+            if !matches!(key, Key::Glow(_) | Key::GlowBlur(_) | Key::TileBlur(_)) {
+                self.asked.retain(|a| a.0 != key);
+            }
+            self.sprites.insert(key, (sprite, since, version));
+            self.stale = true;
+        }
+        self.stale |= self.boxes.news();
+        let toasts = self.toasts.len();
+        self.toasts.retain(|t| t.1.elapsed() < TOAST);
+        self.stale |= self.toasts.len() != toasts;
+        if !self.stale || self.drawn.is_some_and(|d| d.elapsed() < FRAME) {
+            return None;
+        }
+        // After a rest nothing should jump.
+        let seconds = self.drawn.map_or(0.0, |d| d.elapsed().as_secs_f64()).min(0.034);
+        self.drawn = Some(Instant::now());
+        self.stale = self.animate(seconds);
+        self.paint();
+        Some(&self.pixels)
+    }
+
+    fn paint(&mut self) {
+        let (width, height) = (self.size.0 as f64, self.size.1 as f64);
+        let wide = width / height;
+        self.puts.clear();
+        self.tiles.clear();
+        let mut fading = false;
+        if !self.entries.is_empty() {
+            let heading = self.heading().to_uppercase();
+            // As large as fits: a letter is this wide, in parts of the font's size.
+            let size = ((wide * 800.0 - 80.0) / (heading.chars().count().max(1) as f64 * 0.6)).clamp(18.0, 44.0);
+            self.ask_for_words(Key::Head, format!(r#"<div class="heading" style="font-size: {size:.1}px">{}</div>"#, menu::escape(&heading)), (wide, 0.08));
+            // Below the row above, if there is one
+            fading |= self.put(Key::Head, 0.0, (0.115 + self.above(0).min(1.0) * 0.055) * height, 1.0);
+        } else if !self.message.is_empty() {
+            self.ask_for_words(Key::Message, format!(r#"<div class="message"><div class="mako-window">{}</div></div>"#, self.message), (wide, 0.5));
+            fading |= self.put(Key::Message, 0.0, 0.27 * height, 1.0);
+        }
+        let shown: Vec<(usize, usize, usize, f64, f64, Rise)> = self.levels.iter().enumerate().chain(self.leaving.iter().map(|l| (l.0, &l.1)))
+            .map(|(depth, l)| (depth, l.item, l.selected, l.cursor, l.scroll.unwrap_or_else(|| self.target(l, wide)), l.rise)).collect();
+        let here = self.levels.len() - 1;
+        let slide = self.slide;
+        self.places.clear();
+        self.ready = true;
+        self.ask(Key::Blank, What::Blank { side: (TILE * height).round().max(1.0) as u32 });
+        // Tiles beyond the edges, and those that are seen but not drawn yet
+        let (mut ahead, mut missing): (Vec<(f64, usize, bool)>, Vec<Key>) = Default::default();
+        for (n, (depth, item, selected, cursor, scroll, rise)) in shown.into_iter().enumerate() {
+            let above = self.above(depth);
+            let middle = MIDDLE - TILE / 2.0;
+            // Below the screen, with all that is around a picture
+            let below = 1.0 + TILE * artwork::AROUND + CLOUD_SIZE * 0.25;
+            let top = below + (middle - below) * rise.at() - above * ROWS;
+            if top + TILE + CAPTION < 0.0 {
+                continue;
+            }
+            // How much this is the row above
+            let above = above.clamp(0.0, 1.0);
+            let children = self.items[item].children.clone();
+            let categories = children.iter().any(|c| !self.items[*c].children.is_empty());
+            let (count, long) = (children.len() as f64, self.is_long(children.len()));
+            // The selected one is drawn, and so asked for, last: it lies over the others.
+            let order = (0..children.len()).filter(|i| *i != selected).chain([selected].into_iter().filter(|i| *i < children.len()));
+            // A long row goes on after its end, with the first one again.
+            for (i, round) in order.flat_map(|i| (-2..=2).map(move |r| (i, r))).filter(|r| r.1 == 0 || long) {
+                let place = i as f64 + round as f64 * (count + EDGE);
+                let from_cursor = place - cursor;
+                let (aside, near) = if long { (from_cursor.clamp(-1.0, 1.0), from_cursor.abs()) } else { round_the_ends(place, cursor, count) };
+                let mut left = place * STEP + aside * GAP - scroll;
+                // One that was chosen goes to the side, and all others out of sight.
+                let chosen = n == here && i == selected && round == 0;
+                if chosen {
+                    left += (PAGE - left) * slide;
+                }
+                let child = children[i];
+                let beyond = (left - wide - STEP).max(-2.0 * STEP - left);
+                if beyond > 0.0 {
+                    if beyond < AHEAD * STEP && slide == 0.0 {
+                        ahead.push((beyond, child, categories));
+                    }
+                    continue;
+                }
+                let focus = (1.0 - near).clamp(0.0, 1.0);
+                self.ask_for_tile(child, categories);
+                let age = self.sprites.get(&Key::Tile(self.items[child].id.clone())).map(|s| (s.1.elapsed().as_secs_f64() / FADE).min(1.0));
+                if age.is_none() {
+                    missing.push(Key::Tile(self.items[child].id.clone()));
+                }
+                if n == here {
+                    self.ready &= age.is_some();
+                }
+                let alpha = (1.0 - ABOVE * above) * if chosen { 1.0 } else { 1.0 - slide };
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let tint = 1.0 - focus;
+                let (x, y) = (left * height, top * height);
+                if n <= here {
+                    self.tiles.push((depth, i, x, y, TILE * height));
+                }
+                let id = self.items[child].id.clone();
+                let around = (TILE * height * artwork::AROUND).round();
+                let reach = artwork::blur_reach((TILE * height).round() as u32) as f64;
+                // It gives way to the tile as that fades in.
+                let blank = (1.0 - age.unwrap_or(0.0)) * alpha;
+                if blank > 0.0 {
+                    self.put_tinted(Key::Blank, x, y, blank, tint);
+                }
+                for (sharp, blurred, alpha) in [(Key::Tile(id.clone()), Key::TileBlur(id.clone()), alpha), (Key::Glow(id.clone()), Key::GlowBlur(id.clone()), focus * alpha)] {
+                    let (first, second) = out_of_focus(alpha, above);
+                    if first > 0.0 {
+                        fading |= self.put_tinted(sharp, x - around, y - around, first, tint);
+                    }
+                    if second > 0.0 {
+                        fading |= self.put_tinted(blurred, x - around - reach, y - around - reach, second, tint);
+                    }
+                }
+                let place = if i == selected { self.whereabouts(child) } else { Whereabouts::Own };
+                if place != Whereabouts::Own {
+                    self.ask(Key::Cloud(place), What::Cloud { place, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
+                    fading |= self.put(Key::Cloud(place), x + (TILE - CLOUD_SIZE * 0.75) * height, y - CLOUD_SIZE * 0.25 * height, focus * alpha);
+                }
+                // Only the selected one has its name below, and in the row above the heading is there.
+                if focus > 0.0 && above < 1.0 {
+                    fading |= self.put(Key::Caption(id), x - (STEP + 2.0 * GAP - TILE) / 2.0 * height, y + (TILE + BELOW) * height, focus * alpha * (1.0 - above));
+                }
+            }
+        }
+        ahead.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.ahead = ahead.iter().map(|a| self.items[a.1].id.clone()).collect();
+        for (_, child, categories) in ahead {
+            self.ask_for_tile(child, categories);
+        }
+        self.painter.prefer(&missing);
+        if slide > 0.0 {
+            let width = wide - LINES - PAGE;
+            let count = self.lines.len() as f64;
+            let high = count * LINE + 2.0 * AROUND;
+            let (top, left) = (MIDDLE - high / 2.0, LINES + (1.0 - slide) * 0.12);
+            let mut html = String::from(r#"<div class="options"><div class="mako-window"><div class="mako-list">"#);
+            for (i, line) in self.lines.iter().enumerate() {
+                let selected = if i == self.line { " data-highlighted" } else { "" };
+                html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span><span class="value">{}</span></div>"#, menu::escape(&line.name), if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
+                self.places.push((left * height, (top + AROUND + i as f64 * LINE) * height, width * height, LINE * height));
+            }
+            let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
+            self.ask_for_words(Key::Lines, html + "</div></div></div>", (width, high));
+            fading |= self.put(Key::Lines, left * height, top * height, slide);
+            self.ask_for_words(Key::Note, format!(r#"<div class="note">{note}</div>"#), (width, CAPTION));
+            let mut below = top + high + 0.012;
+            if let Some(part) = self.part {
+                self.ask_for_words(Key::Part, format!(r#"<div class="part"><div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div></div>"#, part * 100.0), (width, PART));
+                fading |= self.put(Key::Part, left * height, below * height, slide);
+                below += PART;
+            }
+            fading |= self.put(Key::Note, left * height, below * height, slide);
+            let path = self.selected().map_or(String::new(), |e| menu::escape(&e.path.to_string_lossy()));
+            self.ask_for_words(Key::Path, format!(r#"<div class="path"><div>{path}</div></div>"#), (wide, 0.075));
+            fading |= self.put(Key::Path, 0.0, 0.85 * height, slide);
+        }
+        if let Some(part) = self.scan {
+            self.ask_for_words(Key::Scan, format!(r#"<div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div>"#, part * 100.0), (wide, SCAN));
+            fading |= self.put(Key::Scan, 0.0, (1.0 - SCAN) * height, 1.0);
+        }
+        let prompts: String = self.prompts.iter().map(|(g, what)| format!(r#"<span class="prompt">{} {what}</span>"#, menu::glyph(g))).collect();
+        self.ask_for_words(Key::Foot, format!(r#"<div class="foot"><div>{prompts}</div><div>{}</div></div>"#, menu::escape(&self.status)), (wide, 0.06));
+        fading |= self.put(Key::Foot, 0.0, 0.93 * height, 1.0);
+
+        let corner = |glyph: &Glyph, what: &str| format!(r#"<div class="corner"><div class="mako-window">{} {what}</div></div>"#, menu::glyph(glyph));
+        let left = (wide - CORNER.0 - 0.03) * height;
+        if let Some(html) = self.back.as_ref().filter(|_| self.fold > 0.0).map(|g| corner(g, t!("Categories updated"))) {
+            self.ask_for_words(Key::Update, html, CORNER);
+            // It comes out from under the line above.
+            fading |= self.put(Key::Update, left, (0.03 + self.fold * CORNER_STEP) * height, self.fold);
+        }
+        if let Some(html) = self.settings.as_ref().map(|g| corner(g, t!("Settings"))) {
+            self.ask_for_words(Key::Settings, html, CORNER);
+            fading |= self.put(Key::Settings, left, 0.03 * height, 1.0);
+        }
+        if let Some((text, _)) = self.toasts.first() {
+            let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
+            self.ask_for_words(Key::Toast, html, (0.8, 0.16));
+            fading |= self.put(Key::Toast, (wide - 0.83) * height, 0.75 * height, 1.0);
+        }
+        self.prepare(wide);
+        self.compose();
+        self.stale |= fading;
+        self.forget();
+    }
+
+    /// Has the pictures drawn that come next if the selected category is opened.
+    fn prepare(&mut self, wide: f64) {
+        let level = &self.levels[self.levels.len() - 1];
+        let child = self.items[level.item].children.get(level.selected).copied();
+        self.soon.clear();
+        // Only at rest: those on the screen come first.
+        let Some(child) = child.filter(|c| self.ready && level.cursor == level.selected as f64 && !self.items[*c].children.is_empty()) else { return };
+        let children = self.items[child].children.clone();
+        let categories = children.iter().any(|c| !self.items[*c].children.is_empty());
+        for next in children.into_iter().take((wide / STEP).ceil() as usize + 1).rev() {
+            self.soon.push(self.items[next].id.clone());
+            self.ask_for_tile(next, categories);
+        }
+    }
+
+    /// Puts it all over the background, in as many strips as there are processors for it.
+    fn compose(&mut self) {
+        let row = self.size.0 as usize * 4;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+        let strip = (self.size.1 as usize).div_ceil(threads).max(1);
+        self.pixels.resize(self.background.len(), 0);
+        let (puts, sprites, size, colours) = (&self.puts, &self.sprites, self.size, self.colours);
+        let repaint = self.painted != Some(colours);
+        self.painted = Some(colours);
+        std::thread::scope(|scope| {
+            let parts = self.pixels.chunks_mut(strip * row).zip(self.background.chunks_mut(strip * row)).zip(self.noise.chunks(strip * row / 4));
+            for (i, ((to, behind), noise)) in parts.enumerate() {
+                scope.spawn(move || {
+                    if repaint {
+                        scheme::paint(behind, noise, &colours);
+                    }
+                    to.copy_from_slice(behind);
+                    for (key, x, y, alpha, tint) in puts {
+                        if let Some((sprite, ..)) = sprites.get(key) {
+                            blit(to, size.0, (i * strip) as i32, sprite, *x, *y, *alpha, (colours[1], *tint));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// Pictures of what is no longer near take a lot of memory.
+    fn forget(&mut self) {
+        const MANY: usize = 260;
+        if self.sprites.len() <= MANY {
+            return;
+        }
+        let shown = self.puts.iter().filter_map(|p| match &p.0 {
+            Key::Tile(id) | Key::TileBlur(id) => Some(id.clone()),
+            _ => None,
+        });
+        let near: HashSet<String> = shown.chain(self.soon.iter().chain(&self.ahead).cloned()).collect();
+        self.sprites.retain(|key, _| !matches!(key, Key::Tile(id) | Key::Glow(id) | Key::TileBlur(id) | Key::GlowBlur(id) | Key::Caption(id) if !near.contains(id)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheme::BLUE;
+    use crate::tree::tests::game;
+
+    fn dirs() -> crate::cores::Dirs {
+        let p = PathBuf::new;
+        crate::cores::Dirs {
+            cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: "/nonexistent".into(), kept: p(),
+        }
+    }
+
+    fn boxes() -> Boxes {
+        Boxes::new(&dirs(), false)
+    }
+
+    /// Mario (3 games), then Misc with NES (4) and SNES (4)
+    fn entries() -> Vec<Entry> {
+        let entry = |title: String, console: &str, series: &[&str]| {
+            let tags = Tags { series: series.iter().map(|s| s.to_string()).collect(), ..game(&title, console) };
+            Entry { path: format!("/games/{title}").into(), tags, ..Default::default() }
+        };
+        let mut all: Vec<_> = (1..=3).map(|i| entry(format!("Mario {i}"), "NES", &["Mario"])).collect();
+        all.extend((1..=4).map(|i| entry(format!("N{i}"), "NES", &[])));
+        all.extend((1..=4).map(|i| entry(format!("S{i}"), "SNES", &[])));
+        all
+    }
+
+    fn home() -> Home {
+        let mut home = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        home.set_games(entries());
+        home
+    }
+
+    #[test]
+    fn rows_that_only_just_fit() {
+        let h = home();
+        let (last, item) = (h.items[0].children.len() - 1, 0);
+        for selected in 0..=last {
+            for wide in 50..300 {
+                let level = Level::new(item, selected);
+                assert!(h.target(&level, wide as f64 / 100.0).is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn going_through_the_tree() {
+        use Action::{Accept, Back, Down, Left, Right};
+        let mut h = home();
+        assert_eq!((h.handle(Back), h.handle(Right), h.handle(Accept)), (Outcome::Nothing, Outcome::Moved, Outcome::Opened));
+        assert_eq!((h.handle(Left), h.handle(Down), h.handle(Down)), (Outcome::Moved, Outcome::Opened, Outcome::Nothing)); // round the end, to SNES
+        h.handle(Right);
+        // More games, and it is still S2.
+        let mut more = entries();
+        more.insert(0, Entry { path: "/games/A".into(), tags: game("A", "SNES"), ..Default::default() });
+        h.set_games(more);
+        assert_eq!((h.levels.len(), h.levels[2].selected), (3, 2));
+        assert_eq!((h.handle(Accept), h.selected().unwrap().path.as_path()), (Outcome::Chosen, std::path::Path::new("/games/S2")));
+        // Its page, which stays with it when it is edited
+        h.show_lines(vec![Line::default()], None);
+        let all = h.entries.clone();
+        let mut edited = all.clone();
+        let game = edited.iter_mut().find(|e| e.path.ends_with("S2")).unwrap();
+        (game.tags.series, game.tags.title) = (vec!["Alpha".into()], "Zz".into());
+        h.set_games(edited);
+        assert_eq!((h.is_on_page(), h.selected().unwrap().path.as_path()), (true, std::path::Path::new("/games/S2")));
+        h.set_games(all);
+        assert_eq!((h.handle(Back), h.selected().unwrap().path.as_path()), (Outcome::Closed, std::path::Path::new("/games/S2")));
+        h.show_lines(["Launch", "Set Core"].map(|n| Line { name: n.into(), ..Default::default() }).to_vec(), None);
+        assert_eq!((h.handle(Action::Up), h.handle(Accept), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Line(1), Outcome::Moved, Outcome::Line(0)));
+        h.show_lines(vec![Line { name: "Keep".into(), turns: true, ..Default::default() }], None);
+        assert_eq!((h.handle(Left), h.handle(Right)), (Outcome::Line(0), Outcome::Line(0)));
+        h.show_lines(vec![Line::default()], None);
+        assert_eq!((h.handle(Right), h.is_deeper(), h.handle(Back), h.levels.len()), (Outcome::Nothing, true, Outcome::Closed, 3));
+        // The next time it is where it was, even if the games come late.
+        let mut again = Home::new(boxes(), Warm::new(&dirs(), 0), h.place());
+        again.set_games(entries()[..9].to_vec());
+        again.set_games(entries());
+        assert_eq!(again.handle(Accept), Outcome::Chosen);
+        assert_eq!((again.handle(Back), again.handle(Accept), again.handle(Accept)), (Outcome::Closed, Outcome::Opened, Outcome::Chosen));
+        assert_eq!(h.handle(Action::Alt), Outcome::Settings);
+    }
+
+    fn settle(h: &mut Home, size: (u32, u32)) -> Vec<u8> {
+        let (started, mut last, mut quiet) = (Instant::now(), Vec::new(), Instant::now());
+        while quiet.elapsed() < Duration::from_millis(400) && started.elapsed() < Duration::from_secs(20) {
+            if let Some(p) = h.draw(size) {
+                last = p.to_vec();
+                quiet = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        last
+    }
+
+    #[test]
+    fn leaves_while_the_row_above_moves() {
+        let size = (640, 360);
+        let mut h = home();
+        settle(&mut h, size);
+        let with_rows = (0..h.items[0].children.len()).find(|c| !h.items[h.items[0].children[*c]].children.is_empty()).unwrap();
+        (h.levels[0].selected, h.levels[0].cursor) = (with_rows, with_rows as f64);
+        assert_eq!(h.handle(Action::Down), Outcome::Opened);
+        settle(&mut h, size);
+        let since = Instant::now();
+        assert_eq!(h.handle(Action::Up), Outcome::Closed);
+        // Both ways, before it is gone
+        assert_eq!([h.handle(Action::Right), h.handle(Action::Left), h.handle(Action::Right)], [Outcome::Moved, Outcome::Moved, Outcome::Moved]);
+        let mut tops = Vec::new();
+        while !h.leaving.is_empty() {
+            assert!(tops.len() < 500);
+            let id = h.items[h.items[h.leaving[0].1.item].children[0]].id.clone();
+            if h.draw(size).is_some() && !h.leaving.is_empty() {
+                let top = h.puts.iter().find(|p| p.0 == Key::Tile(id.clone())).map(|p| p.2);
+                // On a busy system the last frame may come when it is below the screen.
+                assert!(top.is_some() || since.elapsed().as_secs_f64() > RISE * 0.8, "it is still seen");
+                tops.push(top.unwrap_or(size.1 as _));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(tops.len() > 4 && tops.windows(2).all(|w| w[1] >= w[0]) && *tops.last().unwrap() > 300, "{tops:?}");
+    }
+
+    #[test]
+    fn never_an_empty_place() {
+        let size = (640, 360);
+        let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        h.set_games((0..40).map(|i| Entry { tags: game(&format!("Game {i:02}"), "SNES"), path: format!("/{i}").into(), system: "snes".into(), ..Default::default() }).collect());
+        while !h.sprites.contains_key(&Key::Blank) {
+            h.draw(size);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Whatever is not drawn yet has something in its place.
+        h.stale = true;
+        std::thread::sleep(FRAME);
+        h.draw(size);
+        let there = |h: &Home| h.puts.iter().filter(|p| matches!(p.0, Key::Tile(_) | Key::Blank)).count();
+        assert!(there(&h) >= h.tiles.len() && h.tiles.len() > 3, "{} {}", there(&h), h.tiles.len());
+        // At rest those beyond the edges are drawn too, and nothing stands in for any.
+        settle(&mut h, size);
+        assert!(h.ahead.len() >= 6 && h.ahead.iter().all(|id| h.sprites.contains_key(&Key::Tile(id.clone()))), "{:?}", h.ahead);
+        h.stale = true;
+        std::thread::sleep(FRAME);
+        h.draw(size);
+        assert!(h.puts.iter().all(|p| p.0 != Key::Blank));
+    }
+
+    #[test]
+    fn blur_comes_smoothly() {
+        let mut before = 0.0;
+        for i in 0..=100 {
+            let part = i as f64 / 100.0;
+            let alpha = 1.0 - ABOVE * part;
+            let (sharp, blurred) = out_of_focus(alpha, part);
+            assert!((blurred + sharp * (1.0 - blurred) - alpha).abs() < 1e-9);
+            // What is seen of it
+            assert!((0.0..0.02).contains(&(blurred / alpha - before)), "{part}: {before} to {}", blurred / alpha);
+            before = blurred / alpha;
+        }
+        assert_eq!((before, out_of_focus(1.0, 0.0), out_of_focus(1.0, 1.0)), (1.0, (1.0, 0.0), (0.0, 1.0)));
+    }
+
+    #[test]
+    fn rows_move() {
+        let size = (1280, 720);
+        let mut h = home();
+        let first = settle(&mut h, size);
+        assert_eq!(first.len(), 1280 * 720 * 4);
+        assert!(h.leaving.is_empty() && h.draw(size).is_none(), "it does not come to rest");
+        let y = h.tiles[0].3;
+        assert!((y + h.tiles[0].4 / 2.0 - 360.0).abs() < 1.0);
+        // A click on the selected one, which is drawn last
+        let t = *h.tiles.last().unwrap();
+        assert_eq!(h.handle(Action::Click(t.2 as i32 + 9, t.3 as i32 + 9)), Outcome::Opened);
+        settle(&mut h, size);
+        let above: Vec<_> = h.tiles.iter().filter(|t| t.0 == 0).collect();
+        assert!(above.iter().all(|t| t.3 < 0.0 && t.3 + t.4 > 60.0), "partly in sight: {above:?}");
+        assert!((h.tiles.iter().find(|t| t.0 == 1).unwrap().3 - y).abs() < 1.0);
+        let t = *above[0];
+        assert_eq!(h.handle(Action::Click(t.2 as i32 + 9, 9)), Outcome::Closed);
+    }
+
+    #[test]
+    fn rows_come_from_below() {
+        let size = (1280, 720);
+        let mut h = home();
+        let started = Instant::now();
+        // The next row's pictures are drawn in advance.
+        while h.soon.is_empty() || !h.soon.iter().all(|id| h.sprites.contains_key(&Key::Tile(id.clone()))) {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            h.draw(size);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        h.handle(Action::Accept);
+        // Where the new row's first picture is, frame by frame
+        let top = |h: &mut Home| {
+            let mut all = Vec::new();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(3) {
+                if h.draw(size).is_some() {
+                    let id = h.items[h.items[1].children[0]].id.clone();
+                    all.extend(h.puts.iter().find(|p| p.0 == Key::Tile(id.clone())).map(|p| p.2));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            all
+        };
+        let up = top(&mut h);
+        assert!(up[0] >= 719 && up.windows(2).all(|w| w[1] <= w[0]) && up.len() > 8, "{up:?}");
+        assert!(*up.last().unwrap() < 250);
+        h.handle(Action::Back);
+        let down = top(&mut h);
+        assert!(down.windows(2).all(|w| w[1] >= w[0]) && *down.last().unwrap() > 640 && h.leaving.is_empty(), "{down:?}");
+        // Two at once, and one opened again on its way
+        for a in [Action::Accept, Action::Back, Action::Accept] {
+            h.handle(a);
+        }
+        assert_eq!((h.levels.len(), h.leaving.len()), (2, 0));
+    }
+
+    #[test]
+    fn past_the_end() {
+        let mut h = home();
+        // A long row, of 11 games
+        let all: Vec<_> = (0..11).map(|i| Entry { path: format!("/g/{i}").into(), tags: game(&format!("G{i:02}"), "NES"), ..Default::default() }).collect();
+        h.set_games(all);
+        let size = (1280, 720);
+        settle(&mut h, size);
+        while h.items[h.levels.last().unwrap().item].children.len() < 11 {
+            h.handle(Action::Accept);
+            settle(&mut h, size);
+        }
+        let level = |h: &Home| (h.levels.last().unwrap().selected, h.levels.last().unwrap().cursor, h.levels.last().unwrap().scroll.unwrap());
+        h.handle(Action::Left);
+        let (selected, cursor, before) = level(&h);
+        assert!(selected == 10 && cursor == 12.0);
+        // It only ever goes to the left.
+        let mut last = before;
+        for _ in 0..200 {
+            h.animate(0.016);
+            let now = level(&h).2;
+            assert!(now <= last);
+            last = now;
+        }
+        assert_eq!(level(&h).1, 10.0);
+        h.handle(Action::Right);
+        let mut last = level(&h).2;
+        assert!(last < 0.0 && level(&h).1 == -2.0);
+        for _ in 0..200 {
+            h.animate(0.016);
+            assert!(level(&h).2 >= last);
+            last = level(&h).2;
+        }
+        assert_eq!(level(&h).1, 0.0);
+    }
+
+    #[test]
+    fn past_the_end_of_a_short_row() {
+        // Nothing jumps at the ends, and when the highlight is sent round.
+        for (from, to) in [(-2.0, 0.0), (0.0, 3.0), (3.0, 5.0)] {
+            for place in 0..4 {
+                let at = |c: f64| round_the_ends(place as f64, c, 4.0);
+                for i in 0..200 {
+                    let c = from + (to - from) * i as f64 / 200.0;
+                    let (a, b) = (at(c), at(c + (to - from) / 200.0));
+                    assert!((a.0 - b.0).abs() < 0.05 && (a.1.min(1.0) - b.1.min(1.0)).abs() < 0.05, "{place} {c}: {a:?} {b:?}");
+                }
+                assert!((at(3.0).0 - at(-2.0).0).abs() < 1e-9 && (at(0.0).0 - at(5.0).0).abs() < 1e-9);
+                assert_eq!((at(3.0).1.min(1.0), at(0.0).1.min(1.0)), (at(-2.0).1.min(1.0), at(5.0).1.min(1.0)));
+            }
+        }
+    }
+
+    #[test]
+    fn headings() {
+        let mut h = home();
+        assert_eq!(h.heading(), "Mario");
+        h.handle(Action::Accept);
+        assert_eq!(h.heading(), "Mario 1");
+        h.handle(Action::Back);
+        h.handle(Action::Right);
+        assert_eq!(h.heading(), "Misc");
+        h.handle(Action::Accept);
+        assert_eq!(h.heading(), "Misc NES");
+        h.handle(Action::Accept);
+        assert_eq!(h.heading(), "N1");
+        // Publishers are in a console
+        let publisher = h.items.len();
+        h.items.push(Item { kind: Kind::Publisher, name: "Hudson".into(), id: "x".into(), children: Vec::new(), games: Vec::new() });
+        let nes = h.levels.last().unwrap().item;
+        h.items[nes].children = vec![publisher];
+        assert_eq!(h.heading(), "Misc NES (Hudson)");
+    }
+
+    #[test]
+    fn colours_of_a_series() {
+        let mut h = home();
+        assert_eq!(h.scheme(), BLUE);
+        h.handle(Action::Accept);
+        assert_eq!(Some(h.scheme()), scheme::own("Mario"));
+        assert!(h.recolour(0.1) && h.colours != BLUE);
+        while h.recolour(0.1) {}
+        assert_eq!(Some(h.colours), scheme::own("Mario"));
+        for a in [Action::Back, Action::Right, Action::Accept] {
+            h.handle(a);
+        }
+        assert_eq!(h.scheme(), BLUE, "Misc");
+    }
+
+    #[test]
+    fn cut_off_at_the_edges() {
+        let sprite = Sprite { size: (4, 4), pixels: vec![255; 64] };
+        let mut to = vec![0; 5 * 5 * 4];
+        for (x, y) in [(-2, -2), (3, 3), (-9, 0), (0, 9)] {
+            blit(&mut to, 5, 0, &sprite, x, y, 1.0, ([0.0; 3], 0.0));
+        }
+        assert_eq!(to.chunks(4).filter(|p| p[0] > 250).count(), 8);
+        // The last two rows
+        let mut strip = vec![0; 5 * 2 * 4];
+        blit(&mut strip, 5, 3, &sprite, 3, 3, 1.0, ([0.0; 3], 0.0));
+        assert_eq!(strip, to[60..]);
+        // White with a fifth of red is still opaque.
+        blit(&mut to, 5, 0, &sprite, 0, 0, 1.0, ([255.0, 0.0, 0.0], 1.0));
+        assert!(to[0] >= 254 && (200..=206).contains(&to[1]) && to[3] >= 254, "{:?}", &to[..4]);
+        // Red is halfway to a grey, but no more.
+        let red = Sprite { size: (1, 1), pixels: vec![255, 0, 0, 255] };
+        blit(&mut to, 5, 0, &red, 0, 0, 1.0, ([0.0; 3], 1.0));
+        assert!((115..130).contains(&to[0]) && (18..25).contains(&to[1]) && to[1] == to[2], "{:?}", &to[..4]);
+    }
+
+    #[test]
+    fn found_in_the_background() {
+        use Action::{Accept, Back};
+        let mut h = home();
+        let with = |title: &str, console: &str| {
+            let mut all = entries();
+            all.push(Entry { path: format!("/games/{title}").into(), tags: game(title, console), ..Default::default() });
+            all
+        };
+        // Deeper than what is on the screen: it is just there.
+        h.offer(with("N5", "NES"));
+        assert!(h.pending.is_none() && h.entries.len() == 12);
+        h.set_games(entries());
+        // A game beside those on the screen: only when the player wants it, and then from the top
+        for a in [Action::Right, Accept, Accept] {
+            h.handle(a);
+        }
+        h.offer(with("N5", "NES"));
+        assert!(h.pending.is_some() && h.entries.len() == 11 && h.levels.len() == 3);
+        assert_eq!(h.handle(Action::Up), Outcome::Closed);
+        assert_eq!((h.handle(Back), h.levels.len(), h.entries.len(), h.levels[0].selected), (Outcome::Updated, 1, 12, 0));
+        assert_eq!(h.handle(Back), Outcome::Nothing);
+        // The row that the player is in is gone.
+        h.handle(Action::Right);
+        h.handle(Accept);
+        h.offer(entries()[..3].to_vec());
+        assert!(h.pending.is_some());
+    }
+}

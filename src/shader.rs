@@ -1,0 +1,703 @@
+//! Shaders in RetroArch's GLSL format: a preset (.glslp) names the passes that a picture goes
+//! through, each a .glsl file. Some come with zanzodo (assets/shaders), and the user can add more.
+use glow::HasContext;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+include!(concat!(env!("OUT_DIR"), "/shaders.rs")); // BUILT_IN: &[(&str, &[u8])]
+
+/// Of shaders: those that come with zanzodo, their names, and what they look like
+const NAMES: &[(&str, &str, &str)] = &[
+    ("crt/newpixie-crt", "NewPixie CRT", mark!("Old TV: interference, rolling lines, ghosting")),
+    ("crt/crt-geom", "CRT Geom", mark!("Curved CRT with scanlines")),
+    ("crt/crt-lottes", "CRT Lottes", mark!("Arcade CRT with mask and glow")),
+    ("crt/crt-hyllian", "CRT Hyllian", mark!("Sharp, flat professional monitor")),
+    ("crt/crt-easymode", "CRT Easymode", mark!("Flat, neutral TV")),
+    ("crt/crt-aperture", "CRT Aperture", mark!("Trinitron-style aperture grille")),
+    ("crt/crt-caligari", "CRT Caligari", mark!("Soft, round phosphor dots")),
+    ("crt/crt-pi", "CRT Pi", mark!("Scanlines, low GPU load")),
+    ("crt/zfast-crt", "zfast CRT", mark!("Fastest")),
+    ("handheld/gameboy", "Game Boy", mark!("Original Game Boy LCD with shadows")),
+    ("handheld/sameboy-lcd", "SameBoy LCD", mark!("Colour LCD subpixels")),
+    ("handheld/lcd3x", "LCD 3x", mark!("RGB stripes")),
+    ("handheld/lcd1x", "LCD 1x", mark!("Pixel grid")),
+    ("handheld/lcd1x_nds", mark!("LCD 1x, DS colours"), mark!("Pixel grid, DS colours")),
+    ("handheld/lcd1x_psp", mark!("LCD 1x, PSP colours"), mark!("Pixel grid, PSP colours")),
+    ("handheld/dot", mark!("Dot matrix"), mark!("Round, glowing dots")),
+    ("handheld/zfast-lcd", "zfast LCD", mark!("Fastest")),
+];
+
+/// A shader to choose
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// Its preset's path, without the extension
+    pub id: String,
+    pub name: String,
+    pub about: String,
+}
+
+/// Where shaders come from: what is built in, and the user's folder, which goes first.
+#[derive(Clone)]
+pub struct Library {
+    pub folder: PathBuf,
+}
+
+/// Does its screen have pixels one can see, instead of a tube?
+pub fn has_lcd(system: &str) -> bool {
+    matches!(system, "gb" | "gba" | "nds" | "3ds" | "pokemini" | "gg" | "lynx" | "ngp" | "ws" | "psp")
+}
+
+impl Library {
+    /// Those that suit the system come first: LCDs for handhelds, tubes for the rest, and among
+    /// the LCDs the system's own.
+    pub fn list(&self, system: &str) -> Vec<Entry> {
+        let mut all: Vec<Entry> = NAMES.iter().map(|(id, name, about)| Entry { id: id.to_string(), name: crate::text::shown(name), about: crate::text::of(about).into() }).collect();
+        let own = match system {
+            "gb" => "handheld/gameboy",
+            "gba" => "handheld/sameboy-lcd",
+            "nds" | "3ds" => "handheld/lcd1x_nds",
+            "psp" => "handheld/lcd1x_psp",
+            _ => "",
+        };
+        all.sort_by_key(|e| (e.id.starts_with("handheld/") != has_lcd(system), e.id != own));
+        let mut found = Vec::new();
+        self.search(PathBuf::new(), 0, &mut found);
+        found.sort();
+        found.retain(|id| !all.iter().any(|e| e.id == *id));
+        // The user went to the trouble of adding them.
+        let mut mine: Vec<Entry> = found.into_iter().map(|id| Entry { name: id.clone(), id, about: t!("From shaders folder").into() }).collect();
+        mine.append(&mut all);
+        mine
+    }
+
+    fn search(&self, inside: PathBuf, depth: usize, found: &mut Vec<String>) {
+        let Ok(files) = std::fs::read_dir(self.folder.join(&inside)) else { return };
+        for file in files.flatten() {
+            let path = inside.join(file.file_name());
+            if file.path().is_dir() {
+                if depth < 6 {
+                    self.search(path, depth + 1, found);
+                }
+            } else if path.extension().is_some_and(|e| e == "glslp") {
+                found.extend(path.with_extension("").to_str().map(String::from));
+            }
+        }
+    }
+
+    fn read(&self, path: &str) -> Result<Cow<'static, [u8]>, String> {
+        let file = self.folder.join(path);
+        if file.is_file() {
+            return std::fs::read(&file).map(Cow::Owned).map_err(|e| format!("{}: {e}", file.display()));
+        }
+        BUILT_IN.iter().find(|f| f.0 == path).map(|f| Cow::Borrowed(f.1)).ok_or_else(|| t!("{path} not found", path))
+    }
+
+    fn text(&self, path: &str) -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&self.read(path)?).into_owned())
+    }
+
+    /// Reads a preset and everything it names.
+    pub fn load(&self, id: &str) -> Result<Preset, String> {
+        let file = format!("{id}.glslp");
+        let settings = settings(&self.text(&file)?);
+        let get = |key: String| settings.get(&key).map(String::as_str).filter(|v| !v.is_empty());
+        let yes = |key: String| get(key).map(|v| matches!(v, "true" | "1"));
+        let count: usize = get("shaders".into()).and_then(|n| n.parse().ok()).filter(|n| (1..=32).contains(n)).ok_or(t!("no shader passes"))?;
+        let mut preset = Preset { passes: Vec::new(), images: Vec::new(), parameters: Vec::new() };
+        for i in 0..count {
+            let source = self.text(&beside(&file, get(format!("shader{i}")).ok_or_else(|| t!("{path} not found", path = format!("shader{i}")))?))?;
+            let scale = |axis: &str| -> Option<Scale> {
+                let kind = get(format!("scale_type_{axis}{i}")).or(get(format!("scale_type{i}")));
+                let by = get(format!("scale_{axis}{i}")).or(get(format!("scale{i}"))).and_then(|v| v.parse::<f32>().ok());
+                Some(match kind {
+                    Some("viewport") => Scale::Viewport(by.unwrap_or(1.0)),
+                    Some("absolute") => Scale::Absolute(by.unwrap_or(1.0) as u32),
+                    Some(_) => Scale::Source(by.unwrap_or(1.0)),
+                    None => Scale::Source(by?),
+                })
+            };
+            for line in source.lines() {
+                if let Some(p) = Parameter::parse(line).filter(|p| !preset.parameters.iter().any(|o| o.id == p.id)) {
+                    preset.parameters.push(p);
+                }
+            }
+            preset.passes.push(Pass {
+                source, scale: (scale("x"), scale("y")), linear: yes(format!("filter_linear{i}")).unwrap_or(false),
+                mipmaps: yes(format!("mipmap_input{i}")).unwrap_or(false), wrap: Wrap::parse(get(format!("wrap_mode{i}"))),
+                srgb: yes(format!("srgb_framebuffer{i}")).unwrap_or(false), float: yes(format!("float_framebuffer{i}")).unwrap_or(false),
+                alias: get(format!("alias{i}")).unwrap_or("").into(), count_mod: get(format!("frame_count_mod{i}")).and_then(|v| v.parse().ok()).unwrap_or(0),
+                feedback: get("feedback_pass".into()).and_then(|v| v.parse().ok()) == Some(i),
+            });
+        }
+        for name in get("textures".into()).unwrap_or("").split(';').map(str::trim).filter(|n| !n.is_empty()) {
+            let path = beside(&file, get(name.into()).ok_or_else(|| t!("texture {name} not found", name))?);
+            let picture = image::load_from_memory(&self.read(&path)?).map_err(|e| format!("{path}: {e}"))?.into_rgba8();
+            preset.images.push(Image {
+                name: name.into(), size: picture.dimensions(), rgba: picture.into_raw(), linear: yes(format!("{name}_linear")).unwrap_or(false),
+                mipmaps: yes(format!("{name}_mipmap")).unwrap_or(false), wrap: Wrap::parse(get(format!("{name}_wrap_mode"))),
+            });
+        }
+        for p in &mut preset.parameters {
+            if let Some(value) = get(p.id.clone()).and_then(|v| v.parse().ok()) {
+                (p.usual, p.value) = (value, value);
+            }
+        }
+        Ok(preset)
+    }
+}
+
+/// `key = "value"` lines
+fn settings(text: &str) -> HashMap<String, String> {
+    text.lines().filter_map(|line| {
+        let line = line.trim();
+        let (key, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
+        let value = value.trim();
+        let value = match value.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or(""),
+            None => value.split(['#', ' ', '\t']).next().unwrap_or(""),
+        };
+        Some((key.trim().to_string(), value.to_string()))
+    }).collect()
+}
+
+/// `path` as seen from the folder that `file` is in
+fn beside(file: &str, path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut parts: Vec<&str> = file.split('/').collect();
+    parts.pop();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scale {
+    /// Of what goes in
+    Source(f32),
+    /// Of the picture on the screen
+    Viewport(f32),
+    Absolute(u32),
+}
+
+impl Scale {
+    fn of(self, source: u32, viewport: u32) -> u32 {
+        let size = match self {
+            Scale::Source(by) => source as f32 * by,
+            Scale::Viewport(by) => viewport as f32 * by,
+            Scale::Absolute(size) => size as f32,
+        };
+        (size.round() as u32).clamp(1, 8192)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wrap {
+    Border,
+    Edge,
+    Repeat,
+    Mirror,
+}
+
+impl Wrap {
+    fn parse(name: Option<&str>) -> Wrap {
+        match name {
+            Some("clamp_to_edge") => Wrap::Edge,
+            Some("repeat") => Wrap::Repeat,
+            Some("mirrored_repeat") => Wrap::Mirror,
+            _ => Wrap::Border,
+        }
+    }
+}
+
+struct Pass {
+    source: String,
+    /// None: not said
+    scale: (Option<Scale>, Option<Scale>),
+    /// These three are about what goes in.
+    linear: bool,
+    mipmaps: bool,
+    wrap: Wrap,
+    srgb: bool,
+    float: bool,
+    alias: String,
+    count_mod: u32,
+    /// Later passes and frames see its last output.
+    feedback: bool,
+}
+
+struct Image {
+    name: String,
+    size: (u32, u32),
+    rgba: Vec<u8>,
+    linear: bool,
+    mipmaps: bool,
+    wrap: Wrap,
+}
+
+/// Something about a shader that can be changed
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parameter {
+    pub id: String,
+    pub name: String,
+    /// What it starts as
+    pub usual: f32,
+    pub least: f32,
+    pub most: f32,
+    pub step: f32,
+    pub value: f32,
+}
+
+impl Parameter {
+    /// `#pragma parameter ID "Name" usual least most step`
+    fn parse(line: &str) -> Option<Parameter> {
+        let rest = line.trim_start().strip_prefix("#pragma")?.trim_start().strip_prefix("parameter")?;
+        let (id, rest) = rest.split_once('"')?;
+        let (name, numbers) = rest.split_once('"')?;
+        let n: Vec<f32> = numbers.split_whitespace().map_while(|n| n.trim_end_matches('f').parse().ok()).collect();
+        let (usual, least, most) = (*n.first()?, *n.get(1)?, *n.get(2)?);
+        let step = n.get(3).copied().filter(|s| *s > 0.0).unwrap_or(((most - least) / 20.0).max(0.001));
+        Some(Parameter { id: id.trim().into(), name: name.trim().into(), usual, least, most, step, value: usual })
+    }
+
+    /// Only a heading?
+    pub fn is_label(&self) -> bool {
+        self.least >= self.most
+    }
+
+    /// One step up or down, within its limits
+    pub fn turn(&mut self, up: bool) {
+        let steps = ((self.value - self.least) / self.step).round() + if up { 1.0 } else { -1.0 };
+        self.value = (self.least + steps * self.step).clamp(self.least, self.most);
+    }
+
+    pub fn shown(&self) -> String {
+        if (self.least, self.most, self.step) == (0.0, 1.0, 1.0) {
+            return if self.value > 0.5 { t!("On") } else { t!("Off") }.into();
+        }
+        let digits = (0..4).find(|d| (self.step * 10f32.powi(*d)).fract().abs() < 0.001).unwrap_or(3) as usize;
+        format!("{:.*}", digits, self.value)
+    }
+}
+
+/// A shader, read but not yet in the graphics card
+pub struct Preset {
+    passes: Vec<Pass>,
+    images: Vec<Image>,
+    pub parameters: Vec<Parameter>,
+}
+
+/// A texture that can be drawn into
+struct Target {
+    texture: glow::Texture,
+    framebuffer: glow::Framebuffer,
+    size: (u32, u32),
+}
+
+/// How a texture is read
+type Sampling = (bool, bool, Wrap);
+
+struct Stage {
+    program: glow::Program,
+    out: Option<Target>,
+    /// Its last output, if it is the feedback pass
+    before: Option<Target>,
+}
+
+/// A shader in the graphics card
+pub struct Chain {
+    pub preset: Preset,
+    stages: Vec<Stage>,
+    images: Vec<glow::Texture>,
+    /// The game's picture as it came, and before it as many earlier ones as are asked for
+    history: Vec<Target>,
+    wanted_history: usize,
+    frames: u32,
+    es: bool,
+}
+
+/// Where the picture goes
+pub struct Destination {
+    pub framebuffer: Option<glow::Framebuffer>,
+    /// As OpenGL has it: from the bottom left
+    pub viewport: (i32, i32, i32, i32),
+    /// Quarter turns counter-clockwise
+    pub rotation: u32,
+}
+
+/// All of a picture, for a triangle strip: where, as parts of it, and the same place in the texture
+const QUAD: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+
+/// Column by column
+fn matrix(up_side_down: bool, rotation: u32) -> [f32; 16] {
+    let y = if up_side_down { -1.0 } else { 1.0 };
+    // Of the point (x, y) from 0 to 1: first to -1 to 1, with y as it should be, then round.
+    let (sin, cos) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][rotation as usize % 4];
+    [2.0 * cos, 2.0 * sin, 0.0, 0.0, -2.0 * y * sin, 2.0 * y * cos, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -cos + y * sin, -sin - y * cos, 0.0, 1.0]
+}
+
+fn compile(gl: &glow::Context, source: &str, version: &str) -> Result<glow::Program, String> {
+    // A file may say itself which version it needs.
+    let own = source.lines().find(|l| l.trim_start().starts_with("#version")).map(str::trim);
+    let version = if version.is_empty() { own.unwrap_or("") } else { version };
+    let body: String = source.lines().map(|l| if l.trim_start().starts_with("#version") { "\n".into() } else { format!("{l}\n") }).collect();
+    unsafe {
+        let program = gl.create_program()?;
+        for (kind, name) in [(glow::VERTEX_SHADER, "VERTEX"), (glow::FRAGMENT_SHADER, "FRAGMENT")] {
+            let shader = gl.create_shader(kind)?;
+            gl.shader_source(shader, &format!("{version}\n#define {name}\n#define PARAMETER_UNIFORM\n#define _HAS_ORIGINALASPECT_UNIFORMS\n{body}"));
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                return Err(log);
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        for (place, name) in ["VertexCoord", "TexCoord", "COLOR", "LUTTexCoord", "OrigTexCoord", "PrevTexCoord", "PassPrevTexCoord"].iter().enumerate() {
+            gl.bind_attrib_location(program, place as u32, name);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            return Err(log);
+        }
+        Ok(program)
+    }
+}
+
+impl Target {
+    fn new(gl: &glow::Context, size: (u32, u32), format: u32, (linear, mipmaps, wrap): Sampling, es: bool) -> Result<Target, String> {
+        unsafe {
+            let texture = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let part = if matches!(format, glow::RGBA16F | glow::RGBA32F) { glow::FLOAT } else { glow::UNSIGNED_BYTE };
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, format as i32, size.0 as i32, size.1 as i32, 0, glow::RGBA, part, glow::PixelUnpackData::Slice(None));
+            sample(gl, (linear, mipmaps, wrap), es);
+            let framebuffer = gl.create_framebuffer()?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            let target = Target { texture, framebuffer, size };
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                target.delete(gl);
+                return Err(t!("cannot render to a {width}x{height} texture", width = size.0, height = size.1));
+            }
+            // Read before it is first drawn, if it is an earlier frame
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            Ok(target)
+        }
+    }
+
+    fn delete(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.framebuffer);
+            gl.delete_texture(self.texture);
+        }
+    }
+}
+
+/// For the bound texture
+unsafe fn sample(gl: &glow::Context, (linear, mipmaps, wrap): Sampling, es: bool) {
+    let far = match (linear, mipmaps) {
+        (true, true) => glow::LINEAR_MIPMAP_LINEAR,
+        (false, true) => glow::NEAREST_MIPMAP_NEAREST,
+        (true, false) => glow::LINEAR,
+        (false, false) => glow::NEAREST,
+    };
+    let wrap = match wrap {
+        Wrap::Border if !es => glow::CLAMP_TO_BORDER,
+        Wrap::Border | Wrap::Edge => glow::CLAMP_TO_EDGE,
+        Wrap::Repeat => glow::REPEAT,
+        Wrap::Mirror => glow::MIRRORED_REPEAT,
+    };
+    for (key, value) in [
+        (glow::TEXTURE_MIN_FILTER, far), (glow::TEXTURE_MAG_FILTER, if linear { glow::LINEAR } else { glow::NEAREST }), (glow::TEXTURE_WRAP_S, wrap), (glow::TEXTURE_WRAP_T, wrap),
+    ] {
+        gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
+    }
+}
+
+impl Chain {
+    /// `version`: the line that starts a shader in this context, or empty if any will do. With
+    /// the window's context current.
+    pub fn new(gl: &glow::Context, preset: Preset, version: &str, es: bool) -> Result<Chain, String> {
+        let mut chain = Chain { stages: Vec::new(), images: Vec::new(), history: Vec::new(), wanted_history: 0, frames: 0, es, preset };
+        let made = chain.build(gl, version);
+        if let Err(e) = made {
+            chain.delete(gl);
+            return Err(e);
+        }
+        Ok(chain)
+    }
+
+    fn build(&mut self, gl: &glow::Context, version: &str) -> Result<(), String> {
+        for (i, pass) in self.preset.passes.iter().enumerate() {
+            let program = compile(gl, &pass.source, version).map_err(|e| format!("pass {}: {}", i + 1, e.trim()))?;
+            self.stages.push(Stage { program, out: None, before: None });
+            for n in 0..7 {
+                let name = if n == 0 { "PrevTexture".into() } else { format!("Prev{n}Texture") };
+                if unsafe { gl.get_uniform_location(program, &name) }.is_some() {
+                    self.wanted_history = self.wanted_history.max(n + 1);
+                }
+            }
+        }
+        for image in &self.preset.images {
+            unsafe {
+                let texture = gl.create_texture()?;
+                self.images.push(texture);
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                let (w, h) = (image.size.0 as i32, image.size.1 as i32);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&image.rgba)));
+                sample(gl, (image.linear, image.mipmaps, image.wrap), self.es);
+                if image.mipmaps {
+                    gl.generate_mipmap(glow::TEXTURE_2D);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete(&mut self, gl: &glow::Context) {
+        for stage in self.stages.drain(..) {
+            unsafe { gl.delete_program(stage.program) };
+            stage.out.iter().chain(&stage.before).for_each(|t| t.delete(gl));
+        }
+        self.images.drain(..).for_each(|t| unsafe { gl.delete_texture(t) });
+        self.history.drain(..).for_each(|t| t.delete(gl));
+    }
+
+    /// Makes room for the game's next picture, and returns what to draw it into, its first line at
+    /// the bottom. `again`: it is the last one once more.
+    pub fn input(&mut self, gl: &glow::Context, size: (u32, u32), again: bool) -> Result<glow::Framebuffer, String> {
+        if self.history.first().is_some_and(|t| t.size != size) {
+            self.history.drain(..).for_each(|t| t.delete(gl));
+        }
+        while self.history.len() <= self.wanted_history {
+            let first = &self.preset.passes[0];
+            self.history.push(Target::new(gl, size, glow::RGBA, (first.linear, first.mipmaps, first.wrap), self.es)?);
+        }
+        if !again {
+            self.history.rotate_right(1);
+        }
+        Ok(self.history[0].framebuffer)
+    }
+
+    /// Puts what was drawn into `input` through the shader. `quad`: a buffer to use. Some: the
+    /// result is only here yet, as its size is not that of the picture on the screen.
+    pub fn draw(&mut self, gl: &glow::Context, quad: glow::Buffer, to: &Destination, again: bool) -> Result<Option<(glow::Texture, (u32, u32))>, String> {
+        let (_, _, width, height) = to.viewport;
+        let view = if to.rotation % 2 == 1 { (height as u32, width as u32) } else { (width as u32, height as u32) };
+        if !again {
+            self.frames = self.frames.wrapping_add(1);
+        }
+        let count = self.stages.len();
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad));
+            let data: Vec<u8> = QUAD.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STREAM_DRAW);
+            for (place, offset) in [(0, 0), (1, 8), (3, 8), (4, 8), (5, 8), (6, 8)] {
+                gl.enable_vertex_attrib_array(place);
+                gl.vertex_attrib_pointer_f32(place, 2, glow::FLOAT, false, 16, offset);
+            }
+            gl.vertex_attrib_4_f32(2, 1.0, 1.0, 1.0, 1.0);
+        }
+        let mut result = Ok(None);
+        let mut from = self.history[0].size;
+        for i in 0..count {
+            let pass = &self.preset.passes[i];
+            let last = i + 1 == count;
+            let usual = if last { Scale::Viewport(1.0) } else { Scale::Source(1.0) };
+            let size = (pass.scale.0.unwrap_or(usual).of(from.0, view.0), pass.scale.1.unwrap_or(usual).of(from.1, view.1));
+            // Straight to the screen, unless it is to be scaled again there
+            let direct = last && size == view && !pass.feedback;
+            if !direct {
+                let next = self.preset.passes.get(i + 1);
+                let sampling = next.map_or((true, false, Wrap::Edge), |n| (n.linear, n.mipmaps, n.wrap));
+                let format = match (pass.float, pass.srgb, self.es) {
+                    (true, _, false) => glow::RGBA32F,
+                    (_, true, false) => glow::SRGB8_ALPHA8,
+                    _ => glow::RGBA,
+                };
+                let stage = &mut self.stages[i];
+                if stage.out.as_ref().is_some_and(|t| t.size != size) {
+                    stage.out.take().iter().chain(&stage.before.take()).for_each(|t| t.delete(gl));
+                }
+                if pass.feedback && !again {
+                    std::mem::swap(&mut stage.out, &mut stage.before);
+                }
+                for target in [&mut stage.out].into_iter().chain(pass.feedback.then_some(&mut stage.before)) {
+                    if target.is_none() {
+                        match Target::new(gl, size, format, sampling, self.es) {
+                            Ok(new) => *target = Some(new),
+                            Err(e) => result = Err(e),
+                        }
+                    }
+                }
+                if result.is_err() {
+                    break;
+                }
+            }
+            unsafe {
+                let out = self.stages[i].out.as_ref().filter(|_| !direct);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, out.map_or(to.framebuffer, |t| Some(t.framebuffer)));
+                let (x, y) = if direct { (to.viewport.0, to.viewport.1) } else { (0, 0) };
+                let (w, h) = if direct { (width, height) } else { (size.0 as i32, size.1 as i32) };
+                gl.viewport(x, y, w, h);
+                let encode = !direct && pass.srgb && !self.es;
+                if encode {
+                    gl.enable(glow::FRAMEBUFFER_SRGB);
+                }
+                gl.use_program(Some(self.stages[i].program));
+                self.set_uniforms(gl, i, from, size, if direct { matrix(true, to.rotation) } else { matrix(false, 0) });
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                if encode {
+                    gl.disable(glow::FRAMEBUFFER_SRGB);
+                }
+                if let Some(out) = self.stages[i].out.as_ref().filter(|_| last && !direct) {
+                    result = Ok(Some((out.texture, out.size)));
+                }
+            }
+            from = size;
+        }
+        unsafe {
+            for place in 2..7 {
+                gl.disable_vertex_attrib_array(place);
+            }
+            gl.active_texture(glow::TEXTURE0);
+        }
+        result
+    }
+
+    unsafe fn set_uniforms(&self, gl: &glow::Context, i: usize, from: (u32, u32), to: (u32, u32), mvp: [f32; 16]) {
+        let program = self.stages[i].program;
+        let at = |name: &str| gl.get_uniform_location(program, name);
+        gl.uniform_matrix_4_f32_slice(at("MVPMatrix").as_ref(), false, &mvp);
+        gl.uniform_1_i32(at("FrameDirection").as_ref(), 1);
+        let modulo = self.preset.passes[i].count_mod;
+        gl.uniform_1_i32(at("FrameCount").as_ref(), if modulo > 0 { self.frames % modulo } else { self.frames & 0x7fff_ffff } as i32);
+        gl.uniform_2_f32(at("OutputSize").as_ref(), to.0 as f32, to.1 as f32);
+        gl.uniform_2_f32(at("FinalViewportSize").as_ref(), to.0 as f32, to.1 as f32);
+        for p in &self.preset.parameters {
+            gl.uniform_1_f32(at(&p.id).as_ref(), p.value);
+        }
+        let sizes = |name: &str, size: (u32, u32)| {
+            for what in ["TextureSize", "InputSize"] {
+                gl.uniform_2_f32(at(&format!("{name}{what}")).as_ref(), size.0 as f32, size.1 as f32);
+            }
+        };
+        let mut unit = 0;
+        let mut texture = |name: &str, texture: glow::Texture, mipmaps: bool| {
+            if let Some(place) = at(name) {
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                if mipmaps {
+                    gl.generate_mipmap(glow::TEXTURE_2D);
+                }
+                gl.uniform_1_i32(Some(&place), unit as i32);
+                unit += 1;
+            }
+        };
+        let output = |pass: usize| self.stages[pass].out.as_ref();
+        let original = &self.history[0];
+        let input = if i == 0 { Some(original) } else { output(i - 1) };
+        sizes("", from);
+        if let Some(input) = input {
+            texture("Texture", input.texture, self.preset.passes[i].mipmaps);
+        }
+        texture("OrigTexture", original.texture, false);
+        sizes("Orig", original.size);
+        for (n, old) in self.history.iter().skip(1).enumerate() {
+            let name = if n == 0 { "Prev".into() } else { format!("Prev{n}") };
+            texture(&format!("{name}Texture"), old.texture, false);
+            sizes(&name, old.size);
+        }
+        for pass in 0..i {
+            let Some(out) = output(pass) else { continue };
+            let alias = &self.preset.passes[pass].alias;
+            for name in [format!("Pass{}", pass + 1), format!("PassPrev{}", i - pass), alias.clone()].iter().filter(|n| !n.is_empty()) {
+                texture(&format!("{name}Texture"), out.texture, false);
+                sizes(name, out.size);
+            }
+        }
+        texture(&format!("PassPrev{}Texture", i + 1), original.texture, false);
+        sizes(&format!("PassPrev{}", i + 1), original.size);
+        for before in self.stages.iter().filter_map(|s| s.before.as_ref()) {
+            texture("FeedbackTexture", before.texture, false);
+            sizes("Feedback", before.size);
+        }
+        for (image, spec) in self.images.iter().zip(&self.preset.images) {
+            texture(&spec.name, *image, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn library() -> Library {
+        Library { folder: PathBuf::from("/nonexistent") }
+    }
+
+    #[test]
+    fn built_in_ones_are_complete() {
+        for (id, ..) in NAMES {
+            let preset = library().load(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(preset.passes.iter().all(|p| p.source.contains("VERTEX")), "{id}");
+        }
+        assert_eq!(BUILT_IN.iter().filter(|f| f.0.ends_with(".glslp")).count(), NAMES.len());
+        let newpixie = library().load("crt/newpixie-crt").unwrap();
+        assert_eq!(newpixie.parameters.iter().find(|p| p.name == "Interference").unwrap().value, 1.0);
+        assert!(newpixie.passes[0].feedback && newpixie.images[0].wrap == Wrap::Border);
+    }
+
+    #[test]
+    fn order() {
+        let first = |system| library().list(system)[0].id.clone();
+        assert_eq!((first("snes"), first("gb"), first("gg")), ("crt/newpixie-crt".into(), "handheld/gameboy".into(), "handheld/gameboy".into()));
+        assert_eq!((first("psp"), first("nds")), ("handheld/lcd1x_psp".into(), "handheld/lcd1x_nds".into()));
+        assert_eq!(library().list("snes").len(), NAMES.len());
+    }
+
+    #[test]
+    fn reading_presets() {
+        let s = settings("# no\nshaders = \"2\" # two\nalias0 = \"\"\nscale0 = 1.5 \nshader0=a b\n");
+        assert_eq!((s["shaders"].as_str(), s["alias0"].as_str(), s["scale0"].as_str(), s["shader0"].as_str(), s.len()), ("2", "", "1.5", "a", 4));
+        assert_eq!(beside("crt/x.glslp", "../stock.glsl"), "stock.glsl");
+        assert_eq!(beside("crt/x.glslp", "./shaders\\y.glsl"), "crt/shaders/y.glsl");
+        assert_eq!((Scale::Source(2.0).of(256, 900), Scale::Viewport(0.5).of(256, 900), Scale::Absolute(7).of(1, 1)), (512, 450, 7));
+    }
+
+    #[test]
+    fn parameters() {
+        let mut p = Parameter::parse(r#"#pragma parameter curvature "Curvature " 2.0 0.0001 4.0 0.25"#).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.shown().as_str()), ("curvature", "Curvature", "2.00"));
+        (0..99).for_each(|_| p.turn(true));
+        assert_eq!(p.value, 4.0);
+        p.turn(false);
+        assert_eq!(p.shown(), "3.75");
+        let switch = Parameter::parse("#pragma parameter a \"A\" 1.0 0.0 1.0 1.0").unwrap();
+        assert_eq!(switch.shown(), "On");
+        assert!(Parameter::parse("#pragma parameter h \"== Heading ==\" 0 0 0 0").unwrap().is_label());
+        assert!(Parameter::parse("uniform float a;").is_none());
+    }
+
+    #[test]
+    fn turning() {
+        // Where the picture's top left corner ends up
+        let corner = |m: [f32; 16]| (m[12], m[13]);
+        assert_eq!(corner(matrix(false, 0)), (-1.0, -1.0));
+        assert_eq!(corner(matrix(true, 0)), (-1.0, 1.0));
+        assert_eq!(corner(matrix(true, 1)), (-1.0, -1.0));
+        assert_eq!(corner(matrix(true, 2)), (1.0, -1.0));
+    }
+}

@@ -1,0 +1,1775 @@
+#include <vector>
+/* The window, with Qt Widgets, behind a small C interface for qt.rs. In big picture mode its menus
+ * are pictures that Rust draws (menu.rs) instead of widgets. Everything runs on
+ * the main thread; Rust keeps its own loop and calls zq_poll once a frame.
+ *
+ * The game is drawn into a QWindow of its own rather than a QOpenGLWidget: that one is composed
+ * with the rest of the window by Qt, at a time of Qt's choosing, while the emulation has to
+ * decide itself when to swap and whether to wait for vsync. */
+#include <algorithm>
+#include <QRegularExpression>
+#include <QTabWidget>
+#include <QtGui/QOpenGLContext>
+#include <QtGui/QtGui>
+#include <QtWidgets/QtWidgets>
+#include <clocale>
+#include <cstdint>
+#include <dlfcn.h>
+
+extern "C" {
+struct ZqEvents {
+    uint32_t keys; /* one bit for each target of input.rs */
+    int32_t mouse_x, mouse_y, moved_x, moved_y; /* pixels */
+    bool mouse_inside, mouse_left, mouse_right;
+    bool quit, retime, reset, paused, gamepads;
+    int32_t captured; /* a key pressed since zq_capture_key, or 0 */
+    int32_t page; /* of the pause menu that is wanted: PAGE_... */
+    const char *open; /* these two are valid until the next call */
+    const char *api_key; /* newly entered in the settings; may be empty */
+    const char *add_folder, *remove_folder; /* of games, or null */
+    bool add_server; /* a folder on one is wanted */
+    double cache;    /* in GiB; below 0: not changed */
+    int32_t game_action; /* what to do with game: DO_... */
+    const char *game;
+    double reserve, small; /* in MiB; these count if cache does */
+    int32_t scan_at_start; /* below 0: not changed */
+    bool rescan;
+};
+}
+
+namespace {
+
+enum { IS_OWN, IS_CACHED, IS_ON_SERVER }; /* as in warm.rs */
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_HEADER, DO_CONTENTS }; /* as in game_page.rs */
+enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS };
+
+struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
+std::vector<KeyUse> keys;
+bool capturing = false;
+const int XK_Shift_R = 0xffe2; /* the same on X11 and Wayland; Qt::Key has only one Shift */
+
+ZqEvents events;
+QByteArray openPath, apiKey, addFolder, removeFolder, gamePath;
+int gameAction = DO_NOTHING;
+QImage placeIcons[3];
+
+/* In the colours that text has */
+QIcon placeIcon(int place)
+{
+    QIcon icon;
+    for (auto [mode, role] : {std::pair(QIcon::Normal, QPalette::Text), std::pair(QIcon::Selected, QPalette::HighlightedText)}) {
+        QImage image = placeIcons[place];
+        QPainter p(&image);
+        p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        p.fillRect(image.rect(), QApplication::palette().color(role));
+        p.end();
+        icon.addPixmap(QPixmap::fromImage(image), mode);
+    }
+    return icon;
+}
+bool addServer;
+double cacheSize = 4, reserveSize = 128, smallSize = 4, newCacheSize = -1;
+bool scanAtStart = true, rescan;
+int newScanAtStart = -1;
+QList<double> cachedGames; /* how large they are, in MiB */
+QStringList gameFolders;
+bool apiKeyEntered = false;
+int answer = -1; /* -1: none yet, -2: given up, else a line of the list, plus one of these: */
+const int TURN_LEFT = 1 << 20, TURN_RIGHT = 1 << 21;
+const int CLEAR = 1 << 22, ADD = 1 << 23;
+bool turns = false; /* Do left and right change what is in the line? */
+bool edits = false; /* Is it a list of buttons to change? */
+
+void releaseKeys()
+{
+    for (KeyUse &k : keys)
+        k.down = false;
+    events.keys = 0;
+}
+
+class GameView : public QWindow {
+public:
+    QOpenGLContext *context = nullptr, *coreContext = nullptr;
+    ~GameView() override
+    {
+        delete context;
+        delete coreContext;
+    }
+
+protected:
+    void exposeEvent(QExposeEvent *) override { events.retime = true; }
+    void resizeEvent(QResizeEvent *) override { events.retime = true; }
+};
+
+enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase };
+struct MenuInput { int what, x, y; };
+QQueue<MenuInput> menuInput;
+int heldArrow = -1, heldKey = -1;
+
+/* Shows the menu of big picture mode and hands on what is done to it. */
+class MenuView : public QWidget {
+public:
+    QImage picture;
+
+    MenuView()
+    {
+        setFocusPolicy(Qt::StrongFocus);
+        setMouseTracking(true);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        if (picture.isNull())
+            p.fillRect(rect(), Qt::black);
+        else
+            p.drawImage(rect(), picture);
+    }
+
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        switch (e->key()) {
+        case Qt::Key_Up:
+        case Qt::Key_Down:
+        case Qt::Key_Left:
+        case Qt::Key_Right:
+            /* How they repeat is up to Rust, as for gamepads. */
+            if (!e->isAutoRepeat()) {
+                heldArrow = e->key() == Qt::Key_Up ? Up : e->key() == Qt::Key_Down ? Down : e->key() == Qt::Key_Left ? Left : Right;
+                heldKey = e->key();
+                menuInput.enqueue({heldArrow, 0, 0});
+            }
+            break;
+        case Qt::Key_Backspace: menuInput.enqueue({Erase, 0, 0}); break;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            if (!e->isAutoRepeat())
+                menuInput.enqueue({Accept, 0, 0});
+            break;
+        case Qt::Key_Escape:
+            if (!e->isAutoRepeat())
+                menuInput.enqueue({Back, 0, 0});
+            break;
+        default:
+            if (e->matches(QKeySequence::Paste))
+                type(QGuiApplication::clipboard()->text());
+            else if (!(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
+                type(e->text());
+            QWidget::keyPressEvent(e);
+        }
+    }
+
+    void keyReleaseEvent(QKeyEvent *e) override
+    {
+        if (!e->isAutoRepeat() && e->key() == heldKey)
+            heldArrow = heldKey = -1;
+    }
+
+    /* Releases would go elsewhere. */
+    void focusOutEvent(QFocusEvent *) override { heldArrow = heldKey = -1; }
+
+    void mouseMoveEvent(QMouseEvent *e) override { mouse(Hover, e); }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton)
+            mouse(Click, e);
+    }
+
+private:
+    void type(const QString &text)
+    {
+        for (uint c : text.toUcs4())
+            menuInput.enqueue({Type, int(c), 0});
+    }
+
+    void mouse(int what, QMouseEvent *e)
+    {
+        QPointF at = e->position() * devicePixelRatio();
+        menuInput.enqueue({what, int(at.x()), int(at.y())});
+    }
+};
+
+enum PadsEvent { Start, Cancel, Port, PadType, Mapping, Customize, KeyUsed, Multitap };
+struct PadsInput { int what, row, value; };
+QQueue<PadsInput> padsInput;
+
+QString str(const char *s);
+extern "C" const char *zanzodo_text(const char *id);
+/* The text for this in the user's language: text.rs */
+const char *T(const char *id) { return zanzodo_text(id); }
+QStringList glyphFonts;
+
+/* A button, an arrow, and what presses it, as qt.rs's c_glyphs has them. room: for so many */
+QSize glyphsSize(int room) { return {104 + (room - 1) * 42, 34}; }
+
+QIcon glyphs(const QString &pair, const QWidget *for_widget, int room)
+{
+    if (pair.isEmpty())
+        return QIcon();
+    double d = for_widget->devicePixelRatio();
+    QPixmap picture((QSizeF(glyphsSize(room)) * d).toSize());
+    picture.setDevicePixelRatio(d);
+    picture.fill(Qt::transparent);
+    QPainter p(&picture);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(for_widget->palette().color(QPalette::Text), 1.5));
+    QStringList both = pair.split('\n');
+    QFont icons, text = for_widget->font();
+    icons.setFamilies(glyphFonts);
+    icons.setPixelSize(28);
+    text.setPixelSize(14);
+    for (int i = 0; i < both.size() && i <= room; i++) {
+        QRectF at(i ? 20 + i * 42 : 0, 0, 42, 34);
+        if (both[i].startsWith(QChar(1))) {
+            QString name = both[i].mid(1);
+            /* A longer one is beside it in words. */
+            if (name.size() > 4)
+                continue;
+            p.setFont(text);
+            p.drawRoundedRect(at.adjusted(4, 5, -4, -5), 7, 7);
+            p.drawText(at, Qt::AlignCenter, name);
+        } else if (both[i].startsWith(QChar(2))) {
+            QFont word = text;
+            word.setPixelSize(10);
+            p.setFont(word);
+            p.drawText(at, Qt::AlignCenter | Qt::TextDontClip, both[i].mid(1));
+        } else {
+            bool small = both[i].startsWith(QChar(3)), yellow = both[i].startsWith(QChar(4));
+            QPen usual = p.pen();
+            if (yellow)
+                p.setPen(usual.color().lightness() > 127 ? QColor(0xff, 0xd2, 0x3c) : QColor(0xa8, 0x78, 0));
+            icons.setPixelSize(small || yellow ? 20 : 28);
+            p.setFont(icons);
+            p.drawText(at, Qt::AlignCenter, small || yellow ? both[i].mid(1) : both[i]);
+            p.setPen(usual);
+        }
+    }
+    p.setFont(text);
+    p.drawText(QRectF(42, 0, 20, 34), Qt::AlignCenter, QString::fromUtf8("←"));
+    p.end();
+    QIcon icon;
+    /* The same when selected, not tinted */
+    icon.addPixmap(picture, QIcon::Normal);
+    icon.addPixmap(picture, QIcon::Selected);
+    return icon;
+}
+
+/* The background of a row, which lights up for a bit */
+class Backdrop : public QWidget {
+public:
+    Backdrop()
+    {
+        fade.setDuration(700);
+        fade.setStartValue(1.0);
+        fade.setKeyValueAt(0.35, 1.0);
+        fade.setEndValue(0.0);
+        connect(&fade, &QVariantAnimation::valueChanged, this, [this] { update(); });
+    }
+
+    void light()
+    {
+        fade.stop();
+        fade.start();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(palette().alternateBase());
+        p.drawRoundedRect(rect(), 6, 6);
+        if (fade.state() == QAbstractAnimation::Running) {
+            QColor c = palette().color(QPalette::Highlight);
+            c.setAlphaF(0.75 * fade.currentValue().toDouble());
+            p.setBrush(c);
+            p.drawRoundedRect(rect(), 6, 6);
+        }
+    }
+
+private:
+    QVariantAnimation fade;
+};
+
+/* The gamepad setup of the desktop window: a row for each gamepad, and one for the keyboard */
+class PadsPage : public QWidget {
+public:
+    struct Row {
+        Backdrop *back;
+        QLabel *picture, *name, *warning;
+        QComboBox *port, *type, *mapping;
+        QPushButton *customize;
+    };
+    QLabel *title = new QLabel, *system = new QLabel;
+    QVector<Row> rows;
+    QPushButton *start = new QPushButton, *cancel = new QPushButton(T("Quit"));
+    QLabel *tapName = new QLabel(T("&Multitap:"));
+    QComboBox *tap = new QComboBox;
+
+    PadsPage()
+    {
+        QFont large = font();
+        large.setPointSizeF(large.pointSizeF() * 1.5);
+        large.setBold(true);
+        title->setFont(large);
+        title->setTextFormat(Qt::PlainText);
+        title->setWordWrap(true);
+        auto *help = new QLabel(T("Press a button to identify a gamepad."));
+        auto *buttons = new QHBoxLayout;
+        buttons->addStretch();
+        buttons->addWidget(cancel);
+        buttons->addWidget(start);
+        connect(start, &QPushButton::clicked, this, [] { padsInput.enqueue({Start, 0, 0}); });
+        connect(cancel, &QPushButton::clicked, this, [] { padsInput.enqueue({Cancel, 0, 0}); });
+        start->setDefault(true);
+        start->setAutoDefault(true);
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(inside);
+        auto *outer = new QVBoxLayout(inside);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->addLayout(grid);
+        outer->addStretch();
+        grid->setHorizontalSpacing(10);
+        grid->setVerticalSpacing(0);
+        grid->setColumnStretch(1, 3);
+        for (int column : {2, 3, 4})
+            grid->setColumnStretch(column, 2);
+        const char *names[] = {"", T("Gamepad"), T("Plays as"), T("Plugged in"), T("Buttons")};
+        for (int column = 1; column < 5; column++)
+            grid->addWidget(new QLabel(names[column]), 0, column);
+        auto *l = new QVBoxLayout(this);
+        l->setContentsMargins(24, 24, 24, 24);
+        l->setSpacing(12);
+        l->addWidget(title);
+        l->addWidget(system);
+        l->addWidget(help);
+        auto *taps = new QHBoxLayout;
+        tapName->setBuddy(tap);
+        tap->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        taps->addWidget(tapName);
+        taps->addWidget(tap);
+        taps->addStretch();
+        l->addLayout(taps);
+        connect(tap, &QComboBox::activated, this, [](int v) { padsInput.enqueue({Multitap, 0, v}); });
+        l->addWidget(scroll, 1);
+        l->addLayout(buttons);
+    }
+
+    void setRows(int n)
+    {
+        for (const Row &r : rows)
+            for (QWidget *w : std::initializer_list<QWidget *>{r.back, r.picture, r.name, r.warning, r.port, r.type, r.mapping, r.customize})
+                delete w;
+        rows.clear();
+        for (int i = 0; i < n; i++) {
+            Row r{new Backdrop, new QLabel, new QLabel, new QLabel, new QComboBox, new QComboBox, new QComboBox, new QPushButton(T("Customize…"))};
+            int line = i * 3 + 1; /* below each is one for its warning, and a gap */
+            grid->setRowMinimumHeight(line, 64);
+            grid->setRowMinimumHeight(line + 2, 6);
+            grid->addWidget(r.back, line, 0, 2, 7);
+            r.warning->setTextFormat(Qt::PlainText);
+            r.warning->setWordWrap(true);
+            r.warning->setContentsMargins(0, 0, 8, 8);
+            grid->addWidget(r.warning, line + 1, 1, 1, 5);
+            r.picture->setAlignment(Qt::AlignCenter);
+            r.picture->setFixedSize(84, 56);
+            r.name->setTextFormat(Qt::RichText);
+            r.name->setMinimumWidth(130);
+            grid->addWidget(r.picture, line, 0);
+            grid->addWidget(r.name, line, 1);
+            const char *what[] = {T("Plays as"), T("Plugged in"), T("Buttons")};
+            int column = 2;
+            for (QComboBox *box : {r.port, r.type, r.mapping}) {
+                box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                box->setMinimumContentsLength(9);
+                box->setAccessibleName(what[column - 2]);
+                grid->addWidget(box, line, column++);
+            }
+            grid->addWidget(r.customize, line, 5);
+            grid->setColumnMinimumWidth(6, 2);
+            connect(r.port, &QComboBox::activated, this, [i](int v) { padsInput.enqueue({Port, i, v - 1}); });
+            connect(r.type, &QComboBox::activated, this, [i](int v) { padsInput.enqueue({PadType, i, v}); });
+            connect(r.mapping, &QComboBox::activated, this, [i](int v) { padsInput.enqueue({Mapping, i, v}); });
+            connect(r.customize, &QPushButton::clicked, this, [i] { padsInput.enqueue({Customize, i, 0}); });
+            rows.append(r);
+        }
+    }
+
+private:
+    QWidget *inside = new QWidget;
+    QGridLayout *grid = new QGridLayout;
+};
+
+/* The games, as a file manager shows folders: the categories at the left, what is in one at the right. */
+class LibraryPage : public QWidget {
+public:
+    enum { Id = Qt::UserRole, Path, Far, Kept, Can };
+
+    QStandardItemModel *model = new QStandardItemModel(this);
+    QTreeView *tree = new QTreeView, *contents = new QTreeView;
+    QToolButton *up = new QToolButton;
+    QLabel *place = new QLabel, *status = new QLabel, *problem = new QLabel;
+    QStackedWidget *middle = new QStackedWidget;
+    QLabel *nothing = new QLabel;
+    /* While the list is made anew */
+    QVector<QStandardItem *> parents;
+
+    explicit LibraryPage(std::function<void()> openFile, std::function<void()> chooseFolder)
+    {
+        folders->setSourceModel(model);
+        tree->setModel(folders);
+        tree->setHeaderHidden(true);
+        contents->setModel(model);
+        contents->setRootIsDecorated(false);
+        contents->setItemsExpandable(false);
+        contents->setAllColumnsShowFocus(true);
+        contents->setUniformRowHeights(true);
+        contents->setAlternatingRowColors(true);
+        contents->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(contents, &QTreeView::customContextMenuRequested, this, [this](const QPoint &at) { gameMenu(at); });
+        for (QTreeView *v : {tree, contents})
+            v->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex &now) { show(folders->mapToSource(now)); });
+        connect(contents, &QTreeView::activated, this, [this](const QModelIndex &i) { open(i); });
+        up->setIcon(QIcon::fromTheme("go-up", style()->standardIcon(QStyle::SP_FileDialogToParent)));
+        up->setText(T("Up"));
+        up->setToolTip(T("Up (Alt+Up)"));
+        up->setShortcut(QKeySequence("Alt+Up"));
+        up->setAutoRaise(true);
+        connect(up, &QToolButton::clicked, this, [this] {
+            QModelIndex now = tree->currentIndex();
+            if (now.parent().isValid())
+                tree->setCurrentIndex(now.parent());
+        });
+        auto *add = new QPushButton(QIcon::fromTheme("folder-new"), T("Add Games Folder…"));
+        connect(add, &QPushButton::clicked, this, chooseFolder);
+        auto *server = new QPushButton(QIcon::fromTheme("network-server"), T("Add Server…"));
+        connect(server, &QPushButton::clicked, this, [] { addServer = true; });
+        auto *file = new QPushButton(QIcon::fromTheme("document-open"), T("Open Game…"));
+        connect(file, &QPushButton::clicked, this, openFile);
+        auto *bar = new QHBoxLayout;
+        bar->addWidget(up);
+        bar->addWidget(place, 1);
+        bar->addWidget(add);
+        bar->addWidget(server);
+        bar->addWidget(file);
+        auto *split = new QSplitter;
+        split->addWidget(tree);
+        split->addWidget(contents);
+        split->setStretchFactor(1, 1);
+        split->setSizes({220, 560});
+        nothing->setAlignment(Qt::AlignCenter);
+        nothing->setWordWrap(true);
+        middle->addWidget(split);
+        middle->addWidget(nothing);
+        problem->setTextFormat(Qt::PlainText);
+        problem->setWordWrap(true);
+        problem->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto *all = new QVBoxLayout(this);
+        all->addLayout(bar);
+        all->addWidget(problem);
+        all->addWidget(middle, 1);
+        all->addWidget(status);
+    }
+
+    void begin()
+    {
+        open_.clear();
+        remember(folders->index(0, 0));
+        now = tree->currentIndex().data(Id).toString();
+        chosen = contents->currentIndex().siblingAtColumn(0).data(Id).toString();
+        model->clear();
+        model->setHorizontalHeaderLabels({T("Name"), T("System"), T("Release"), T("Publisher")});
+        parents = {model->invisibleRootItem()};
+    }
+
+    /* depth: 1 for what is in "All Games", which is 0 */
+    void add(int depth, const QString &name, const QString &id, const QByteArray &path, const QStringList &details, int place, int can)
+    {
+        /* Looking them up takes a tenth of a second for each. */
+        static const QIcon folder = QIcon::fromTheme("folder", style()->standardIcon(QStyle::SP_DirIcon)), game = QIcon::fromTheme("input-gaming");
+        auto *item = new QStandardItem(path.isEmpty() ? folder : game, name);
+        item->setData(id, Id);
+        item->setData(path, Path);
+        item->setData(place == IS_ON_SERVER, Far);
+        item->setData(bool(can & 1), Kept);
+        item->setData(can, Can);
+        if (place != IS_OWN) {
+            item->setIcon(placeIcon(place));
+            item->setToolTip(place == IS_ON_SERVER ? T("Remote: downloaded on launch") : T("Cached"));
+        }
+        QList<QStandardItem *> row = {item};
+        for (const QString &d : details)
+            row << new QStandardItem(d);
+        parents.resize(depth + 1);
+        parents[depth]->appendRow(row);
+        parents << item;
+    }
+
+    void end()
+    {
+        QModelIndex root = folders->index(0, 0);
+        tree->expand(root);
+        QModelIndex wanted = restore(root);
+        tree->setCurrentIndex(wanted.isValid() ? wanted : root);
+        QModelIndex here = contents->rootIndex();
+        for (int i = 0; i < model->rowCount(here); i++)
+            if (!chosen.isEmpty() && model->index(i, 0, here).data(Id).toString() == chosen)
+                contents->setCurrentIndex(model->index(i, 0, here));
+        middle->setCurrentIndex(model->rowCount(model->index(0, 0)) ? 0 : 1);
+    }
+
+private:
+    /* Only what has something in it */
+    class Folders : public QSortFilterProxyModel {
+    public:
+        using QSortFilterProxyModel::QSortFilterProxyModel;
+        bool filterAcceptsRow(int row, const QModelIndex &parent) const override { return sourceModel()->index(row, 0, parent).data(Path).toByteArray().isEmpty(); }
+        bool filterAcceptsColumn(int column, const QModelIndex &) const override { return column == 0; }
+    };
+    Folders *folders = new Folders(this);
+    QSet<QString> open_;
+    QString now, chosen;
+
+    void remember(const QModelIndex &i)
+    {
+        if (!i.isValid() || !tree->isExpanded(i))
+            return;
+        open_ << i.data(Id).toString();
+        for (int c = 0; c < folders->rowCount(i); c++)
+            remember(folders->index(c, 0, i));
+    }
+
+    /* Returns where the user was. */
+    QModelIndex restore(const QModelIndex &i)
+    {
+        QString id = i.data(Id).toString();
+        if (open_.contains(id))
+            tree->expand(i);
+        QModelIndex found = id == now ? i : QModelIndex();
+        for (int c = 0; c < folders->rowCount(i); c++) {
+            QModelIndex in = restore(folders->index(c, 0, i));
+            if (in.isValid())
+                found = in;
+        }
+        return found;
+    }
+
+    void show(const QModelIndex &folder)
+    {
+        contents->setRootIndex(folder);
+        contents->setColumnWidth(0, 210);
+        contents->setColumnWidth(1, 160);
+        contents->setColumnWidth(2, 80);
+        up->setEnabled(folder.parent().isValid());
+        QStringList names;
+        for (QModelIndex i = folder; i.isValid(); i = i.parent())
+            names.prepend(i.data().toString());
+        place->setText(names.join(" \u203a "));
+    }
+
+    /* What can be done with a game */
+    void gameMenu(const QPoint &at)
+    {
+        QModelIndex i = contents->indexAt(at).siblingAtColumn(0);
+        QByteArray path = i.data(Path).toByteArray();
+        if (path.isEmpty())
+            return;
+        QString star = i.data(Far).toBool() ? "*" : "";
+        QMenu menu(this);
+        menu.setToolTipsVisible(true);
+        menu.setDefaultAction(menu.addAction(QIcon::fromTheme("media-playback-start"), T("&Launch") + star, this, [path] { openPath = path; }));
+        auto add = [&](const char *icon, const QString &name, int action) {
+            return menu.addAction(QIcon::fromTheme(icon), name, this, [path, action] {
+                gamePath = path;
+                gameAction = action;
+            });
+        };
+        if (path.contains("://")) {
+            QAction *keep = add("document-save", T("&Keep") + star, DO_KEEP);
+            keep->setCheckable(true);
+            keep->setChecked(i.data(Kept).toBool());
+            keep->setToolTip(T("Store permanently, outside the cache"));
+        }
+        if (!star.isEmpty())
+            for (QAction *a : menu.actions())
+                a->setToolTip(a->toolTip() + "\n" + T("* Download required"));
+        menu.addSeparator();
+        add("cpu", T("Set &Core…"), DO_CORE);
+        add("configure", T("&Settings…"), DO_SETTINGS);
+        add("document-edit", T("&Metadata…"), DO_EDIT);
+        if (i.data(Can).toInt() & 2)
+            add("dialog-information", T("&Header…"), DO_HEADER);
+        if (i.data(Can).toInt() & 4)
+            add("media-optical", T("&Inspect Contents…"), DO_CONTENTS);
+        menu.exec(contents->viewport()->mapToGlobal(at));
+    }
+
+    void open(const QModelIndex &at)
+    {
+        QModelIndex i = at.siblingAtColumn(0);
+        QByteArray path = i.data(Path).toByteArray();
+        if (!path.isEmpty())
+            openPath = path;
+        else
+            tree->setCurrentIndex(folders->mapFromSource(i));
+    }
+};
+
+/* A size in MiB or GiB. Below one it is in the next smaller unit, which may also be typed. */
+class SizeBox : public QDoubleSpinBox
+{
+public:
+    QString unit;
+
+    QString textFromValue(double value) const override
+    {
+        if (value > 0 && value < 1)
+            return QString::number(qRound(value * 1024)) + smaller();
+        return QString::number(value, 'g', 10) + unit;
+    }
+
+    double valueFromText(const QString &text) const override
+    {
+        QString number = text;
+        double much = number.remove(QRegularExpression("[^0-9.]")).toDouble();
+        return isSmaller(text) ? much / 1024 : much;
+    }
+
+    QValidator::State validate(QString &text, int &) const override
+    {
+        static const QRegularExpression size("^\\s*[0-9]*\\.?[0-9]*\\s*[KMG]?i?B?\\s*$", QRegularExpression::CaseInsensitiveOption);
+        if (!size.match(text).hasMatch() && text != specialValueText())
+            return QValidator::Invalid;
+        return valueFromText(text) <= maximum() ? QValidator::Acceptable : QValidator::Invalid;
+    }
+
+private:
+    QString smaller() const { return unit == " GiB" ? " MiB" : " KiB"; }
+    bool isSmaller(const QString &text) const { return text.contains(smaller().at(1), Qt::CaseInsensitive); }
+};
+
+/* Rust's (disk.rs) */
+extern "C" char *zanzodo_disk_usage(bool copiesOnly);
+extern "C" char *zanzodo_disk_remove(const char *file, bool unkeep);
+extern "C" void zanzodo_free(char *text);
+
+struct UsageBar : QWidget {
+    std::function<void(int)> clicked;
+
+    UsageBar()
+    {
+        setFixedHeight(30);
+        setMouseTracking(true);
+    }
+
+    void set(const QJsonArray &all)
+    {
+        parts = all;
+        update();
+    }
+
+    void select(int part)
+    {
+        selected = part;
+        update();
+    }
+
+private:
+    QJsonArray parts;
+    int selected = -1;
+
+    /* Small ones can be seen, too. */
+    QList<QRectF> places() const
+    {
+        double all = 0;
+        int count = 0;
+        for (const QJsonValue &v : parts) {
+            all += v["bytes"].toDouble();
+            count += v["bytes"].toDouble() > 0;
+        }
+        const double least = 5, room = width() - count * (least + 2);
+        QList<QRectF> out;
+        double x = 0;
+        for (const QJsonValue &v : parts) {
+            double bytes = v["bytes"].toDouble(), w = bytes > 0 ? least + room * bytes / all : 0;
+            out << QRectF(x, 0, w, height());
+            x += w > 0 ? w + 2 : 0;
+        }
+        return out;
+    }
+
+    int at(QPointF p) const
+    {
+        QList<QRectF> all = places();
+        for (int i = 0; i < all.size(); i++)
+            if (all[i].contains(p))
+                return i;
+        return -1;
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QList<QRectF> all = places();
+        for (int i = 0; i < all.size(); i++) {
+            if (all[i].isEmpty())
+                continue;
+            p.setPen(i == selected ? QPen(palette().color(QPalette::WindowText), 2) : QPen(Qt::NoPen));
+            p.setBrush(QColor(parts.at(i)["colour"].toString()));
+            p.drawRoundedRect(all[i].adjusted(1, 1, -1, -1), 3, 3);
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        int part = at(e->position());
+        setCursor(part >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setToolTip(part < 0 ? QString() : parts.at(part)["name"].toString() + ": " + parts.at(part)["size"].toString());
+    }
+
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        int part = at(e->position());
+        if (part >= 0 && clicked)
+            clicked(part);
+    }
+};
+
+class MainWindow : public QMainWindow {
+public:
+    QStackedWidget *pages = new QStackedWidget;
+    QWidget *chooser = new QWidget, *progress = new QWidget;
+    PadsPage *pads = new PadsPage;
+    LibraryPage *library = new LibraryPage([this] { chooseFile(); }, [this] { chooseFolder(); });
+    QLabel *title = new QLabel, *system = new QLabel, *text = new QLabel, *problem = new QLabel, *status = new QLabel;
+    QListWidget *list = new QListWidget;
+    QPushButton *use = new QPushButton;
+    /* These three only for changing what buttons do */
+    QPushButton *add = new QPushButton(T("Add…")), *clear = new QPushButton(T("Clear")), *restore = new QPushButton(T("Restore Defaults"));
+    QProgressBar *bar = new QProgressBar;
+    QAction *pause, *reset, *gamepads, *full;
+    GameView *view = nullptr;
+    QWidget *container = nullptr;
+    QPointF lastMouse;
+    bool haveMouse = false;
+
+    /* Only in big picture mode */
+    MenuView *menu = nullptr;
+
+    MainWindow()
+    {
+        setWindowTitle("zanzodo");
+        setAcceptDrops(true);
+        setCentralWidget(pages);
+        buildMenus();
+
+        QFont large = font();
+        large.setPointSizeF(large.pointSizeF() * 1.5);
+        large.setBold(true);
+        title->setFont(large);
+        problem->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        for (QLabel *l : {title, system, text, problem}) {
+            l->setWordWrap(true);
+            l->setTextFormat(Qt::PlainText); /* file names and cores' messages */
+        }
+        auto *warning = new QHBoxLayout;
+        warningIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxWarning).pixmap(32));
+        warning->addWidget(warningIcon, 0, Qt::AlignTop);
+        warning->addWidget(problem, 1);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        buttons->addButton(use, QDialogButtonBox::AcceptRole);
+        buttons->addButton(add, QDialogButtonBox::ActionRole);
+        buttons->addButton(clear, QDialogButtonBox::ActionRole);
+        buttons->addButton(restore, QDialogButtonBox::ResetRole);
+        connect(add, &QPushButton::clicked, this, [this] { answer = list->currentRow() + ADD; });
+        connect(clear, &QPushButton::clicked, this, [this] { answer = list->currentRow() + CLEAR; });
+        connect(restore, &QPushButton::clicked, this, [this] { answer = list->count(); });
+        connect(use, &QPushButton::clicked, this, [this] { answer = list->currentRow(); });
+        connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *i) { answer = list->row(i); });
+        connect(list, &QListWidget::currentRowChanged, this, [this](int) { nameButton(); });
+        connect(buttons, &QDialogButtonBox::rejected, this, [] { answer = -2; });
+        auto *c = new QVBoxLayout(chooser);
+        c->setContentsMargins(24, 24, 24, 24);
+        c->setSpacing(12);
+        c->addWidget(title);
+        c->addWidget(system);
+        c->addLayout(warning);
+        c->addWidget(text);
+        c->addWidget(list, 1);
+        c->addWidget(buttons);
+
+        auto *cancel = new QPushButton(T("Cancel"));
+        connect(cancel, &QPushButton::clicked, this, [] { answer = -2; });
+        auto *p = new QVBoxLayout(progress);
+        p->setContentsMargins(24, 24, 24, 24);
+        p->addStretch();
+        p->addWidget(status);
+        p->addWidget(bar);
+        p->addWidget(cancel, 0, Qt::AlignRight);
+        p->addStretch();
+
+        for (QWidget *page : std::initializer_list<QWidget *>{library, chooser, progress, pads})
+            pages->addWidget(page);
+        qApp->installEventFilter(this);
+        inGame(false);
+        resize(800, 640);
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive && menu && view && pages->currentWidget() == container)
+                events.page = PAGE_MAIN;
+        });
+    }
+
+    void setEdits(bool on)
+    {
+        edits = on;
+        for (QPushButton *b : {add, clear, restore})
+            b->setVisible(on);
+        setWaiting(false);
+    }
+
+    /* While a button for the current line is awaited, nothing else can be done. */
+    void setWaiting(bool yes)
+    {
+        list->setAttribute(Qt::WA_TransparentForMouseEvents, yes);
+        list->viewport()->setAttribute(Qt::WA_TransparentForMouseEvents, yes);
+        for (QPushButton *b : {use, add, clear, restore})
+            b->setEnabled(!yes);
+    }
+
+    void nameButton()
+    {
+        QListWidgetItem *i = list->currentItem();
+        use->setEnabled(i);
+        use->setText(buttonText);
+        use->setDefault(true);
+    }
+
+    /* what: Left, Right or Back of MenuEvent */
+    void act(int what)
+    {
+        int row = list->currentRow();
+        if (what == Back)
+            answer = -2;
+        else if (row >= 0 && turns && (what == Left || what == Right))
+            answer = row + (what == Left ? TURN_LEFT : TURN_RIGHT);
+    }
+
+    void inGame(bool yes)
+    {
+        for (QAction *a : pausePages)
+            a->setEnabled(yes);
+        pause->setEnabled(yes);
+        reset->setEnabled(yes);
+        gamepads->setEnabled(yes);
+        pause->setChecked(false);
+        if (!yes && isFullScreen() && !menu)
+            full->setChecked(false);
+        releaseKeys();
+        haveMouse = false;
+    }
+
+    void becomeBigPicture()
+    {
+        menu = new MenuView;
+        pages->addWidget(menu);
+        setAcceptDrops(false);
+        setStyleSheet("QMainWindow { background: black }");
+        for (QAction *a : findChildren<QAction *>())
+            if (a != full)
+                a->setShortcuts(QList<QKeySequence>());
+        addAction(full); /* the menu bar, which has it, stays hidden */
+        menuBar()->hide();
+        QSignalBlocker quiet(full);
+        full->setChecked(true);
+        setWindowState(Qt::WindowFullScreen);
+        /* Full size from the start, so as not to depend on a window manager for it. */
+        setGeometry(screen()->geometry());
+    }
+
+    QLabel *warningIcon = new QLabel;
+
+protected:
+    void closeEvent(QCloseEvent *e) override
+    {
+        /* Rust ends the game first */
+        events.quit = true;
+        e->ignore();
+    }
+
+    void dragEnterEvent(QDragEnterEvent *e) override
+    {
+        if (e->mimeData()->hasUrls() && e->mimeData()->urls().first().isLocalFile())
+            e->acceptProposedAction();
+    }
+
+    void dropEvent(QDropEvent *e) override { openPath = QFile::encodeName(e->mimeData()->urls().first().toLocalFile()); }
+
+    /* Keys and mouse for the game. Depending on the platform they arrive at its own window or at
+     * ours, so this looks at all of them. */
+    bool eventFilter(QObject *target, QEvent *e) override
+    {
+        if (capturing && (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride)) {
+            auto *k = static_cast<QKeyEvent *>(e);
+            if (e->type() == QEvent::KeyPress && !k->isAutoRepeat())
+                events.captured = code(k);
+            e->accept();
+            return true;
+        }
+        if (pages->currentWidget() == pads && e->type() == QEvent::KeyPress && target == windowHandle() && !static_cast<QKeyEvent *>(e)->isAutoRepeat())
+            padsInput.enqueue({KeyUsed, 0, 0});
+        if (edits && e->type() == QEvent::KeyPress && target == list) {
+            int key = static_cast<QKeyEvent *>(e)->key();
+            if (key == Qt::Key_Delete || key == Qt::Key_Backspace || key == Qt::Key_Escape) {
+                answer = key == Qt::Key_Escape ? -2 : list->currentRow() + CLEAR;
+                return true;
+            }
+        }
+        if (view && e->type() == QEvent::KeyPress && target == list && pages->currentWidget() == chooser) {
+            /* The pause menu in the desktop window */
+            int key = static_cast<QKeyEvent *>(e)->key();
+            if (key == Qt::Key_Escape || (turns && (key == Qt::Key_Left || key == Qt::Key_Right))) {
+                act(key == Qt::Key_Escape ? Back : key == Qt::Key_Left ? Left : Right);
+                return true;
+            }
+        }
+        if (!view || pages->currentWidget() != container)
+            return false;
+        switch (e->type()) {
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease: {
+            auto *k = static_cast<QKeyEvent *>(e);
+            bool down = e->type() == QEvent::KeyPress;
+            if ((target == view || target == windowHandle()) && down && !k->isAutoRepeat() && shortcut(k))
+                return true;
+            if (k->isAutoRepeat() || (down && k->modifiers() & (Qt::ControlModifier | Qt::AltModifier)))
+                break;
+            events.keys = 0;
+            for (KeyUse &use : keys) {
+                if (use.code == code(k))
+                    use.down = down;
+                events.keys |= uint32_t(use.down) << use.target;
+            }
+            break;
+        }
+        case QEvent::FocusOut:
+            /* releases would go elsewhere */
+            if (target == view || target == this)
+                releaseKeys();
+            break;
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+            if (target == view) {
+                auto *m = static_cast<QMouseEvent *>(e);
+                QPointF at = m->position() * view->devicePixelRatio();
+                if (haveMouse) {
+                    events.moved_x += qRound(at.x()) - qRound(lastMouse.x());
+                    events.moved_y += qRound(at.y()) - qRound(lastMouse.y());
+                }
+                lastMouse = at;
+                haveMouse = true;
+                events.mouse_x = qRound(at.x());
+                events.mouse_y = qRound(at.y());
+                events.mouse_inside = true;
+                events.mouse_left = m->buttons() & Qt::LeftButton;
+                events.mouse_right = m->buttons() & Qt::RightButton;
+            }
+            break;
+        case QEvent::Leave:
+            if (target == view)
+                events.mouse_inside = haveMouse = false;
+            break;
+        case QEvent::MouseButtonDblClick:
+            if (target == view)
+                events.mouse_left = true;
+            break;
+        case QEvent::DragEnter:
+        case QEvent::Drop:
+            if (target == view) {
+                e->type() == QEvent::Drop ? dropEvent(static_cast<QDropEvent *>(e)) : dragEnterEvent(static_cast<QDragEnterEvent *>(e));
+                return true;
+            }
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    void changeEvent(QEvent *e) override
+    {
+        if (e->type() == QEvent::WindowStateChange) {
+            menuBar()->setVisible(!isFullScreen() && !menu);
+            QSignalBlocker quiet(full);
+            full->setChecked(isFullScreen());
+        }
+        QMainWindow::changeEvent(e);
+    }
+
+private:
+    static int code(const QKeyEvent *k) { return int(k->nativeVirtualKey()) == XK_Shift_R ? XK_Shift_R : k->key() == Qt::Key_Enter ? int(Qt::Key_Return) : k->key(); }
+
+    /* Qt does not match the menu's shortcuts itself while the game's window has the keyboard, or
+     * while the menu bar is hidden. */
+    bool shortcut(QKeyEvent *k)
+    {
+        if (k->key() == Qt::Key_Escape && menu) {
+            events.page = PAGE_MAIN;
+            return true;
+        }
+        if (k->key() == Qt::Key_Escape && isFullScreen()) {
+            full->setChecked(false);
+            return true;
+        }
+        QKeySequence pressed(k->keyCombination());
+        for (QAction *a : findChildren<QAction *>())
+            if (a->isEnabled() && a->shortcuts().contains(pressed)) {
+                a->trigger();
+                return true;
+            }
+        return false;
+    }
+
+    void buildMenus()
+    {
+        QMenu *file = menuBar()->addMenu(T("&File"));
+        file->addAction(QIcon::fromTheme("document-open"), T("&Open Game…"), QKeySequence::Open, this, [this] { chooseFile(); });
+        file->addAction(QIcon::fromTheme("folder-new"), T("&Add Games Folder…"), this, [this] { chooseFolder(); });
+        QAction *server = file->addAction(QIcon::fromTheme("network-server"), T("Add &Server…"), this, [] { addServer = true; });
+        /* Not in the middle of a game */
+        QAction *again = file->addAction(T("&Rescan"), QKeySequence("F5"), this, [this] { rescan = pages->currentWidget() == library; });
+        connect(file, &QMenu::aboutToShow, this, [this, server, again] {
+            server->setEnabled(pages->currentWidget() == library);
+            again->setEnabled(pages->currentWidget() == library);
+        });
+        /* The shortcut works whether the menu was opened or not. */
+        connect(file, &QMenu::aboutToHide, this, [again] { QTimer::singleShot(0, again, [again] { again->setEnabled(true); }); });
+        file->addAction(T("Open &BIOS Folder"), this, [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(biosFolder)); });
+        file->addAction(QIcon::fromTheme("configure"), T("&Settings…"), QKeySequence("Ctrl+,"), this, [this] { settings(); });
+        file->addSeparator();
+        file->addAction(QIcon::fromTheme("application-exit"), T("&Quit"), QKeySequence("Ctrl+Q"), this, [] { events.quit = true; });
+        QMenu *game = menuBar()->addMenu(T("&Game"));
+        pause = game->addAction(QIcon::fromTheme("media-playback-pause"), T("&Pause"), QKeySequence("Ctrl+P"), this, [this] { events.paused = pause->isChecked(); });
+        pause->setCheckable(true);
+        connect(pause, &QAction::toggled, this, [](bool on) { events.paused = on; });
+        reset = game->addAction(QIcon::fromTheme("view-refresh"), T("&Reset"), QKeySequence("Ctrl+R"), this, [] { events.reset = true; });
+        gamepads = game->addAction(QIcon::fromTheme("input-gaming"), T("&Gamepads…"), QKeySequence("Ctrl+G"), this, [] { events.gamepads = true; });
+        game->addSeparator();
+        auto page = [&](const char *icon, const char *text, const char *keys, int number) {
+            pausePages << game->addAction(QIcon::fromTheme(icon), text, QKeySequence(keys), this, [number] { events.page = number; });
+        };
+        page("document-save", T("&Save State…"), "Ctrl+S", PAGE_SAVE);
+        page("document-revert", T("&Load State…"), "Ctrl+L", PAGE_LOAD);
+        game->addSeparator();
+        page("configure", T("&Core Options…"), "", PAGE_OPTIONS);
+        page("video-display", T("S&hader…"), "", PAGE_SHADERS);
+        QMenu *viewMenu = menuBar()->addMenu(T("&View"));
+        full = viewMenu->addAction(QIcon::fromTheme("view-fullscreen"), T("&Full Screen"));
+        full->setShortcuts({QKeySequence("F11"), QKeySequence("Alt+Return")});
+        full->setCheckable(true);
+        connect(full, &QAction::toggled, this, [this](bool on) { on ? showFullScreen() : showNormal(); });
+    }
+
+    /* What takes how much room. Clicking a part of the bar with games in it lists them. */
+    void diskUsage(QWidget *parent)
+    {
+        QDialog d(parent);
+        d.setWindowTitle(T("Disk Usage"));
+        d.resize(620, 520);
+        auto *summary = new QLabel;
+        auto *bar = new UsageBar;
+        auto *parts = new QTreeWidget, *games = new QTreeWidget;
+        for (QTreeWidget *list : {parts, games}) {
+            list->setRootIsDecorated(false);
+            list->setUniformRowHeights(true);
+            list->header()->setStretchLastSection(false);
+        }
+        parts->setHeaderHidden(true);
+        parts->setColumnCount(2);
+        games->setHeaderLabels({T("Game"), T("About"), T("Size")});
+        games->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        for (QTreeWidget *list : {parts, games}) {
+            list->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+            list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        }
+        auto *title = new QLabel;
+        auto *remove = new QPushButton(T("Delete Copy")), *unkeep = new QPushButton(T("Move to Cache"));
+        remove->setToolTip(T("The file on the server is not affected"));
+        unkeep->setToolTip(T("May be removed when the cache is full"));
+        QJsonArray all;
+        auto fill = [&](int part) {
+            games->clear();
+            QJsonObject o = all[part].toObject();
+            bool lists = o["games"].isArray();
+            title->setText(lists ? o["name"].toString() : o["name"].toString() + ": " + o["note"].toString());
+            for (const QJsonValue &v : o["games"].toArray()) {
+                auto *item = new QTreeWidgetItem(games, {v["name"].toString(), v["about"].toString(), v["size"].toString()});
+                item->setData(0, Qt::UserRole, v["file"].toString());
+                item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+            }
+            games->setVisible(lists);
+            remove->setVisible(lists);
+            unkeep->setVisible(lists && part == 1);
+            bar->select(part);
+        };
+        auto load = [&](bool copiesOnly) {
+            QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+            char *text = zanzodo_disk_usage(copiesOnly);
+            QGuiApplication::restoreOverrideCursor();
+            QJsonObject usage = QJsonDocument::fromJson(text).object();
+            zanzodo_free(text);
+            all = usage["parts"].toArray();
+            summary->setText(usage["summary"].toString());
+            int row = std::max(0, parts->indexOfTopLevelItem(parts->currentItem()));
+            QSignalBlocker quiet(parts);
+            parts->clear();
+            for (const QJsonValue &v : all) {
+                auto *item = new QTreeWidgetItem(parts, {v["name"].toString(), v["size"].toString()});
+                QPixmap key(16, 16);
+                key.fill(QColor(v["colour"].toString()));
+                item->setIcon(0, key);
+                item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+            }
+            bar->set(all);
+            parts->setCurrentItem(parts->topLevelItem(row));
+            fill(row);
+        };
+        connect(parts, &QTreeWidget::currentItemChanged, &d, [&](QTreeWidgetItem *now) { if (now) fill(parts->indexOfTopLevelItem(now)); });
+        bar->clicked = [&](int part) { parts->setCurrentItem(parts->topLevelItem(part)); };
+        auto act = [&](bool keepsNoLonger) {
+            QStringList problems;
+            for (QTreeWidgetItem *item : games->selectedItems())
+                if (char *problem = zanzodo_disk_remove(item->data(0, Qt::UserRole).toString().toLatin1(), keepsNoLonger)) {
+                    problems << item->text(0) + ": " + QString::fromUtf8(problem);
+                    zanzodo_free(problem);
+                }
+            load(true);
+            if (!problems.isEmpty())
+                QMessageBox::warning(&d, T("Disk Usage"), problems.join('\n'));
+        };
+        connect(remove, &QPushButton::clicked, &d, [&] { act(false); });
+        connect(unkeep, &QPushButton::clicked, &d, [&] { act(true); });
+        auto enable = [&] {
+            remove->setEnabled(!games->selectedItems().isEmpty());
+            unkeep->setEnabled(remove->isEnabled());
+        };
+        connect(games, &QTreeWidget::itemSelectionChanged, &d, enable);
+        enable();
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        buttons->addButton(remove, QDialogButtonBox::ActionRole);
+        buttons->addButton(unkeep, QDialogButtonBox::ActionRole);
+        for (QPushButton *b : {remove, unkeep})
+            b->setAutoDefault(false);
+        auto *whole = new QVBoxLayout(&d);
+        whole->addWidget(summary);
+        whole->addWidget(bar);
+        whole->addWidget(parts, 3);
+        whole->addWidget(title);
+        whole->addWidget(games, 4);
+        whole->addWidget(buttons);
+        title->setWordWrap(true);
+        load(false);
+        d.exec();
+    }
+
+    void settings()
+    {
+        QDialog d(this);
+        d.setWindowTitle(T("Settings"));
+        auto *key = new QLineEdit(QString::fromUtf8(apiKey));
+        key->setEchoMode(QLineEdit::Password);
+        key->setMinimumWidth(320);
+        auto *show = new QCheckBox(T("Show"));
+        connect(show, &QCheckBox::toggled, key, [key](bool on) { key->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
+        auto *help = new QLabel(T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
+        help->setOpenExternalLinks(true);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        auto *line = new QHBoxLayout;
+        line->addWidget(key);
+        line->addWidget(show);
+        auto *list = new QListWidget;
+        list->addItems(gameFolders);
+        list->setMaximumHeight(110);
+        auto *more = new QPushButton(T("Add…")), *less = new QPushButton(T("Remove"));
+        QStringList added, removed;
+        connect(more, &QPushButton::clicked, &d, [&] {
+            QString path = QFileDialog::getExistingDirectory(&d, T("Add Games Folder"), lastFolder);
+            if (!path.isEmpty() && list->findItems(path, Qt::MatchExactly).isEmpty()) {
+                list->addItem(path);
+                added << path;
+            }
+        });
+        less->setEnabled(false);
+        connect(list, &QListWidget::currentRowChanged, less, [less](int row) { less->setEnabled(row >= 0); });
+        connect(less, &QPushButton::clicked, &d, [&] {
+            std::unique_ptr<QListWidgetItem> item(list->takeItem(list->currentRow()));
+            if (item && !added.removeOne(item->text()))
+                removed << item->text();
+        });
+        auto *side = new QVBoxLayout;
+        side->addWidget(more);
+        side->addWidget(less);
+        side->addStretch();
+        auto *where = new QHBoxLayout;
+        where->addWidget(list);
+        where->addLayout(side);
+        auto *tabs = new QTabWidget;
+        auto tab = [&](const char *name) {
+            auto *page = new QWidget;
+            tabs->addTab(page, name);
+            return new QFormLayout(page);
+        };
+        QFormLayout *form = tab(T("Library"));
+        form->addRow(T("Games folders:"), where);
+        auto *scan = new QCheckBox(T("Rescan on startup"));
+        scan->setChecked(scanAtStart);
+        form->addRow("", scan);
+        auto *title = new QLabel("<b>" + QString(T("Server cache")) + "</b>");
+        form->addRow(title);
+        auto size = [&](const char *name, double now, int decimals, const char *unit, const char *tip) {
+            auto *box = new SizeBox;
+            box->setDecimals(decimals);
+            box->setRange(0, 9999);
+            box->unit = unit;
+            box->setValue(now);
+            box->setToolTip(tip);
+            form->addRow(name, box);
+            return box;
+        };
+        auto *cache = size(T("Size:"), cacheSize, 1, " GiB", T("Remote games are cached on launch. Least recently played games are removed first."));
+        cache->setSpecialValueText(T("Off (one game at a time)"));
+        auto *reserve = size(T("Reserved for small games:"), reserveSize, 0, " MiB", T("Not available to larger games. At most half of the cache."));
+        auto *small = size(T("Small game limit:"), smallSize, 3, " MiB", "");
+        auto *share = new QLabel;
+        auto count = [share, small] {
+            auto fits = std::count_if(cachedGames.begin(), cachedGames.end(), [small](double s) { return s < small->value(); });
+            share->setText(cachedGames.isEmpty() ? QString(T("Cache is empty")) : QString(T("{count} of {all} cached games")).replace("{count}", QString::number(fits)).replace("{all}", QString::number(cachedGames.size())));
+        };
+        connect(small, &QDoubleSpinBox::valueChanged, share, count);
+        count();
+        form->addRow("", share);
+        auto *disk = new QPushButton(T("Disk &Usage…"));
+        /* Not in the middle of a game, which may be one of the copies */
+        disk->setEnabled(pages->currentWidget() == library);
+        connect(disk, &QPushButton::clicked, &d, [&] { diskUsage(&d); });
+        auto *beside = new QHBoxLayout;
+        beside->addWidget(disk);
+        beside->addStretch();
+        form->addRow("", beside);
+        form = tab("RetroAchievements");
+        form->addRow(T("API key:"), line);
+        form->addRow("", help);
+        auto *whole = new QVBoxLayout(&d);
+        whole->addWidget(tabs);
+        whole->addWidget(buttons);
+        if (d.exec() == QDialog::Accepted) {
+            apiKey = key->text().trimmed().toUtf8();
+            apiKeyEntered = true;
+            addFolder = QFile::encodeName(added.join('\n'));
+            removeFolder = QFile::encodeName(removed.join('\n'));
+            if (cache->value() != cacheSize || reserve->value() != reserveSize || small->value() != smallSize) {
+                newCacheSize = cacheSize = cache->value();
+                reserveSize = reserve->value();
+                smallSize = small->value();
+            }
+            if (scan->isChecked() != scanAtStart)
+                newScanAtStart = scanAtStart = scan->isChecked();
+        }
+        releaseKeys();
+    }
+
+    void chooseFile()
+    {
+        QString path = QFileDialog::getOpenFileName(this, T("Open Game"), lastFolder);
+        if (!path.isEmpty())
+            openPath = QFile::encodeName(path);
+    }
+
+    void chooseFolder()
+    {
+        QString path = QFileDialog::getExistingDirectory(this, T("Add Games Folder"), lastFolder);
+        if (!path.isEmpty())
+            addFolder = QFile::encodeName(path);
+    }
+
+public:
+    QString biosFolder, lastFolder, buttonText;
+    QList<QAction *> pausePages;
+};
+
+MainWindow *window;
+
+QString str(const char *s) { return QString::fromUtf8(s); }
+
+void showPage(QWidget *page)
+{
+    window->pages->setCurrentWidget(page);
+    window->show();
+}
+
+} // namespace
+
+extern "C" {
+
+void zq_init(const char *bios_folder, const char *game_folder, bool big_picture)
+{
+    static int argc = 1;
+    static char name[] = "zanzodo", *argv[] = {name, nullptr};
+    QCoreApplication::setApplicationName("zanzodo");
+    new QApplication(argc, argv); /* lives as long as the process */
+    /* Qt adopts the user's locale; cores expect "1.5", not "1,5", from the C library. */
+    std::setlocale(LC_NUMERIC, "C");
+    QApplication::setQuitOnLastWindowClosed(false);
+    window = new MainWindow;
+    window->biosFolder = QFile::decodeName(bios_folder);
+    window->lastFolder = QFile::decodeName(game_folder);
+    if (big_picture)
+        window->becomeBigPicture();
+}
+
+/* What the settings start with. */
+void zq_set_api_key(const char *key) { apiKey = key; }
+
+void zq_warn(const char *text) { QMessageBox::warning(window, "zanzodo", str(text)); }
+
+/* problem: why the last game did not start, or empty */
+void zq_library_show(const char *problem)
+{
+    window->library->problem->setText(str(problem));
+    window->library->problem->setVisible(*problem);
+    showPage(window->library);
+}
+
+void zq_library_begin() { window->library->begin(); }
+
+/* path: empty for a category. place: IS_... */
+void zq_library_add(int depth, const char *name, const char *id, const char *path, const char *system, const char *release, const char *publisher, int place, int can)
+{
+    window->library->add(depth, str(name), str(id), path, {str(system), str(release), str(publisher)}, place, can);
+}
+
+void zq_library_end() { window->library->end(); }
+
+void zq_set_cache(double gigabytes, double reserve, double small, bool scan)
+{
+    cacheSize = gigabytes;
+    reserveSize = reserve;
+    smallSize = small;
+    scanAtStart = scan;
+}
+
+void zq_set_cached(const double *sizes, int count) { cachedGames = QList<double>(sizes, sizes + count); }
+
+void zq_set_place_icon(int place, int side, const uint8_t *pixels) { placeIcons[place] = QImage(pixels, side, side, side * 4, QImage::Format_RGBA8888_Premultiplied).copy(); }
+
+
+/* What the user types, until the next call; null if they would rather not */
+const char *zq_ask_text(const char *title, const char *note, const char *typed, bool secret)
+{
+    static QByteArray text;
+    QInputDialog d(window);
+    d.setWindowTitle(str(title));
+    d.setLabelText(str(note));
+    d.setTextValue(str(typed));
+    d.setTextEchoMode(secret ? QLineEdit::Password : QLineEdit::Normal);
+    d.resize(460, d.sizeHint().height());
+    if (d.exec() != QDialog::Accepted)
+        return nullptr;
+    text = d.textValue().toUtf8();
+    return text.constData();
+}
+
+/* status: what goes on. nothing: what to say while there are no games */
+void zq_library_say(const char *status, const char *nothing)
+{
+    window->library->status->setText(str(status));
+    window->library->nothing->setText(str(nothing));
+}
+
+/* One on each line */
+void zq_set_folders(const char *folders) { gameFolders = str(folders).split('\n', Qt::SkipEmptyParts); }
+
+/* Start asking. button: its text */
+void zq_ask(const char *title, const char *system, const char *text, const char *problem, int n, const char *const *names,
+            const char *const *notes, const char *const *pictures, const char *button)
+{
+    window->setWindowTitle("zanzodo");
+    window->title->setText(str(title));
+    window->system->setText(str(system));
+    window->text->setText(str(text));
+    window->problem->setText(str(problem));
+    window->problem->setVisible(*problem);
+    window->warningIcon->setVisible(*problem);
+    window->buttonText = str(button);
+    window->list->clear();
+    window->list->setFont(QFont());
+    int room = 1;
+    for (int i = 0; i < n; i++)
+        room = qBound(room, int(str(pictures[i]).count('\n')), 4);
+    window->list->setIconSize(glyphsSize(room));
+    for (int i = 0; i < n; i++) {
+        QString note = str(notes[i]);
+        auto *item = new QListWidgetItem(note.isEmpty() ? str(names[i]) : str(names[i]) + "\n" + note, window->list);
+        item->setIcon(glyphs(str(pictures[i]), window->list, room));
+    }
+    window->list->setCurrentRow(0);
+    window->nameButton();
+    answer = -1;
+    turns = false;
+    window->setEdits(false);
+    window->nameButton();
+    showPage(window->chooser);
+    window->list->setFocus();
+}
+
+void zq_select(int line) { window->list->setCurrentRow(line); }
+int zq_selected(void) { return window->list->currentRow(); }
+
+/* For what zq_ask shows, until its next call */
+void zq_turns(bool on) { turns = on; }
+void zq_mono(bool on)
+{
+    if (on)
+        window->list->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+}
+void zq_rename(const char *line) { window->list->currentItem()->setText(str(line)); }
+void zq_edits(bool on) { window->setEdits(on); }
+
+/* text: what to show in the current line meanwhile; until the next zq_ask */
+void zq_waiting(const char *text)
+{
+    window->setWaiting(true);
+    window->list->currentItem()->setText(str(text));
+}
+
+/* From now on (or no longer) a pressed key does nothing but end up in ZqEvents.captured. */
+void zq_capture_key(bool on)
+{
+    capturing = on;
+    events.captured = 0;
+}
+
+void zq_set_keys(const int32_t *codes, const int32_t *targets, int n)
+{
+    keys.clear();
+    for (int i = 0; i < n; i++)
+        keys.push_back({codes[i], targets[i], false});
+    events.keys = 0;
+}
+
+/* Valid until the next call */
+const char *zq_key_name(int32_t code)
+{
+    static QByteArray name;
+    name = code == XK_Shift_R ? QByteArray(T("Right Shift")) : QKeySequence(code).toString(QKeySequence::NativeText).toUtf8();
+    return name.constData();
+}
+
+/* One more, for what those before it lack */
+void zq_glyph_font(const uint8_t *ttf, int size)
+{
+    int id = QFontDatabase::addApplicationFontFromData(QByteArray(reinterpret_cast<const char *>(ttf), size));
+    glyphFonts += QFontDatabase::applicationFontFamilies(id);
+}
+
+/* The gamepad setup of the desktop window */
+void zq_pads_show(const char *title, const char *system, bool in_game)
+{
+    PadsPage *p = window->pads;
+    window->setWindowTitle(str(title));
+    p->title->setText(str(title));
+    p->system->setText(str(system));
+    p->start->setText(in_game ? T("Back to the Game") : T("Start Game"));
+    p->cancel->setVisible(!in_game);
+    padsInput.clear();
+    showPage(p);
+    p->start->setFocus();
+}
+
+void zq_pads_rows(int n) { window->pads->setRows(n); }
+
+static void fill(QComboBox *box, const char *lines, int chosen, bool first_is_none)
+{
+    QStringList all = str(lines).split('\n', Qt::SkipEmptyParts);
+    if (first_is_none)
+        all.prepend(T("Not used"));
+    box->clear();
+    box->addItems(all);
+    box->setCurrentIndex(first_is_none ? chosen + 1 : chosen);
+    box->setVisible(!all.isEmpty());
+    box->setEnabled(all.size() > 1);
+}
+
+/* The lists have a line for each choice. port: -1 if it is not used. The picture is a PNG. */
+void zq_pads_row(int row, const char *name, const char *detail, const uint8_t *png, int size, const char *ports, int port,
+                 const char *types, int type, const char *mappings, int mapping, const char *warning)
+{
+    PadsPage::Row &r = window->pads->rows[row];
+    QString text = "<b>" + str(name).toHtmlEscaped() + "</b>";
+    if (*detail)
+        text += "<br><small>" + str(detail).toHtmlEscaped() + "</small>";
+    r.name->setText(text);
+    QPixmap full;
+    full.loadFromData(png, uint(size), "PNG");
+    double d = window->devicePixelRatio();
+    full = full.scaled((QSizeF(r.picture->size()) * d).toSize(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    full.setDevicePixelRatio(d);
+    r.picture->setPixmap(full);
+    fill(r.port, ports, port, true);
+    fill(r.type, types, type, false);
+    fill(r.mapping, mappings, mapping, false);
+    r.customize->setVisible(port >= 0);
+    r.warning->setText(*warning ? "\u26a0 " + str(warning) : QString());
+    r.warning->setVisible(*warning);
+}
+
+/* A line for each multitap; none if it does not matter */
+void zq_pads_taps(const char *lines, int chosen)
+{
+    fill(window->pads->tap, lines, chosen, false);
+    window->pads->tapName->setVisible(*lines);
+}
+
+void zq_pads_light(int row) { window->pads->rows[row].back->light(); }
+
+bool zq_pads_input(int *what, int *row, int *value)
+{
+    if (padsInput.isEmpty())
+        return false;
+    PadsInput i = padsInput.dequeue();
+    *what = i.what;
+    *row = i.row;
+    *value = i.value;
+    return true;
+}
+
+void zq_open_bios_folder() { QDesktopServices::openUrl(QUrl::fromLocalFile(window->biosFolder)); }
+
+int zq_answer()
+{
+    int a = answer;
+    answer = -1;
+    return a;
+}
+
+/* part < 0: unknown */
+void zq_progress(const char *text, double part)
+{
+    window->status->setText(str(text));
+    window->bar->setRange(0, part < 0 ? 0 : 1000);
+    window->bar->setValue(int(part * 1000));
+    if (window->pages->currentWidget() != window->progress)
+        showPage(window->progress);
+}
+
+/* api: 0 compatible, 1 core profile, 2 ES */
+bool zq_view_open(const char *title, float aspect, int api, int major, int minor, bool debug, bool for_core)
+{
+    QSurfaceFormat format;
+    if (api) {
+        format.setRenderableType(api == 2 ? QSurfaceFormat::OpenGLES : QSurfaceFormat::OpenGL);
+        format.setProfile(api == 1 ? QSurfaceFormat::CoreProfile : QSurfaceFormat::NoProfile);
+        format.setVersion(major, minor);
+    }
+    if (debug)
+        format.setOption(QSurfaceFormat::DebugContext);
+    auto *view = new GameView;
+    view->setSurfaceType(QSurface::OpenGLSurface);
+    view->setFormat(format);
+    auto create = [&](QOpenGLContext *share) -> QOpenGLContext * {
+        auto *c = new QOpenGLContext;
+        c->setFormat(format);
+        c->setShareContext(share);
+        if (c->create())
+            return c;
+        delete c;
+        return nullptr;
+    };
+    if (for_core && !(view->coreContext = create(nullptr))) {
+        delete view;
+        return false;
+    }
+    if (!(view->context = create(view->coreContext))) {
+        delete view;
+        return false;
+    }
+    window->view = view;
+    window->container = QWidget::createWindowContainer(view); /* takes the window over */
+    window->container->setFocusPolicy(Qt::StrongFocus);
+    window->pages->addWidget(window->container);
+    window->inGame(true);
+    if (!window->menu && !window->isFullScreen() && !window->isMaximized()) {
+        QSize screen = window->screen()->availableSize();
+        double height = qMin(qMin(screen.height() * 0.8, screen.width() * 0.9 / aspect), 960.0);
+        window->resize(int(height * aspect), int(height) + window->menuBar()->sizeHint().height());
+    }
+    window->setWindowTitle(str(title));
+    showPage(window->container);
+    window->container->setFocus();
+    /* Contexts can be used once the window is there. */
+    QElapsedTimer t;
+    for (t.start(); !view->isExposed() && t.elapsed() < 2000;)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    return true;
+}
+
+void zq_view_close()
+{
+    if (!window->view)
+        return;
+    window->inGame(false);
+    if (QOpenGLContext *c = QOpenGLContext::currentContext())
+        c->doneCurrent();
+    window->view = nullptr;
+    window->pages->removeWidget(window->container);
+    delete window->container; /* and the view with it */
+    window->container = nullptr;
+}
+
+bool zq_make_current(bool core)
+{
+    GameView *v = window->view;
+    QOpenGLContext *c = core ? v->coreContext : v->context;
+    return QOpenGLContext::currentContext() == c || c->makeCurrent(v);
+}
+
+void zq_swap()
+{
+    /* Without a visible window there is nothing to swap; the pacing notices. */
+    if (window->view->isExposed())
+        window->view->context->swapBuffers(window->view);
+}
+
+void zq_size(uint32_t *width, uint32_t *height)
+{
+    QSizeF s = QSizeF(window->view->size()) * window->view->devicePixelRatio();
+    *width = qMax(1, qRound(s.width()));
+    *height = qMax(1, qRound(s.height()));
+}
+
+double zq_display_hz() { return window->view->screen() ? window->view->screen()->refreshRate() : 0; }
+
+const void *zq_proc_address(const char *name)
+{
+    GameView *v = window->view;
+    if (!v)
+        return nullptr;
+    QOpenGLContext *c = v->coreContext ? v->coreContext : v->context;
+    return reinterpret_cast<const void *>(c->getProcAddress(name));
+}
+
+/* Qt fixes the swap interval when a window is made, but it has to follow the game's frame rate. */
+void zq_swap_interval(int interval)
+{
+    using GetCurrent = void *(*)();
+    auto in = [](const char *lib, const char *name) -> void * {
+        void *l = dlopen(lib, RTLD_LAZY | RTLD_NOLOAD);
+        return l ? dlsym(l, name) : nullptr;
+    };
+    auto eglDisplay = reinterpret_cast<GetCurrent>(in("libEGL.so.1", "eglGetCurrentDisplay"));
+    if (eglDisplay && eglDisplay()) {
+        auto set = reinterpret_cast<unsigned (*)(void *, int)>(in("libEGL.so.1", "eglSwapInterval"));
+        if (set)
+            set(eglDisplay(), interval);
+        return;
+    }
+    for (const char *lib : {"libGLX.so.0", "libGL.so.1"}) {
+        auto display = reinterpret_cast<GetCurrent>(in(lib, "glXGetCurrentDisplay"));
+        auto drawable = reinterpret_cast<unsigned long (*)()>(in(lib, "glXGetCurrentDrawable"));
+        if (!display || !drawable || !display())
+            continue;
+        QOpenGLContext *c = window->view->context;
+        if (auto set = reinterpret_cast<void (*)(void *, unsigned long, int)>(c->getProcAddress("glXSwapIntervalEXT")))
+            set(display(), drawable(), interval);
+        return;
+    }
+}
+
+void zq_menu_size(uint32_t *width, uint32_t *height)
+{
+    if (!window->isVisible())
+        showPage(window->menu);
+    QSizeF s = QSizeF(window->menu->size()) * window->menu->devicePixelRatio();
+    *width = qMax(1, qRound(s.width()));
+    *height = qMax(1, qRound(s.height()));
+}
+
+/* Brings the menu to the front, with a picture of the size above. */
+void zq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
+{
+    window->menu->picture = QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBX8888).copy();
+    window->menu->update();
+    if (window->pages->currentWidget() != window->menu) {
+        menuInput.clear();
+        releaseKeys();
+        showPage(window->menu);
+        window->menu->setFocus();
+    }
+}
+
+/* The arrow key that is held: as `what` below, or -1 */
+int zq_menu_held() { return heldArrow; }
+
+bool zq_menu_alt() { return QGuiApplication::keyboardModifiers() & Qt::AltModifier; }
+
+bool zq_menu_input(int *what, int *x, int *y)
+{
+    if (menuInput.isEmpty())
+        return false;
+    MenuInput i = menuInput.dequeue();
+    *what = i.what;
+    *x = i.x;
+    *y = i.y;
+    return true;
+}
+
+/* Back from a menu to the game. */
+void zq_menu_close(const char *title)
+{
+    window->setWindowTitle(str(title));
+    releaseKeys();
+    showPage(window->container);
+    window->container->setFocus();
+}
+
+void zq_poll(ZqEvents *out)
+{
+    static QByteArray opened, added, removed, game;
+    QCoreApplication::processEvents();
+    /* Widgets closed by the events */
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    opened = openPath;
+    openPath.clear();
+    *out = events;
+    out->open = opened.isEmpty() ? nullptr : opened.constData();
+    out->api_key = std::exchange(apiKeyEntered, false) ? apiKey.constData() : nullptr;
+    added = std::exchange(addFolder, QByteArray());
+    removed = std::exchange(removeFolder, QByteArray());
+    out->add_folder = added.isEmpty() ? nullptr : added.constData();
+    out->remove_folder = removed.isEmpty() ? nullptr : removed.constData();
+    out->add_server = std::exchange(addServer, false);
+    out->cache = std::exchange(newCacheSize, -1);
+    out->reserve = reserveSize;
+    out->small = smallSize;
+    out->scan_at_start = std::exchange(newScanAtStart, -1);
+    out->rescan = std::exchange(rescan, false);
+    out->game_action = std::exchange(gameAction, DO_NOTHING);
+    game = std::exchange(gamePath, QByteArray());
+    out->game = game.isEmpty() ? nullptr : game.constData();
+    events.moved_x = events.moved_y = 0;
+    events.quit = events.retime = events.reset = events.gamepads = false;
+    events.page = NO_PAGE;
+    events.captured = 0;
+}
+
+} // extern "C"
