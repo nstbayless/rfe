@@ -1038,8 +1038,23 @@ fn load(store: &Path) -> Known {
                 launch: launch(&text(&g["system"])),
             },
         });
-        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based: g.get("original").is_some() || !text(&g["release"]).contains("Hack"), entry })
+        // Earlier versions did not keep what a hack is made from, but its picture is that of the original.
+        let based = g.get("original").is_some() || !text(&g["release"]).contains("Hack");
+        let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| *t != e.tags.title).unwrap_or_default(), ..e } });
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, entry })
     }).collect()
+}
+
+/// The title of the game that a picture of libretro's is of, by its address
+fn pictured(address: &str) -> String {
+    let name = address.rsplit('/').next().unwrap_or_default().as_bytes();
+    let (mut plain, mut i) = (Vec::new(), 0);
+    while i < name.len() {
+        let code = name.get(i + 1..i + 3).filter(|_| name[i] == b'%').and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok());
+        plain.push(code.unwrap_or(name[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    natural(&names::title(String::from_utf8_lossy(&plain).trim_end_matches(".png")))
 }
 
 /// Names that are not Unicode are looked at anew each time.
@@ -1235,6 +1250,21 @@ mod tests {
         assert_eq!((copies.len(), file_names(&copies[&games[0].path])), (1, vec!["A (USA).smc".into(), "a/x/A.sfc".into(), "b/x/A.sfc (01234567)".into()]));
         let (games, copies) = merged(all, &["/b/x/A.sfc".into()].into());
         assert!(games[0].path == Path::new("/b/x/A.sfc") && copies[&games[0].path].len() == 3);
+    }
+
+    #[test]
+    fn originals_by_picture() {
+        let of = |name: &str| pictured(&format!("https://x.example/Named_Boxarts/{name}.png"));
+        assert_eq!(of("Super%20Metroid%20%28Japan%2C%20USA%29%20%28En%2CJa%29"), "Super Metroid");
+        assert_eq!(of("Super%20Mario%20Land%202%20DX%20%5BHack%20by%20toruzz%5D"), "Super Mario Land 2 DX");
+        assert_eq!((of("Legend%20of%20Zelda%2C%20The%20%28USA%29"), of("100%")), ("The Legend of Zelda".into(), "100%".into()));
+        let store = std::env::temp_dir().join(format!("rfe-library-{}.json", std::process::id()));
+        let game = |more: Value| { let mut g = json!({"system": "snes", "title": "Rotation", "release": "USA, Hack", "art": ["x/Super%20Metroid%20%28USA%29.png"]}); g.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); json!({"signature": "1", "game": g}) };
+        std::fs::write(&store, json!({"version": VERSION, "files": {"/a": game(json!({})), "/b": game(json!({"original": ""})), "/c": game(json!({"release": "USA"}))}}).to_string()).unwrap();
+        let known = load(&store);
+        let _ = std::fs::remove_file(&store);
+        let original = |p: &str| { let k = &known[Path::new(p)]; (k.based, k.entry.as_ref().unwrap().original.clone()) };
+        assert_eq!([original("/a"), original("/b"), original("/c")], [(false, "Super Metroid".into()), (true, String::new()), (true, String::new())]);
     }
 
     #[test]
