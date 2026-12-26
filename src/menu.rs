@@ -252,6 +252,8 @@ pub struct Item<'a> {
     pub removable: bool,
     /// It is only there to be read: it cannot be chosen.
     pub fixed: bool,
+    /// It does not work here, and is shown so.
+    pub grey: bool,
     /// One of `look::COLOURS`, shown before the value
     pub swatch: Option<usize>,
     /// The colour of its part of the bar
@@ -597,7 +599,8 @@ fn markup(p: &Page) -> String {
                 value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
-            out += &format!(r#"<div class="mako-list-item">{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
+            let grey = if item.grey { " data-disabled" } else { "" };
+            out += &format!(r#"<div class="mako-list-item"{grey}>{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
         }
         out += "</div>";
         if scrolls {
@@ -1459,6 +1462,7 @@ impl Menu {
                 return Some(Answer::Line(0));
             }
             _ if count == 0 => return None,
+            Action::Left | Action::Right if self.turns && self.is_fixed(self.selected) => return None,
             Action::Left | Action::Right if self.turns => {
                 if !self.volumes {
                     self.play(Sound::Cursor);

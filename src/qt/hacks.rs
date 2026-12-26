@@ -2,10 +2,11 @@
 use super::*;
 use crate::cheats::{self, Cheat, Device};
 use crate::cores::Progress;
-use crate::hacks::{self, Hack, Row};
+use crate::hacks::{self, Hack, Row, There};
 use crate::home::Line;
 use super::home_screen::Group;
 use crate::library::Entry;
+use crate::patches::Sums;
 use crate::plaza::{matches, Details, Plaza};
 use crate::remote::{is_remote, Address, Server};
 use crate::warm::Warm;
@@ -33,6 +34,8 @@ struct Switches<'a> {
     problem: &'a str,
     /// Name, note, whether it is on (None: it only is about the next ones), and whether it can be deleted
     lines: Vec<(String, String, Option<bool>, bool)>,
+    /// More about them, and whether they are of no use here. Empty: nothing for any
+    about: Vec<(String, bool)>,
     /// Their order counts, and can be changed.
     movable: bool,
     /// What adds another one is called this, and the note to it.
@@ -56,11 +59,28 @@ fn on_off(on: bool) -> &'static str {
     if on { t!("On") } else { t!("Off") }
 }
 
+/// The game's file, if it is on this machine
+fn file_of(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
+    let warm = Warm::new(dirs, 0);
+    if is_remote(path) { warm.places(path).find(|p| warm.is_here(path) && p.is_file()) } else { Some(path.to_path_buf()) }
+}
+
+/// What a BPS patch is for, and what there is
+fn about_sums(wanted: Option<u32>, sums: Option<&Sums>, here: bool) -> String {
+    let expected = wanted.map_or(t!("unknown").into(), |w| format!("{w:08X}"));
+    let actual = match sums {
+        Some(s) if wanted.is_some_and(|w| s.is_converted(w)) => t!("{crc} (matches after conversion)", crc = format!("{:08X}", s.own)),
+        Some(s) => format!("{:08X}", s.own),
+        None if here => t!("unknown").into(),
+        None => t!("not downloaded").into(),
+    };
+    t!("Expected ROM CRC32: {expected}. This ROM: {actual}", expected, actual)
+}
+
 /// The ROM itself, if it is one that may be compared with a checksum
 fn rom_of(dirs: &Dirs, path: &Path) -> Option<Vec<u8>> {
     const MOST: u64 = 128 << 20;
-    let warm = Warm::new(dirs, 0);
-    let file = if is_remote(path) { warm.places(path).find(|p| warm.is_here(path) && p.is_file())? } else { path.to_path_buf() };
+    let file = file_of(dirs, path)?;
     match gamechecker::readers::archive_entries(&file) {
         Some(entries) => {
             let largest = entries.iter().max_by_key(|e| e.size).filter(|e| e.size <= MOST)?;
@@ -79,7 +99,12 @@ impl Qt {
         if let Some(menu) = &mut self.menu {
             let (title, subtitle) = page.title.split_once('\n').unwrap_or((page.title, ""));
             let mut items: Vec<Item> = page.add.iter().map(|(name, note)| Item { name, note: note.to_string(), ..Default::default() }).collect();
-            items.extend(page.lines.iter().map(|(name, note, on, own)| Item { name, note: note.clone(), value: on.map_or(String::new(), |on| on_off(on).into()), removable: *own, ..Default::default() }));
+            items.extend(page.lines.iter().enumerate().map(|(i, (name, note, on, own))| {
+                let (about, grey) = page.about.get(i).cloned().unwrap_or_default();
+                let note = [note.clone(), about].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" - ");
+                // One that is on can still be turned off.
+                Item { name, note, value: on.map_or(String::new(), |on| on_off(on).into()), removable: *own, grey, fixed: grey && *on == Some(false), ..Default::default() }
+            }));
             menu.show(&Page { title, subtitle, text: page.text, problem: page.problem, items, actions: above, turns: !page.lines.is_empty(), movable: page.movable, ..Default::default() });
             menu.point_at(at + above);
             return;
@@ -89,6 +114,9 @@ impl Qt {
         let on: String = page.lines.iter().map(|l| match l.2 { Some(true) => '1', Some(false) => '0', None => '-' }).collect();
         unsafe {
             rfq_checks(c(&on).as_ptr(), page.movable, c(page.add.unwrap_or_default().0).as_ptr());
+            for (i, (about, grey)) in page.about.iter().enumerate() {
+                rfq_about(i as c_int, c(about).as_ptr(), *grey);
+            }
             rfq_places(c(&lines_of(page.places)).as_ptr());
             rfq_select(at as c_int);
         }
@@ -128,9 +156,9 @@ impl Qt {
     }
 
     /// A line is on or off now: nothing else on its page has changed.
-    fn mark(&mut self, line: usize, on: bool) {
+    fn mark(&mut self, page: &Switches, line: usize, on: bool) {
         match &mut self.menu {
-            Some(menu) => menu.set_value(line, on_off(on)),
+            Some(menu) => menu.set_value(line + page.add.is_some() as usize, on_off(on)),
             // The box may have been ticked for something that did not work.
             None => unsafe { rfq_check(line as c_int, on) },
         }
@@ -141,7 +169,7 @@ impl Qt {
         let title = format!("{}\n{}", self.title_of(game), t!("Cheats, Hacks, & Patches"));
         let mut problem = String::new();
         // What there is on its server is only looked up once.
-        let mut far: Option<Vec<(String, String)>> = None;
+        let mut far: Option<Vec<There>> = None;
         let mut at = 0;
         loop {
             if far.is_none() {
@@ -186,7 +214,7 @@ impl Qt {
     }
 
     /// The patches next to a game on its server
-    fn far_hacks(&mut self, rom: &Path) -> Result<Vec<(String, String)>, String> {
+    fn far_hacks(&mut self, rom: &Path) -> Result<Vec<There>, String> {
         let Some(address) = Address::of(rom) else { return Ok(Vec::new()) };
         let Some(mut server) = self.connect(&address)? else { return Ok(Vec::new()) };
         let title = t!("Connecting to {server} ...", server = address.server());
@@ -197,13 +225,17 @@ impl Qt {
         found.unwrap_or(Ok(Vec::new())).map_err(|e| e.to_string())
     }
 
-    fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)], news: &str) -> Result<(), String> {
+    fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[There], news: &str) -> Result<(), String> {
         let mut news = news.to_string();
         let (system, rom) = (game.system.as_str(), game.path.as_path());
         let title = format!("{}\n{}", self.title_of(game), t!("Toggle Hacks"));
         let mut all = hacks::all(&self.settings, dirs, system, rom, there);
         let mut server: Option<Box<dyn Server>> = None;
         let own = hacks::folder(dirs, rom);
+        let mut sums: Option<Sums> = None;
+        let here = file_of(dirs, rom).is_some();
+        // By their ids: archives take a while to read.
+        let mut wanted: HashMap<String, Option<u32>> = HashMap::new();
         let mut problem = hacks::can_patch(rom).err().unwrap_or_default();
         let mut at = hacks::rows(&all).iter().position(|r| matches!(*r, Row::Hack(i) if all[i].on)).unwrap_or(0);
         loop {
@@ -219,7 +251,14 @@ impl Qt {
                 }
                 _ => {}
             }
-            text.push(if all.is_empty() { t!("No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
+            if all.iter().any(|h| h.bps) && sums.is_none() {
+                sums = self.rom_sums(dirs, game);
+            }
+            for hack in all.iter().filter(|h| h.bps) {
+                wanted.entry(hack.id.clone()).or_insert_with(|| hacks::wanted(hack, there));
+            }
+            let fits = |h: &Hack| !h.bps || wanted.get(&h.id).copied().flatten().zip(sums.as_ref()).is_none_or(|(w, s)| s.fits(w));
+            text.push(if all.is_empty() { t!("No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)") } else if all.iter().any(|h| h.bps) { t!("Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game.") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
             let place = own.display().to_string();
             let known: Vec<String> = all.iter().map(|h| h.id.clone()).collect();
             let settings = self.settings.clone();
@@ -245,7 +284,11 @@ impl Qt {
                 }
             }).collect();
             let add = folders.is_empty().then(|| (t!("Create Hack Directory"), place.as_str()));
-            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: self.menu.is_none() || !all.is_empty(), add, places: &folders, changed: Some(&changed) };
+            let about = rows.iter().map(|row| match *row {
+                Row::Hack(i) if all[i].bps => (about_sums(wanted.get(&all[i].id).copied().flatten(), sums.as_ref(), here), !fits(&all[i])),
+                _ => Default::default(),
+            }).collect();
+            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, about, movable: self.menu.is_none() || !all.is_empty(), add, places: &folders, changed: Some(&changed) };
             self.show_switches(&page, at);
             // Until the page has to be another one
             loop {
@@ -257,12 +300,17 @@ impl Qt {
                             _ => String::new(),
                         };
                         all = hacks::all(&self.settings, dirs, system, rom, there);
+                        wanted.clear();
                         at = at.min(hacks::rows(&all).len().saturating_sub(1));
                         break;
                     }
                     Some(Did::Switch(row)) if row < rows.len() => {
                         at = row;
                         let Row::Hack(n) = rows[row] else { continue };
+                        if !all[n].on && !fits(&all[n]) {
+                            self.mark(&page, row, false);
+                            continue;
+                        }
                         if !all[n].on && all[n].file.is_none() {
                             if let Err(e) = self.bring_hack(dirs, game, &all[n], &mut server) {
                                 problem = e;
@@ -280,24 +328,40 @@ impl Qt {
                             if inside > 0 {
                                 news = t!("Downloaded {n} patches. Enable the one to use.", n = inside);
                             } else {
-                                all.iter_mut().filter(|h| h.id == id).for_each(|h| h.on = h.file.is_some());
+                                // What it is for may only be known now.
+                                let now = all.iter().position(|h| h.id == id && h.file.is_some());
+                                let good = now.is_some_and(|n| !all[n].bps || hacks::wanted(&all[n], there).zip(sums.as_ref()).is_none_or(|(w, s)| s.fits(w)));
+                                if let Some(n) = now.filter(|_| good) {
+                                    hacks::switch(&mut all, n, true);
+                                }
                             }
+                            wanted.clear();
                             problem = hacks::save(&self.settings, system, rom, &all).err().unwrap_or_default();
                             break;
                         }
-                        all[n].on = !all[n].on;
+                        let before = all.clone();
+                        let on = !all[n].on;
+                        hacks::switch(&mut all, n, on);
                         if let Err(e) = hacks::save(&self.settings, system, rom, &all) {
-                            all[n].on = !all[n].on;
+                            all = before;
                             problem = e;
                             break;
                         }
-                        self.mark(row, all[n].on);
+                        // One that is no longer of use cannot be turned on again.
+                        if !fits(&all[n]) {
+                            break;
+                        }
+                        for (row, i) in rows.iter().enumerate().filter_map(|(row, r)| if let Row::Hack(i) = *r { Some((row, i)) } else { None }) {
+                            if all[i].on != before[i].on {
+                                self.mark(&page, row, all[i].on);
+                            }
+                        }
                     }
                     Some(Did::Move(from, to)) if from < rows.len() && to < rows.len() => {
                         at = hacks::moved(&mut all, from, to);
                         let result = hacks::save(&self.settings, system, rom, &all);
                         // Without archives the desktop window's list already is as it should be.
-                        if result.is_err() || self.menu.is_some() || rows.len() > all.len() {
+                        if result.is_err() || self.menu.is_some() || rows.len() > all.len() || at != to {
                             problem = result.err().unwrap_or_default();
                             break;
                         }
@@ -306,6 +370,17 @@ impl Qt {
                 }
             }
         }
+    }
+
+    /// None: the ROM is not here, or is no plain image.
+    fn rom_sums(&mut self, dirs: &Dirs, game: &Entry) -> Option<Sums> {
+        let target = hacks::target(&file_of(dirs, &game.path)?);
+        let system = game.system.clone();
+        // Discs take a while.
+        if target.metadata().ok()?.len() < 64 << 20 {
+            return hacks::sums(&system, &target);
+        }
+        self.wait(t!("Reading ROM..."), &Arc::default(), move || hacks::sums(&system, &target))?
     }
 
     /// Copies one from its server.
@@ -378,7 +453,7 @@ impl Qt {
         }
     }
 
-    fn find_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)]) -> Result<(), String> {
+    fn find_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[There]) -> Result<(), String> {
         let title = format!("{}\n{}", self.title_of(game), t!("Download Hacks"));
         let Some(plaza) = self.plaza(&title) else { return Ok(()) };
         let (client, system, name) = (plaza.clone(), game.system.clone(), self.title_of(game));
@@ -446,7 +521,12 @@ impl Qt {
         let one = new.len() == 1;
         if one {
             let mut all = hacks::all(&self.settings, dirs, system, rom, &[]);
-            all.iter_mut().filter(|h| h.id == new[0]).for_each(|h| h.on = true);
+            let Some(n) = all.iter().position(|h| h.id == new[0]) else { return Err(t!("not found").into()) };
+            let sums = if all[n].bps { self.rom_sums(dirs, game) } else { None };
+            if hacks::wanted(&all[n], &[]).zip(sums).is_some_and(|(w, s)| !s.fits(w)) {
+                return Ok(Some(t!("Downloaded, not enabled: {name} is for another version of this game", name = details.title)));
+            }
+            hacks::switch(&mut all, n, true);
             hacks::save(&self.settings, system, rom, &all)?;
         }
         Ok(Some(if one { t!("Downloaded and enabled: {name}", name = details.title) } else { t!("Downloaded {n} patches. Enable the one to use.", n = new.len()) }))
@@ -505,7 +585,7 @@ impl Qt {
                             problem = e;
                             break;
                         }
-                        self.mark(n, all[n].on);
+                        self.mark(&page, n, all[n].on);
                     }
                     Some(Did::Remove(n)) => {
                         all.remove(n);

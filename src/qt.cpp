@@ -1726,6 +1726,20 @@ void rfq_check(int line, bool on)
     if (QListWidgetItem *item = window->list->item(line))
         item->setCheckState(on ? Qt::Checked : Qt::Unchecked);
 }
+/* tip: shown while the mouse is over the line. grey: it cannot be ticked */
+void rfq_about(int line, const char *tip, bool grey)
+{
+    QSignalBlocker quiet(window->list);
+    QListWidgetItem *item = window->list->item(line);
+    if (!item)
+        return;
+    item->setToolTip(str(tip));
+    if (grey) {
+        if (item->checkState() == Qt::Unchecked)
+            item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+        item->setForeground(window->palette().brush(QPalette::Disabled, QPalette::Text));
+    }
+}
 void rfq_integrations(bool on) { toIntegrations = on; }
 void rfq_open_settings(void) { window->settings(); }
 void rfq_set_pause_on_blur(bool on) { pauseOnBlur = on; }

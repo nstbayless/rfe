@@ -1553,7 +1553,7 @@ msgstr "unsupported file name: {name}"
 msgid "{kind} files are not supported: extract the patch to {folder}"
 msgstr "{kind} files are not supported: extract the patch to {folder}"
 
-#: src/hacks.rs src/manuals.rs
+#: src/hacks.rs src/manuals.rs src/qt/hacks.rs
 #, fuzzy
 msgid "not found"
 msgstr "not found"
@@ -2796,6 +2796,26 @@ msgstr "Metadata"
 
 #: src/qt/hacks.rs
 #, fuzzy
+msgid "unknown"
+msgstr "unknown"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "{crc} (matches after conversion)"
+msgstr "{crc} (matches after conversion)"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "not downloaded"
+msgstr "not downloaded"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Expected ROM CRC32: {expected}. This ROM: {actual}"
+msgstr "Expected ROM CRC32: {expected}. This ROM: {actual}"
+
+#: src/qt/hacks.rs
+#, fuzzy
 msgid "Toggle"
 msgstr "Toggle"
 
@@ -2856,6 +2876,11 @@ msgstr "No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)"
 
 #: src/qt/hacks.rs
 #, fuzzy
+msgid "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game."
+msgstr "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game."
+
+#: src/qt/hacks.rs
+#, fuzzy
 msgid "Applied from top to bottom. Saves are shared with the unpatched game."
 msgstr "Applied from top to bottom. Saves are shared with the unpatched game."
 
@@ -2873,6 +2898,11 @@ msgstr "Create Hack Directory"
 #, fuzzy
 msgid "Downloaded {n} patches. Enable the one to use."
 msgstr "Downloaded {n} patches. Enable the one to use."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Reading ROM..."
+msgstr "Reading ROM..."
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2937,6 +2967,11 @@ msgstr "Romhack Plaza: no files for {name}"
 #, fuzzy
 msgid "Select a file"
 msgstr "Select a file"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Downloaded, not enabled: {name} is for another version of this game"
+msgstr "Downloaded, not enabled: {name} is for another version of this game"
 
 #: src/qt/hacks.rs
 #, fuzzy

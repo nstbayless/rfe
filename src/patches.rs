@@ -165,6 +165,35 @@ fn checksums(patch: &[u8]) -> Result<([u32; 3], &[u8]), Failure> {
     Ok((sums, &patch[4..at]))
 }
 
+/// The CRC32 of the ROM that a BPS patch was made for. `end`: at least its last 12 bytes
+pub fn wanted(end: &[u8]) -> Option<u32> {
+    let at = end.len().checked_sub(12)?;
+    Some(u32::from_le_bytes(end[at..at + 4].try_into().ok()?))
+}
+
+/// A ROM's CRC32, and those of its other forms (see `other_forms`)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sums {
+    pub own: u32,
+    others: Vec<u32>,
+}
+
+impl Sums {
+    pub fn of(system: &str, rom: &[u8]) -> Sums {
+        Sums { own: crc32(rom), others: other_forms(system).iter().filter_map(|f| f(rom)).map(|r| crc32(&r)).collect() }
+    }
+
+    /// Can a patch for this one be applied?
+    pub fn fits(&self, wanted: u32) -> bool {
+        self.own == wanted || self.is_converted(wanted)
+    }
+
+    /// With or without a copier's header, or with its bytes in another order
+    pub fn is_converted(&self, wanted: u32) -> bool {
+        self.own != wanted && self.others.contains(&wanted)
+    }
+}
+
 fn ups(source: &[u8], patch: &[u8], lenient: bool) -> Done {
     let (sums, body) = checksums(patch)?;
     let mut r = Reader(body);
@@ -678,6 +707,10 @@ pub mod tests {
         let headed = [&[0; 512], &rom[..]].concat();
         assert_eq!(apply_all("snes", &headed, &[two.clone()]), Ok(to.clone()));
         assert_eq!(apply_all("snes", &rom, &[named("three", whole_bps(&headed, b"new"))]), Ok(b"new".to_vec()));
-        assert!(apply_all("nes", &headed, &[two]).is_err());
+        assert!(apply_all("nes", &headed, &[two.clone()]).is_err());
+        let wanted = wanted(&two.1).unwrap();
+        let fits = |system: &str, rom: &[u8]| (Sums::of(system, rom).fits(wanted), Sums::of(system, rom).is_converted(wanted));
+        assert_eq!([fits("snes", &rom), fits("snes", &headed), fits("nes", &headed), fits("nes", &first)], [(true, false), (true, true), (false, false), (false, false)]);
+        assert!(super::wanted(b"BPS1").is_none());
     }
 }
