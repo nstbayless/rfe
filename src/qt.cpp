@@ -24,8 +24,7 @@ struct ZqEvents {
     bool quit, retime, reset, paused, gamepads;
     int32_t captured; /* a key pressed since rfq_capture_key, or 0 */
     int32_t page; /* of the pause menu that is wanted: PAGE_... */
-    const char *open; /* these two are valid until the next call */
-    const char *api_key; /* newly entered in the settings; may be empty */
+    const char *open; /* this is valid until the next call */
     const char *add_folder, *remove_folder; /* of games, or null */
     bool add_server; /* a folder on one is wanted */
     double cache;    /* in GiB; below 0: not changed */
@@ -41,6 +40,8 @@ struct ZqEvents {
 extern "C" char *rfe_disk_usage(bool copiesOnly);
 extern "C" char *rfe_disk_remove(const char *file, bool unkeep);
 extern "C" void rfe_free(char *text);
+/* qt/hacks.rs */
+extern "C" int rfe_hacks(const char *game);
 /* qt/achievements.rs */
 extern "C" char *rfe_options();
 extern "C" char *rfe_set_options(const char *json);
@@ -52,7 +53,7 @@ namespace {
 QJsonObject storedOptions();
 
 enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
-enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD }; /* as in game_page.rs */
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS }; /* as in game_page.rs */
 enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
@@ -62,9 +63,28 @@ bool watching = false;
 const int XK_Shift_R = 0xffe2; /* the same on X11 and Wayland; Qt::Key has only one Shift */
 
 ZqEvents events;
-QByteArray openPath, apiKey, addFolder, removeFolder, gamePath;
+QByteArray openPath, addFolder, removeFolder, gamePath;
 int gameAction = DO_NOTHING;
 QImage placeIcons[4];
+
+/* A number in a green circle */
+QIcon bubble(int number)
+{
+    QPixmap image(64, 64);
+    image.fill(Qt::transparent);
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0x1c, 0x8a, 0x43));
+    p.drawEllipse(image.rect());
+    QFont font;
+    font.setBold(true);
+    font.setPixelSize(number > 9 ? 34 : 46);
+    p.setFont(font);
+    p.setPen(Qt::white);
+    p.drawText(image.rect(), Qt::AlignCenter, QString::number(number));
+    return QIcon(image);
+}
 
 /* In the colours that text has */
 QIcon placeIcon(int place)
@@ -87,10 +107,11 @@ bool scanAtStart = true, rescan;
 int newScanAtStart = -1;
 QList<double> cachedGames; /* how large they are, in MiB */
 QStringList gameFolders;
-bool apiKeyEntered = false;
 int answer = -1; /* -1: none yet, -2: given up, else a line of the list, plus one of these: */
 const int TURN_LEFT = 1 << 20, TURN_RIGHT = 1 << 21;
-const int CLEAR = 1 << 22, ADD = 1 << 23;
+const int CLEAR = 1 << 22, ADD = 1 << 23, MOVED = 1 << 24; /* MOVED: from << 12, and to */
+bool checks = false; /* The lines have boxes to tick. */
+bool toIntegrations = false; /* The settings open there. */
 bool turns = false; /* Do left and right change what is in the line? */
 bool edits = false; /* Is it a list of buttons to change? */
 
@@ -125,7 +146,7 @@ protected:
     void resizeEvent(QResizeEvent *) override { events.retime = true; }
 };
 
-enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase };
+enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release };
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
 int heldArrow = -1, heldKey = -1;
@@ -199,6 +220,11 @@ protected:
     {
         if (e->button() == Qt::LeftButton)
             mouse(Click, e);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton)
+            mouse(Release, e);
     }
 
 private:
@@ -634,6 +660,14 @@ private:
         menu.addSeparator();
         add("cpu", T("Set &Core…"), DO_CORE);
         add("configure", T("&Settings…"), DO_SETTINGS);
+        if (int hacks = rfe_hacks(path.constData()); hacks >= 0) {
+            QAction *a = add("", T("Cheats, &Hacks, && Patches…"), DO_HACKS);
+            if (hacks > 0) {
+                a->setIcon(bubble(hacks));
+                a->setIconVisibleInMenu(true);
+                a->setToolTip(QString(T("Hacks enabled: %1")).arg(hacks));
+            }
+        }
         add("document-edit", T("&Metadata…"), DO_EDIT);
         if (i.data(Can).toInt() & 2)
             add("media-optical", T("&Inspect Contents…"), DO_CONTENTS);
@@ -832,11 +866,19 @@ public:
         buttons->addButton(add, QDialogButtonBox::ActionRole);
         buttons->addButton(clear, QDialogButtonBox::ActionRole);
         buttons->addButton(restore, QDialogButtonBox::ResetRole);
-        connect(add, &QPushButton::clicked, this, [this] { answer = list->currentRow() + ADD; });
+        connect(add, &QPushButton::clicked, this, [this] { answer = qMax(list->currentRow(), 0) + ADD; });
         connect(clear, &QPushButton::clicked, this, [this] { answer = list->currentRow() + CLEAR; });
         connect(restore, &QPushButton::clicked, this, [this] { answer = list->count(); });
-        connect(use, &QPushButton::clicked, this, [this] { answer = list->currentRow(); });
-        connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *i) { answer = list->row(i); });
+        connect(use, &QPushButton::clicked, this, [this] { choose(list->currentItem()); });
+        connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *i) { choose(i); });
+        connect(list, &QListWidget::itemChanged, this, [this](QListWidgetItem *i) {
+            if (checks)
+                answer = list->row(i);
+        });
+        connect(list->model(), &QAbstractItemModel::rowsMoved, this, [](const QModelIndex &, int from, int, const QModelIndex &, int to) {
+            if (checks)
+                answer = MOVED + (from << 12) + (to > from ? to - 1 : to);
+        });
         connect(list, &QListWidget::currentRowChanged, this, [this](int) { nameButton(); });
         connect(buttons, &QDialogButtonBox::rejected, this, [] { answer = -2; });
         auto *c = new QVBoxLayout(chooser);
@@ -877,8 +919,18 @@ public:
         });
     }
 
+    void choose(QListWidgetItem *i)
+    {
+        if (checks && i)
+            i->setCheckState(i->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+        else
+            answer = list->row(i);
+    }
+
     void setEdits(bool on)
     {
+        add->setText(T("Add…"));
+        clear->setText(T("Clear"));
         edits = on;
         for (QPushButton *b : {add, clear, restore})
             b->setVisible(on);
@@ -989,10 +1041,10 @@ protected:
                 return true;
             }
         }
-        if (view && e->type() == QEvent::KeyPress && target == list && pages->currentWidget() == chooser) {
-            /* The pause menu in the desktop window */
+        if (e->type() == QEvent::KeyPress && target == list && pages->currentWidget() == chooser) {
+            /* The arrows are for the pause menu in the desktop window. */
             int key = static_cast<QKeyEvent *>(e)->key();
-            if (key == Qt::Key_Escape || (turns && (key == Qt::Key_Left || key == Qt::Key_Right))) {
+            if (key == Qt::Key_Escape || (view && turns && (key == Qt::Key_Left || key == Qt::Key_Right))) {
                 act(key == Qt::Key_Escape ? Back : key == Qt::Key_Left ? Left : Right);
                 return true;
             }
@@ -1291,23 +1343,14 @@ private:
         d.exec();
     }
 
+public:
     void settings()
     {
         QDialog d(this);
         d.setWindowTitle(T("Settings"));
-        auto *key = new QLineEdit(QString::fromUtf8(apiKey));
-        key->setEchoMode(QLineEdit::Password);
-        key->setMinimumWidth(320);
-        auto *show = new QCheckBox(T("Show"));
-        connect(show, &QCheckBox::toggled, key, [key](bool on) { key->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
-        auto *help = new QLabel(T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
-        help->setOpenExternalLinks(true);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-        auto *line = new QHBoxLayout;
-        line->addWidget(key);
-        line->addWidget(show);
         auto *list = new QListWidget;
         list->addItems(gameFolders);
         list->setMaximumHeight(110);
@@ -1431,14 +1474,32 @@ private:
             box->setEnabled(enabled->isChecked());
             connect(enabled, &QCheckBox::toggled, box, &QWidget::setEnabled);
         }
-        form->addRow(T("API key:"), line);
-        form->addRow("", help);
+        form = tab(T("Integrations"));
+        auto secret = [&](const char *key, const char *name, const char *from) {
+            auto *edit = new QLineEdit(before[key].toString());
+            edit->setEchoMode(QLineEdit::Password);
+            edit->setMinimumWidth(320);
+            auto *show = new QCheckBox(T("Show"));
+            connect(show, &QCheckBox::toggled, edit, [edit](bool on) { edit->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
+            auto *line = new QHBoxLayout;
+            line->addWidget(edit);
+            line->addWidget(show);
+            auto *help = new QLabel(from);
+            help->setOpenExternalLinks(true);
+            form->addRow(name, line);
+            form->addRow("", help);
+            return edit;
+        };
+        auto *retro = secret("retroachievements key", T("RetroAchievements API key:"), T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
+        auto *plaza = secret("plaza key", T("Romhack Plaza API key:"), T("API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"));
         auto *whole = new QVBoxLayout(&d);
         whole->addWidget(tabs);
+        if (toIntegrations)
+            tabs->setCurrentIndex(tabs->count() - 1);
+        if (toIntegrations)
+            QTimer::singleShot(0, plaza, [plaza] { plaza->setFocus(); });
         whole->addWidget(buttons);
         if (d.exec() == QDialog::Accepted) {
-            apiKey = key->text().trimmed().toUtf8();
-            apiKeyEntered = true;
             addFolder = QFile::encodeName(added.join('\n'));
             removeFolder = QFile::encodeName(removed.join('\n'));
             if (cache->value() != cacheSize || reserve->value() != reserveSize || small->value() != smallSize) {
@@ -1450,13 +1511,15 @@ private:
                 newScanAtStart = scanAtStart = scan->isChecked();
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()}};
+                            {"unplug", unplug->currentData().toString()},
+                            {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
                 QMessageBox::warning(this, "ReallyFriendlyEmulator", error);
         }
         releaseKeys();
     }
 
+private:
     void chooseFile()
     {
         QString path = QFileDialog::getOpenFileName(this, T("Open Game"), lastFolder);
@@ -1505,9 +1568,6 @@ void rfq_init(const char *bios_folder, const char *game_folder, bool big_picture
     if (big_picture)
         window->becomeBigPicture();
 }
-
-/* What the settings start with. */
-void rfq_set_api_key(const char *key) { apiKey = key; }
 
 void rfq_warn(const char *text) { QMessageBox::warning(window, "ReallyFriendlyEmulator", str(text)); }
 
@@ -1580,6 +1640,8 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     window->problem->setVisible(*problem);
     window->warningIcon->setVisible(*problem);
     window->buttonText = str(button);
+    checks = false;
+    window->list->setDragDropMode(QAbstractItemView::NoDragDrop);
     window->list->clear();
     window->list->setFont(QFont());
     int room = 1;
@@ -1606,6 +1668,33 @@ int rfq_selected(void) { return window->list->currentRow(); }
 
 /* For what rfq_ask shows, until its next call */
 void rfq_turns(bool on) { turns = on; }
+/* on: '1' for each line that is ticked. add: what a button for more is called, if there is one */
+void rfq_checks(const char *on, bool movable, const char *add)
+{
+    QListWidget *list = window->list;
+    for (int i = 0; i < list->count() && on[i]; i++) {
+        QListWidgetItem *item = list->item(i);
+        item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | (movable ? Qt::ItemIsDragEnabled : Qt::NoItemFlags));
+        item->setCheckState(on[i] == '1' ? Qt::Checked : Qt::Unchecked);
+    }
+    if (movable)
+        list->setDragDropMode(QAbstractItemView::InternalMove);
+    if (*add) {
+        window->setEdits(true);
+        window->restore->hide();
+        window->add->setText(str(add));
+        window->clear->setText(T("Remove"));
+    }
+    checks = true;
+}
+void rfq_check(int line, bool on)
+{
+    QSignalBlocker quiet(window->list);
+    if (QListWidgetItem *item = window->list->item(line))
+        item->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+}
+void rfq_integrations(bool on) { toIntegrations = on; }
+void rfq_open_settings(void) { window->settings(); }
 void rfq_set_pause_on_blur(bool on) { pauseOnBlur = on; }
 void rfq_item_picture(int line, const char *file)
 {
@@ -1945,7 +2034,6 @@ void rfq_poll(ZqEvents *out)
     openPath.clear();
     *out = events;
     out->open = opened.isEmpty() ? nullptr : opened.constData();
-    out->api_key = std::exchange(apiKeyEntered, false) ? apiKey.constData() : nullptr;
     added = std::exchange(addFolder, QByteArray());
     removed = std::exchange(removeFolder, QByteArray());
     out->add_folder = added.isEmpty() ? nullptr : added.constData();

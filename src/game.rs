@@ -131,7 +131,16 @@ impl Game for Running<'_> {
 pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &Dirs) -> Result<Outcome, String> {
     crate::crash::running(&format!("{} | {system} | {}", info.id, rom.display()));
     let mut core = Core::open(&dirs.core_path(info), dirs, Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id))?;
-    let mut content = content::prepare(rom, &core, &dirs.cache)?;
+    let hacks = crate::hacks::active(&Settings::new(dirs.settings.clone()), dirs, system, rom);
+    let mut content = content::prepare(rom, &core, &dirs.cache, !hacks.is_empty())?;
+    if !hacks.is_empty() {
+        if crate::stream::is_active() {
+            return Err(t!("Games with hacks cannot be streamed.").into());
+        }
+        content = crate::hacks::patch(content, system, rom, &hacks, &dirs.cache)?;
+    }
+    // Achievements are of the game that is played.
+    let played = if hacks.is_empty() { rom.to_path_buf() } else { content.path.clone() };
     if crate::stream::is_active() {
         match crate::cores::streams(info.id) {
             None => return Err(t!("{core} does not support disc streaming.", core = info.name)),
@@ -140,7 +149,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         }
     }
     let mut screen_open = false;
-    let result = play_loaded(ui, &mut core, info, &content.path, rom, system, dirs, &mut screen_open);
+    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open);
     // The game goes before its files do, and while its OpenGL context still exists.
     if screen_open {
         let _ = ui.screen().enter_core();
@@ -229,7 +238,7 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 
 #[allow(clippy::too_many_arguments)]
 fn play_loaded(
-    ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, rom: &Path, system: &str, dirs: &Dirs, screen_open: &mut bool,
+    ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, [rom, played]: [&Path; 2], system: &str, dirs: &Dirs, screen_open: &mut bool,
 ) -> Result<Outcome, String> {
     if crate::stream::is_active() {
         let name = rom.file_name().unwrap_or_default().to_string_lossy();
@@ -293,6 +302,8 @@ fn play_loaded(
     // What there is to say without an account
     let mut notices: Option<Overlay> = None;
     let mut changes = None;
+    let cheats = if crate::cheats::does_cheats(info.id) { crate::cheats::active(&settings, system, rom) } else { Vec::new() };
+    let mut cheating = false;
     // It cannot be opened yet, in hardcore mode.
     let mut menu = None;
 
@@ -306,7 +317,7 @@ fn play_loaded(
             if achievements.as_ref().map(|a| &a.account) != account.as_ref() {
                 achievements.take().into_iter().for_each(Session::finish);
                 ui.screen().set_layers(Vec::new());
-                achievements = Session::start(&settings, &secrets, core, system, rom, dirs.cache.join("boxes"));
+                achievements = Session::start(&settings, &secrets, core, system, played, dirs.cache.join("boxes"));
                 if achievements.is_some() && chime.is_none() {
                     chime = Sounds::load(ui.sdl()).map_err(|e| eprintln!("{e}")).ok();
                 }
@@ -427,6 +438,11 @@ fn play_loaded(
         }
 
         video.enter_core()?;
+        // Hardcore mode is without them.
+        let allowed = !cheats.is_empty() && !achievements.as_ref().is_some_and(Session::is_hardcore);
+        if std::mem::replace(&mut cheating, allowed) != allowed {
+            core.set_cheats(if allowed { &cheats } else { &[] });
+        }
         core.run();
         if crate::stream::was_lost() {
             // Without the server it cannot go on. The menu lets the user wait, or leave.

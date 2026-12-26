@@ -1052,7 +1052,7 @@ pub mod tests {
         let p = |name: &str| root.join(name);
         let dirs = Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets"), layouts: p("layouts"), mappings: p("mappings"),
-            settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"),
+            settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), patches: p("patches"),
         };
         std::fs::create_dir_all(&dirs.cache).unwrap();
         (root, dirs)

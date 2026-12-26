@@ -26,11 +26,12 @@ pub enum What {
     Remove,
     /// The version that is here, though there is a newer one
     LaunchOld,
+    Hacks,
 }
 
 impl What {
     pub fn of(number: c_int) -> Option<What> {
-        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld].into_iter().find(|w| *w as c_int == number)
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks].into_iter().find(|w| *w as c_int == number)
     }
 }
 
@@ -87,7 +88,7 @@ impl Qt {
     }
 
     /// The core that plays a game, if one is there
-    fn core_of(&self, dirs: &Dirs, game: &Entry) -> Option<&'static CoreInfo> {
+    pub(super) fn core_of(&self, dirs: &Dirs, game: &Entry) -> Option<&'static CoreInfo> {
         crate::cores::for_game(&self.settings, &game.system, &game_key(&game.system, &game.path), |c| dirs.core_path(c).exists())
     }
 
@@ -130,6 +131,11 @@ impl Qt {
         let core = self.core_of(dirs, game).map_or(t!("Not set"), |c| c.name);
         lines.push(line(What::Core, t!("Set Core"), core.into(), t!("Emulator core for this game")));
         lines.push(line(What::Settings, t!("Settings"), String::new(), t!("Settings for this game only")));
+        if crate::hacks::has_any(&game.system) {
+            let mut hacks = line(What::Hacks, t!("Cheats, Hacks, & Patches..."), String::new(), t!("Romhacks, Game Genie, Action Replay"));
+            hacks.1.count = crate::hacks::active(&self.settings, dirs, &game.system, &game.path).len();
+            lines.push(hacks);
+        }
         lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
@@ -155,6 +161,9 @@ impl Qt {
         if !crate::stream::is_kind(&game.path) {
             let kind = game.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
             return Some(Err(t!("Can't launch early -- {kind} files cannot be streamed", kind)));
+        }
+        if !crate::hacks::active(&self.settings, dirs, &game.system, &game.path).is_empty() {
+            return Some(Err(t!("Can't launch early -- hacks enabled").into()));
         }
         Some(match self.core_of(dirs, game).map(|c| crate::cores::streams(c.id)) {
             None => Err(t!("Can't launch early -- no core installed").into()),
@@ -288,6 +297,7 @@ impl Qt {
             What::Remove => self.remove(dirs, &game.path).map(|()| Done::Nothing),
             What::Keep => self.keep(dirs, &game.path),
             What::Core => self.set_core(dirs, game).map(|()| Done::Nothing),
+            What::Hacks => self.show_hacks(dirs, game).map(|()| Done::Nothing),
             What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
             What::Edit => self.edit(dirs, game),
             What::Contents => self.show_contents(dirs, game).map(|()| Done::Nothing),
@@ -391,12 +401,15 @@ impl Qt {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), fixed: self.reading, ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading, ..Default::default() }).collect();
             menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {
             // There the value is next to the name.
-            let names: Vec<String> = lines.iter().map(|l| if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) }).collect();
+            let names: Vec<String> = lines.iter().map(|l| {
+                let name = if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) };
+                if l.count > 0 { format!("{name} ({})", t!("{n} enabled", n = l.count)) } else { name }
+            }).collect();
             let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
             self.show(title, text, problem, items, Some(if self.mono { t!("OK") } else if turns { t!("Next Value") } else { t!("Choose") }));
             unsafe { rfq_turns(turns) };

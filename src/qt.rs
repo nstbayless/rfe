@@ -7,7 +7,7 @@ use crate::input::{pointer, Host, Kind, Model, Pads, Source, KEYBOARD};
 use crate::lobby::{Lobby, Outcome, Plugged, Press, Seat, Step};
 use crate::menu::{Action, Answer, EditPart, Item, Menu, PadsPage, Page, PlayerPart, Prompts};
 use crate::sdl::{Axis, Button, Event, Sdl};
-use crate::secrets::{Secrets, RETROACHIEVEMENTS};
+use crate::secrets::{Secrets, RETROACHIEVEMENTS, ROMHACK_PLAZA};
 use crate::settings::Settings;
 use crate::mappings::{self, mappings, shortcomings};
 use crate::setup::{lines, Layouts, Setup};
@@ -32,6 +32,8 @@ mod inspect;
 mod servers;
 #[path = "qt/achievements.rs"]
 mod achievements;
+#[path = "qt/hacks.rs"]
+mod hack_pages;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -52,7 +54,6 @@ struct ZqEvents {
     captured: i32,
     page: i32,
     open: *const c_char,
-    api_key: *const c_char,
     add_folder: *const c_char,
     remove_folder: *const c_char,
     /// One on a server is to be added.
@@ -82,6 +83,10 @@ extern "C" {
     fn rfq_select(line: c_int);
     fn rfq_selected() -> c_int;
     fn rfq_turns(on: bool);
+    fn rfq_checks(on: *const c_char, movable: bool, add: *const c_char);
+    fn rfq_check(line: c_int, on: bool);
+    fn rfq_integrations(on: bool);
+    fn rfq_open_settings();
     fn rfq_edits(on: bool);
     fn rfq_waiting(text: *const c_char);
     fn rfq_capture_key(on: bool);
@@ -99,7 +104,6 @@ extern "C" {
     fn rfq_pads_taps(lines: *const c_char, chosen: c_int);
     fn rfq_pads_light(row: c_int);
     fn rfq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
-    fn rfq_set_api_key(key: *const c_char);
     fn rfq_item_picture(line: c_int, file: *const c_char);
     fn rfq_set_pause_on_blur(on: bool);
     fn rfq_warn(text: *const c_char);
@@ -372,9 +376,6 @@ impl Qt {
         unsafe { rfq_init(c_path(&dirs.system).as_ptr(), c_path(&folder).as_ptr(), big_picture) };
         glyphs::FONTS.iter().for_each(|f| unsafe { rfq_glyph_font(f.as_ptr(), f.len() as c_int) });
         let secrets = Secrets { path: dirs.secrets.clone() };
-        if !big_picture {
-            unsafe { rfq_set_api_key(c(&secrets.get(RETROACHIEVEMENTS)).as_ptr()) };
-        }
         crate::look::set(Settings::new(dirs.settings.clone()).look());
         let menu = big_picture.then(|| Menu::new(&sdl));
         if big_picture {
@@ -418,7 +419,8 @@ impl Qt {
         match unsafe { rfq_answer() } {
             -1 => None,
             -2 => Some(Answer::Back),
-            // Turned left or right, or cleared: see qt.cpp.
+            // Turned left or right, cleared or moved: see qt.cpp.
+            n if n >= 1 << 24 => Some(Answer::Moved((n >> 12 & 0xfff) as usize, (n & 0xfff) as usize)),
             n if n >= 1 << 23 => Some(Answer::Add((n & 0xffff) as usize)),
             n if n >= 1 << 22 => Some(Answer::Clear((n & 0xffff) as usize)),
             n if n >= 1 << 20 => Some(Answer::Turn((n & 0xffff) as usize, n >= 1 << 21)),
@@ -462,7 +464,7 @@ impl Qt {
         while unsafe { rfq_menu_input(&mut what, &mut x, &mut y) } {
             actions.push([
                 Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
-                Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase,
+                Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase, Action::Release,
             ][what as usize]);
             typed |= what != 6;
             if let Some(way) = actions.last().filter(|a| is_way(a)) {
@@ -571,7 +573,7 @@ fn press(model: Model, source: Source) -> Press {
 /// The keyboard's part. None: not a key. `editing`: it changes what its keys do.
 fn key_press(action: Action, editing: bool) -> Option<Press> {
     Some(match action {
-        Action::Hover(..) | Action::Click(..) => return None,
+        Action::Hover(..) | Action::Click(..) | Action::Release => return None,
         Action::Up => Press::Up,
         Action::Down => Press::Down,
         Action::Left => Press::Left,
@@ -1135,7 +1137,7 @@ impl Qt {
                     (line, show) = (n, true);
                 }
                 Some(Answer::Line(_) | Answer::Back) => return None,
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_)) => {}
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..)) => {}
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -1204,7 +1206,7 @@ impl Ui for Qt {
                 Some(Answer::Line(n)) if n < lines.len() => return Choice::Picked(n),
                 Some(Answer::Line(_)) => unsafe { rfq_open_bios_folder() },
                 Some(Answer::Back) => return Choice::Quit,
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_)) => {}
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..)) => {}
             }
             if looked.elapsed() > Duration::from_millis(500) {
                 if there() {
@@ -1369,12 +1371,6 @@ impl Ui for Qt {
             self.run_menu(pressed);
         } else {
             self.held = None;
-        }
-        if !e.api_key.is_null() {
-            let key = unsafe { CStr::from_ptr(e.api_key) }.to_string_lossy().into_owned();
-            if let Err(e) = self.save_key(&key) {
-                unsafe { rfq_warn(c(&e).as_ptr()) };
-            }
         }
         let held = by.hold > 0 && self.pads.wants_menu(Duration::from_secs(by.hold.into())) && !self.swallow;
         let mut menu = match e.page {

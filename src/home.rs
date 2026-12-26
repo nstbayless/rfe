@@ -160,6 +160,8 @@ enum Key {
 /// A line of a game's page
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
+    /// In a green bubble after the name, unless it is 0
+    pub count: usize,
     pub name: String,
     pub value: String,
     pub note: String,
@@ -1108,7 +1110,7 @@ impl Home {
             let mut html = String::from(r#"<div class="options"><div class="mako-window"><div class="mako-list">"#);
             for (i, line) in self.lines.iter().enumerate() {
                 let selected = if i == self.line { " data-highlighted" } else { "" };
-                html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span><span class="value">{}</span></div>"#, menu::escape(&line.name), if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
+                html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span>{}<span class="value">{}</span></div>"#, menu::escape(&line.name), if line.count > 0 { menu::count(line.count) } else { String::new() }, if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
                 self.places.push((left * height, (top + AROUND + i as f64 * LINE) * height, width * height, LINE * height));
             }
             let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
@@ -1222,7 +1224,7 @@ mod tests {
     fn dirs() -> crate::cores::Dirs {
         let p = PathBuf::new;
         crate::cores::Dirs {
-            cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: "/nonexistent".into(), kept: p(),
+            cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: "/nonexistent".into(), kept: p(), patches: p(),
         }
     }
 

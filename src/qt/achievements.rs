@@ -15,8 +15,6 @@ pub(super) enum Ra {
     Account,
     Hardcore,
     Indicators,
-    Key,
-    RemoveKey,
 }
 
 impl Ra {
@@ -93,11 +91,6 @@ impl Qt {
             lines.push(line(Ra::Hardcore, t!("Hardcore mode"), on_off(self.settings.hardcore()), t!("Disables Load State. Turning it on restarts the game")));
             lines.push(line(Ra::Indicators, t!("Indicators"), on_off(self.settings.achievement_indicators()), t!("Challenges, progress and leaderboard timers during play")));
         }
-        let saved = !self.secrets.get(RETROACHIEVEMENTS).is_empty();
-        lines.push(line(Ra::Key, t!("API key"), String::new(), if saved { t!("For series and badges. Set") } else { t!("For series and badges. Not set") }));
-        if saved {
-            lines.push(line(Ra::RemoveKey, t!("Clear API key"), String::new(), t!("Delete the stored key")));
-        }
         lines
     }
 
@@ -120,12 +113,6 @@ impl Qt {
             },
             Ra::Hardcore => self.settings.set_hardcore(!self.settings.hardcore()),
             Ra::Indicators => self.settings.set_achievement_indicators(!self.settings.achievement_indicators()),
-            Ra::Key => match self.type_in(t!("RetroAchievements API key"), t!("From retroachievements.org/settings"), "", None) {
-                // Nothing entered: nothing changed.
-                Some(key) if !key.trim().is_empty() => self.save_key(&key),
-                _ => Ok(()),
-            },
-            Ra::RemoveKey => self.save_key(""),
         }
     }
 
@@ -133,7 +120,6 @@ impl Qt {
     pub(super) fn can_remove_ra(&self, line: usize) -> bool {
         match self.ra_lines().get(line).map(|l| l.what) {
             Some(Ra::Account) => Account::load(&self.secrets).is_some(),
-            Some(Ra::Key) => !self.secrets.get(RETROACHIEVEMENTS).is_empty(),
             _ => false,
         }
     }
@@ -141,7 +127,6 @@ impl Qt {
     pub(super) fn remove_ra(&mut self, line: usize) -> Result<(), String> {
         match self.ra_lines().get(line).map(|l| l.what) {
             Some(Ra::Account) => Account::forget(&self.secrets),
-            Some(Ra::Key) => self.save_key(""),
             _ => Ok(()),
         }
     }
@@ -355,6 +340,7 @@ extern "C" fn rfe_options() -> *mut c_char {
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
         "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "focus": by.focus, "unplug": by.unplug.id(),
+        "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA),
     });
     c(&all.to_string()).into_raw()
 }
@@ -364,7 +350,12 @@ extern "C" fn rfe_options() -> *mut c_char {
 unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
     let all: serde_json::Value = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).unwrap_or_default();
     let is = |name: &str| all[name].as_bool().unwrap_or(false);
-    problem(stored().and_then(|(settings, _)| {
+    problem(stored().and_then(|(settings, secrets)| {
+        for (field, name) in [("retroachievements key", RETROACHIEVEMENTS), ("plaza key", ROMHACK_PLAZA)] {
+            if let Some(key) = all[field].as_str().filter(|k| k.trim() != secrets.get(name)) {
+                secrets.set(name, key)?;
+            }
+        }
         // Only what is new: the game that is running takes notice.
         if is("achievements") != settings.achievements() {
             settings.set_achievements(is("achievements"))?;

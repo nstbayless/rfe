@@ -155,6 +155,8 @@ pub struct Dirs {
     pub cache: PathBuf,
     /// Games from servers that the user wants to keep, see `warm`
     pub kept: PathBuf,
+    /// The user's romhacks, see `hacks`
+    pub patches: PathBuf,
 }
 
 impl Dirs {
@@ -172,6 +174,7 @@ impl Dirs {
             shaders: config.join("shaders"),
             cache: xdg("XDG_CACHE_HOME", ".cache")?,
             kept: xdg("XDG_DATA_HOME", ".local/share")?.join("kept"),
+            patches: xdg("XDG_DATA_HOME", ".local/share")?.join("patches"),
         })
     }
 
@@ -188,7 +191,7 @@ impl Dirs {
     }
 
     pub fn create(&self) -> std::io::Result<()> {
-        [&self.cores, &self.system, &self.saves, &self.states, &self.shaders].into_iter().try_for_each(std::fs::create_dir_all)
+        [&self.cores, &self.system, &self.saves, &self.states, &self.shaders, &self.patches].into_iter().try_for_each(std::fs::create_dir_all)
     }
 }
 
@@ -266,26 +269,23 @@ fn server() -> Result<String, String> {
     Ok(format!("https://buildbot.libretro.com/nightly/linux/{arch}/latest"))
 }
 
-/// Downloads, checks and installs a core. The file only appears under its name when complete.
-pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
-    let server = server()?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+/// For requests to websites
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
         .tls_config(ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build().into();
+        .build().into()
+}
 
-    let file = format!("{}_libretro.so.zip", core.id);
-    let mut response = match agent.get(format!("{server}/{file}")).call() {
-        Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),
-        result => result.map_err(|e| format!("{file}: {e}"))?,
-    };
+/// All of the answer, of `limit` bytes at most
+pub fn receive(mut response: ureq::http::Response<ureq::Body>, progress: &Progress, limit: u64) -> Result<Vec<u8>, String> {
     let length = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
     progress.total.store(length.unwrap_or(0), Relaxed);
-    let mut packed = Vec::new();
-    let mut reader = response.body_mut().with_config().limit(2 << 30).reader();
+    let mut data = Vec::new();
+    let mut reader = response.body_mut().with_config().limit(limit).reader();
     let mut buf = vec![0u8; 64 << 10];
     loop {
         if progress.cancel.load(Relaxed) {
@@ -293,11 +293,22 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
         }
         let n = reader.read(&mut buf).map_err(|e| t!("download: {e}", e))?;
         if n == 0 {
-            break;
+            return Ok(data);
         }
-        packed.extend_from_slice(&buf[..n]);
-        progress.done.store(packed.len() as u64, Relaxed);
+        data.extend_from_slice(&buf[..n]);
+        progress.done.store(data.len() as u64, Relaxed);
     }
+}
+
+/// Downloads, checks and installs a core. The file only appears under its name when complete.
+pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
+    let server = server()?;
+    let file = format!("{}_libretro.so.zip", core.id);
+    let response = match agent().get(format!("{server}/{file}")).call() {
+        Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),
+        result => result.map_err(|e| format!("{file}: {e}"))?,
+    };
+    let packed = receive(response, progress, 2 << 30)?;
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|e| format!("{file}: {e}"))?;
     let mut member = archive.by_name(file.trim_end_matches(".zip")).map_err(|e| format!("{file}: {e}"))?;
@@ -362,7 +373,7 @@ mod tests {
     #[test]
     fn bios_files() {
         let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
-        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new() };
+        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), patches: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();
         assert_eq!((missing("psx", 0, "a.cue"), missing("psx", 1, "a.cue")), (0, 1));

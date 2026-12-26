@@ -38,6 +38,8 @@ adapted by hunterk. In `assets/shaders`.
 ## Data
 
 - [libretro-database](https://github.com/libretro/libretro-database), compiled from No-Intro, Redump, TOSEC and others: which game a file is
+- Cheat codes: [libretro-database](https://github.com/libretro/libretro-database) (`cht`), downloaded when first needed
+- [Romhack Plaza](https://romhackplaza.org): hacks and translations, downloaded with the user's own API key; they belong to their authors
 - [RetroAchievements](https://retroachievements.org): hashes, and the hubs that series, licences and publishers come from
 - [Sega Retro](https://segaretro.org): games for Sega's multitaps
 

@@ -219,8 +219,9 @@ impl Qt {
         MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings" || !achieving && l.0 == "Achievements"))
     }
 
-    pub(super) fn save_key(&mut self, key: &str) -> Result<(), String> {
-        self.secrets.set(RETROACHIEVEMENTS, key)?;
+    /// `name`: as in `secrets`
+    pub(super) fn save_key(&mut self, name: &str, key: &str) -> Result<(), String> {
+        self.secrets.set(name, key)?;
         if let Some(menu) = &self.menu {
             menu.saved();
         }
@@ -405,7 +406,7 @@ impl Qt {
                 previewed = Instant::now();
             }
             let (step, line) = match self.answer() {
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Alt | Answer::Remove(_) | Answer::Text(_)) => {
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..) | Answer::Text(_)) => {
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }

@@ -828,6 +828,8 @@ api! {
     serialize_size: fn() -> usize;
     serialize: fn(*mut c_void, usize) -> bool;
     unserialize: fn(*const c_void, usize) -> bool;
+    cheat_reset: fn();
+    cheat_set: fn(c_uint, bool, *const c_char);
 }
 
 const SAVE_RAM: c_uint = 0;
@@ -918,6 +920,14 @@ impl Core {
 
     pub fn reset(&self) {
         unsafe { (self.api.reset)() }
+    }
+
+    /// These codes and no others are in effect from now on.
+    pub fn set_cheats(&self, codes: &[String]) {
+        unsafe { (self.api.cheat_reset)() };
+        for (i, code) in codes.iter().filter_map(|c| CString::new(c.as_str()).ok()).enumerate() {
+            unsafe { (self.api.cheat_set)(i as c_uint, true, code.as_ptr()) };
+        }
     }
 
     /// Lets the core say which options are visible now.

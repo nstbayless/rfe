@@ -15,7 +15,7 @@ use crate::tree::{self, Node, Tags};
 
 /// The pages of the settings that are just lists
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Group {
+pub(super) enum Group {
     Main,
     Library,
     Cache,
@@ -25,6 +25,16 @@ enum Group {
     /// What opens the pause menu
     Pause,
     RetroAchievements,
+    /// Keys to other sites
+    Integrations,
+}
+
+/// Their names in `secrets`, what they are called, what for and where from
+fn keys() -> [(&'static str, &'static str, &'static str, &'static str); 2] {
+    [
+        (RETROACHIEVEMENTS, t!("RetroAchievements API key"), t!("Series and badges"), t!("From retroachievements.org/settings")),
+        (ROMHACK_PLAZA, t!("Romhack Plaza API key"), t!("Hack downloads"), t!("romhackplaza.org > Settings > API Keys")),
+    ]
 }
 
 impl Group {
@@ -38,6 +48,7 @@ impl Group {
             Group::Sounds => t!("Sounds"),
             Group::Pause => t!("Pause Menu"),
             Group::RetroAchievements => "RetroAchievements",
+            Group::Integrations => t!("Integrations"),
         }
     }
 
@@ -74,6 +85,8 @@ enum Setting {
     Focus,
     Unplug,
     RetroAchievements(Ra),
+    /// A number in `keys`
+    Key(usize),
     Exit,
 }
 
@@ -604,7 +617,8 @@ impl Qt {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
                 open(Group::Interface, t!("Colours, sounds, pause menu")),
-                open(Group::RetroAchievements, t!("Achievements, account, API key")),
+                open(Group::RetroAchievements, t!("Achievements, account")),
+                open(Group::Integrations, t!("API keys")),
                 line(Setting::Exit, t!("Exit"), String::new(), ""),
             ],
             Group::Library => vec![
@@ -659,6 +673,9 @@ impl Qt {
                 ]
             }
             Group::RetroAchievements => self.ra_lines().into_iter().map(|l| line(Setting::RetroAchievements(l.what), l.name, l.value, l.note)).collect(),
+            Group::Integrations => keys().iter().enumerate().map(|(i, (secret, name, about, _))| {
+                line(Setting::Key(i), name, if self.secrets.get(secret).is_empty() { t!("Not set") } else { t!("Set") }.into(), about)
+            }).collect(),
         }
     }
 
@@ -723,6 +740,7 @@ impl Qt {
             Shown::Folders => line < self.settings.folders().len(),
             Shown::Copies(kept) => line < self.usage.games(*kept).len(),
             Shown::List(Group::RetroAchievements) => self.can_remove_ra(line),
+            Shown::List(Group::Integrations) => keys().get(line).is_some_and(|k| !self.secrets.get(k.0).is_empty()),
             _ => false,
         }
     }
@@ -815,7 +833,7 @@ impl Qt {
             Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i), ..Default::default() }
         }).collect();
         // Only where something has a value
-        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Interface));
+        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Interface | Group::Integrations));
         let volumes = matches!(page, Shown::List(Group::Sounds));
         let actions = if matches!(page, Shown::Browse(_)) { 2 } else { 0 };
         let shares = if matches!(page, Shown::Disk) { self.usage.sizes.map(|s| s as f64).into() } else { Vec::new() };
@@ -850,7 +868,7 @@ impl Qt {
 
     /// Some(true): the games should be looked for again. None: rfe should close.
     fn run_settings(&mut self) -> Option<bool> {
-        self.over_home(Self::settings_pages)
+        self.over_home(|qt| qt.settings_pages(Group::Main))
     }
 
     fn set_backdrop(&mut self) {
@@ -879,9 +897,12 @@ impl Qt {
         result
     }
 
-    fn settings_pages(&mut self) -> Option<bool> {
-        let mut page = Shown::List(Group::Main);
-        self.show_settings(&page, 0, "");
+    /// `start`: where they begin, and where Back leaves them
+    pub(super) fn settings_pages(&mut self, start: Group) -> Option<bool> {
+        let mut page = Shown::List(start);
+        // Only what needs a key for it goes there directly.
+        let line = if start == Group::Integrations { keys().iter().position(|k| k.0 == ROMHACK_PLAZA) } else { None };
+        self.show_settings(&page, line.unwrap_or(0), "");
         let mut scanning = self.is_scanning();
         let mut looked = Instant::now();
         loop {
@@ -920,7 +941,7 @@ impl Qt {
             let mut problem = String::new();
             let mut line = 0;
             page = match (page, answer) {
-                (Shown::List(Group::Main), Answer::Back) => return Some(false),
+                (Shown::List(group), Answer::Back) if group == start || group == Group::Main => return Some(false),
                 (Shown::List(group), Answer::Back) => {
                     line = self.settings_lines(group.parent()).iter().position(|l| l.setting == Setting::Open(group)).unwrap_or(0);
                     Shown::List(group.parent())
@@ -933,7 +954,7 @@ impl Qt {
                     };
                     let up = if let Answer::Turn(_, up) = answer { Some(up) } else { None };
                     match setting {
-                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Exit if up.is_some() => {
+                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Exit if up.is_some() => {
                             page = Shown::List(group);
                             continue;
                         }
@@ -968,6 +989,17 @@ impl Qt {
                             }
                             Shown::List(group)
                         }
+                        Setting::Key(i) => {
+                            let (secret, name, _, from) = keys()[i];
+                            // Nothing entered: nothing changed.
+                            if let Some(key) = self.type_in(name, from, "", None).filter(|k| !k.trim().is_empty()) {
+                                problem = self.save_key(secret, &key).err().unwrap_or_default();
+                            }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
                         Setting::Exit => return None,
                         setting => {
                             problem = self.change_setting(setting, up).err().unwrap_or_default();
@@ -979,6 +1011,11 @@ impl Qt {
                     problem = self.remove_ra(n).err().unwrap_or_default();
                     line = n;
                     Shown::List(Group::RetroAchievements)
+                }
+                (Shown::List(Group::Integrations), Answer::Remove(n)) => {
+                    problem = keys().get(n).and_then(|k| self.save_key(k.0, "").err()).unwrap_or_default();
+                    line = n;
+                    Shown::List(Group::Integrations)
                 }
                 (Shown::Folders, Answer::Remove(n)) => {
                     line = 1;

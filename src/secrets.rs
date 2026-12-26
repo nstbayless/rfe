@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 /// For RetroAchievements' web API.
 pub const RETROACHIEVEMENTS: &str = "retroachievements_api_key";
+/// For Romhack Plaza's.
+pub const ROMHACK_PLAZA: &str = "romhackplaza_api_key";
 
 pub struct Secrets {
     pub path: PathBuf,

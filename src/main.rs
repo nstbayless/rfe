@@ -7,6 +7,7 @@ mod bios;
 mod content;
 mod core;
 mod artwork;
+mod cheats;
 mod cores;
 mod crash;
 mod databases;
@@ -19,6 +20,7 @@ mod fakepads;
 mod game;
 mod gamescope;
 mod glyphs;
+mod hacks;
 mod home;
 mod input;
 mod inspect;
@@ -31,6 +33,8 @@ mod menu;
 mod multitap;
 mod pacing;
 mod partial;
+mod patches;
+mod plaza;
 mod qt;
 mod remote;
 mod scheme;
@@ -77,6 +81,7 @@ Files:
   $XDG_CACHE_HOME/rfe/databases  downloaded game databases
   $XDG_CACHE_HOME/rfe/crash.log  details of crashes
   $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled
+  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...
 
 SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.
 

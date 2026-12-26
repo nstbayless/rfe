@@ -1,0 +1,514 @@
+//! A game's pages for cheats, hacks and patches, in both interfaces.
+use super::*;
+use crate::cheats::{self, Cheat, Device};
+use crate::cores::Progress;
+use crate::hacks::{self, Hack};
+use crate::home::Line;
+use super::home_screen::Group;
+use crate::library::Entry;
+use crate::plaza::{matches, Details, Plaza};
+use crate::remote::{is_remote, Address, Server};
+use crate::warm::Warm;
+use std::sync::Arc;
+
+/// How many hacks a game has on, for the desktop window's menu. Below 0: it cannot have any.
+#[no_mangle]
+extern "C" fn rfe_hacks(game: *const c_char) -> c_int {
+    let path = Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(game) }.to_bytes()));
+    let Some((dirs, games)) = crate::disk::state() else { return -1 };
+    let Some(game) = games.iter().find(|g| g.path == path).filter(|g| hacks::has_any(&g.system)) else { return -1 };
+    hacks::active(&Settings::new(dirs.settings.clone()), &dirs, &game.system, path).len() as c_int
+}
+
+/// A page of things to turn on and off
+#[derive(Default)]
+struct Switches<'a> {
+    title: &'a str,
+    text: &'a str,
+    problem: &'a str,
+    /// Name, note, whether it is on, and whether it can be deleted
+    lines: Vec<(String, String, bool, bool)>,
+    /// Their order counts, and can be changed.
+    movable: bool,
+    /// What adds another one is called this.
+    add: Option<&'a str>,
+}
+
+enum Did {
+    Back,
+    Switch(usize),
+    Move(usize, usize),
+    Add,
+    Remove(usize),
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { t!("On") } else { t!("Off") }
+}
+
+/// The ROM itself, if it is one that may be compared with a checksum
+fn rom_of(dirs: &Dirs, path: &Path) -> Option<Vec<u8>> {
+    const MOST: u64 = 128 << 20;
+    let warm = Warm::new(dirs, 0);
+    let file = if is_remote(path) { warm.places(path).find(|p| warm.is_here(path) && p.is_file())? } else { path.to_path_buf() };
+    match gamechecker::readers::archive_entries(&file) {
+        Some(entries) => {
+            let largest = entries.iter().max_by_key(|e| e.size).filter(|e| e.size <= MOST)?;
+            let mut data = Vec::new();
+            largest.stream(&mut |b| data.extend_from_slice(b)).ok()?;
+            Some(data)
+        }
+        None => std::fs::metadata(&file).ok().filter(|m| m.len() <= MOST).and_then(|_| std::fs::read(&file).ok()),
+    }
+}
+
+impl Qt {
+    fn show_switches(&mut self, page: &Switches, at: usize) {
+        self.answers.clear();
+        let above = page.add.is_some() as usize;
+        if let Some(menu) = &mut self.menu {
+            let (title, subtitle) = page.title.split_once('\n').unwrap_or((page.title, ""));
+            let mut items: Vec<Item> = page.add.iter().map(|name| Item { name, ..Default::default() }).collect();
+            items.extend(page.lines.iter().map(|(name, note, on, own)| Item { name, note: note.clone(), value: on_off(*on).into(), removable: *own, ..Default::default() }));
+            menu.show(&Page { title, subtitle, text: page.text, problem: page.problem, items, actions: above, turns: true, movable: page.movable, ..Default::default() });
+            menu.point_at(at + above);
+            return;
+        }
+        let items = page.lines.iter().map(|(name, note, _, _)| Item { name, note: note.clone(), ..Default::default() }).collect();
+        self.show(page.title, page.text, page.problem, items, Some(t!("Toggle")));
+        let on: String = page.lines.iter().map(|l| if l.2 { '1' } else { '0' }).collect();
+        unsafe {
+            rfq_checks(c(&on).as_ptr(), page.movable, c(page.add.unwrap_or_default()).as_ptr());
+            rfq_select(at as c_int);
+        }
+    }
+
+    /// What is done on such a page. None: the window was closed
+    fn switched(&mut self, page: &Switches) -> Option<Did> {
+        let above = page.add.is_some() as usize;
+        loop {
+            if self.poll().quit {
+                return None;
+            }
+            match self.answer() {
+                Some(Answer::Back) => return Some(Did::Back),
+                Some(Answer::Line(0)) if above > 0 && self.menu.is_some() => return Some(Did::Add),
+                Some(Answer::Add(_)) if above > 0 => return Some(Did::Add),
+                // In the desktop window that is a button and no line.
+                Some(answer) => {
+                    let above = if self.menu.is_some() { above } else { 0 };
+                    match answer {
+                        Answer::Line(n) | Answer::Turn(n, _) if n >= above => return Some(Did::Switch(n - above)),
+                        Answer::Remove(n) | Answer::Clear(n) if n >= above && page.lines.get(n - above).is_some_and(|l| l.3) => return Some(Did::Remove(n - above)),
+                        Answer::Moved(from, to) if from >= above && to >= above => return Some(Did::Move(from - above, to - above)),
+                        _ => {}
+                    }
+                }
+                None => std::thread::sleep(Duration::from_millis(8)),
+            }
+        }
+    }
+
+    /// A line is on or off now: nothing else on its page has changed.
+    fn mark(&mut self, line: usize, on: bool) {
+        match &mut self.menu {
+            Some(menu) => menu.set_value(line, on_off(on)),
+            // The box may have been ticked for something that did not work.
+            None => unsafe { rfq_check(line as c_int, on) },
+        }
+    }
+
+    pub(super) fn show_hacks(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {
+        let (system, rom) = (game.system.as_str(), game.path.as_path());
+        let title = format!("{}\n{}", self.title_of(game), t!("Cheats, Hacks, & Patches"));
+        let mut problem = String::new();
+        // What there is on its server is only looked up once.
+        let mut far: Option<Vec<(String, String)>> = None;
+        let mut at = 0;
+        loop {
+            if far.is_none() {
+                far = Some(Vec::new());
+                match self.far_hacks(rom) {
+                    Ok(found) => far = Some(found),
+                    Err(e) => problem = e,
+                }
+                if self.closing {
+                    return Ok(());
+                }
+            }
+            let there = far.as_deref().unwrap_or_default();
+            let all = hacks::all(&self.settings, dirs, system, rom, there);
+            let line = |name: &str, value: String, note: String, count: usize| Line { name: name.into(), value, note, count, ..Default::default() };
+            let on = all.iter().filter(|h| h.on).count();
+            let mut lines = vec![
+                line(t!("Hacks..."), String::new(), tn!("{n} available", "{n} available", all.len()), on),
+                line(t!("Download Hacks..."), String::new(), "Romhack Plaza".into(), 0),
+            ];
+            let core = self.core_of(dirs, game);
+            let kinds = cheats::devices(system);
+            for kind in kinds {
+                let note = match core.filter(|c| !cheats::does_cheats(c.id)) {
+                    Some(core) => t!("{core} does not support cheats", core = core.name),
+                    None => t!("Enable and add codes").into(),
+                };
+                lines.push(line(&format!("{}...", cheats::device_name(*kind, system)), String::new(), note, cheats::count(&self.settings, system, rom, *kind)));
+            }
+            let Some((n, _)) = self.pick_at(&title, "", &problem, &lines, at, false) else { return Ok(()) };
+            at = n;
+            let result = match n {
+                0 => self.switch_hacks(dirs, game, there, ""),
+                1 => self.find_hacks(dirs, game, there),
+                n => self.show_cheats(dirs, game, kinds[n - 2]),
+            };
+            if self.closing {
+                return Ok(());
+            }
+            problem = result.err().unwrap_or_default();
+        }
+    }
+
+    /// The patches next to a game on its server
+    fn far_hacks(&mut self, rom: &Path) -> Result<Vec<(String, String)>, String> {
+        let Some(address) = Address::of(rom) else { return Ok(Vec::new()) };
+        let Some(mut server) = self.connect(&address)? else { return Ok(Vec::new()) };
+        let title = t!("Connecting to {server} ...", server = address.server());
+        let found = self.wait(&title, &Arc::default(), move || {
+            server.hurry();
+            hacks::there(&mut *server, &address)
+        });
+        found.unwrap_or(Ok(Vec::new())).map_err(|e| e.to_string())
+    }
+
+    fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)], news: &str) -> Result<(), String> {
+        let (system, rom) = (game.system.as_str(), game.path.as_path());
+        let title = format!("{}\n{}", self.title_of(game), t!("Hacks"));
+        let mut all = hacks::all(&self.settings, dirs, system, rom, there);
+        let mut server: Option<Box<dyn Server>> = None;
+        let place = match rom.parent().filter(|_| !is_remote(rom)) {
+            Some(folder) => folder.join(rom.file_stem().unwrap_or_default()),
+            None => hacks::folder(dirs, system, rom),
+        };
+        let mut problem = hacks::can_patch(rom).err().unwrap_or_default();
+        let mut at = all.iter().position(|h| h.on).unwrap_or(0);
+        loop {
+            let text = match (news, all.len()) {
+                (_, 0) => t!("No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n{folder}", folder = place.display()),
+                ("", _) => t!("Applied from top to bottom. Saves are shared with the unpatched game.").into(),
+                _ => news.into(),
+            };
+            let lines = all.iter().map(|h| {
+                let mut note = vec![h.kind()];
+                note.extend(Some(h.folder().to_string()).filter(|f| !f.is_empty()));
+                note.extend(h.file.is_none().then(|| t!("on the server").into()));
+                (h.name().to_string(), note.join(" - "), h.on, false)
+            }).collect();
+            let page = Switches { title: &title, text: &text, problem: &problem, lines, movable: true, add: None };
+            self.show_switches(&page, at);
+            // Until the page has to be another one
+            loop {
+                match self.switched(&page) {
+                    None | Some(Did::Back) => return Ok(()),
+                    Some(Did::Switch(n)) if n < all.len() => {
+                        at = n;
+                        if !all[n].on && all[n].file.is_none() {
+                            if let Err(e) = self.bring_hack(dirs, game, &all[n], &mut server) {
+                                problem = e;
+                                break;
+                            }
+                            if self.closing {
+                                return Ok(());
+                            }
+                            let before = all;
+                            all = hacks::all(&self.settings, dirs, system, rom, there);
+                            // Their order here may not have been saved yet.
+                            all.sort_by_key(|h| before.iter().position(|b| b.id == h.id));
+                            all[n].on = all[n].file.is_some();
+                            problem = hacks::save(&self.settings, system, rom, &all).err().unwrap_or_default();
+                            break;
+                        }
+                        all[n].on = !all[n].on;
+                        if let Err(e) = hacks::save(&self.settings, system, rom, &all) {
+                            all[n].on = !all[n].on;
+                            problem = e;
+                            break;
+                        }
+                        self.mark(n, all[n].on);
+                    }
+                    Some(Did::Move(from, to)) if from < all.len() && to < all.len() => {
+                        let hack = all.remove(from);
+                        all.insert(to, hack);
+                        at = to;
+                        let result = hacks::save(&self.settings, system, rom, &all);
+                        if result.is_err() || self.menu.is_some() {
+                            problem = result.err().unwrap_or_default();
+                            break;
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Copies one from its server.
+    fn bring_hack(&mut self, dirs: &Dirs, game: &Entry, hack: &Hack, server: &mut Option<Box<dyn Server>>) -> Result<(), String> {
+        let Some(address) = Address::of(&game.path) else { return Err(t!("Not a remote game.").into()) };
+        let connected = match server.take() {
+            Some(server) => Some(server),
+            None => self.connect(&address)?,
+        };
+        let Some(mut connected) = connected else { return Ok(()) };
+        let (dirs, game, hack) = (dirs.clone(), game.clone(), hack.clone());
+        let title = t!("Downloading {name}", name = hack.name());
+        let done = self.wait(&title, &Arc::default(), move || {
+            let result = hacks::bring(&mut *connected, &dirs, &game.system, &game.path, &hack);
+            (connected, result)
+        });
+        let Some((connected, result)) = done else { return Ok(()) };
+        // After a failure the connection may be of no more use.
+        *server = Some(connected).filter(|_| result.is_ok());
+        result
+    }
+
+    /// Asks for Romhack Plaza's key until there is one. None: the user went back.
+    fn plaza(&mut self, title: &str) -> Option<Plaza> {
+        let text = t!("Romhack Plaza requires an API key. Create one at romhackplaza.org under Settings > API Keys.\nScopes: entries:read, entries:download, metadata:read");
+        loop {
+            let key = self.secrets.get(ROMHACK_PLAZA);
+            if !key.is_empty() {
+                return Some(Plaza::new(key));
+            }
+            let open = t!("Open Settings");
+            self.answers.clear();
+            if let Some(menu) = &mut self.menu {
+                let (title, subtitle) = title.split_once('\n').unwrap_or((title, ""));
+                menu.show(&Page { title, subtitle, text, items: vec![Item { name: open, note: t!("Settings > Integrations").into(), ..Default::default() }], alt: Some(t!("settings")), ..Default::default() });
+            } else {
+                self.show(title, text, "", vec![Item { name: t!("Settings > Integrations"), ..Default::default() }], Some(open));
+                // Whichever way they are opened
+                unsafe { rfq_integrations(true) };
+            }
+            let changes = crate::settings::changes();
+            let answer = loop {
+                if self.poll().quit {
+                    break None;
+                }
+                // They may have been opened from the menu bar, too.
+                if self.menu.is_none() && changes != crate::settings::changes() {
+                    break Some(Answer::Alt);
+                }
+                match self.answer() {
+                    None => std::thread::sleep(Duration::from_millis(8)),
+                    answer => break answer,
+                }
+            };
+            let goes_on = match answer {
+                None | Some(Answer::Back) => false,
+                Some(Answer::Line(_) | Answer::Alt) if self.menu.is_some() => self.settings_pages(Group::Integrations).is_some(),
+                Some(Answer::Line(_)) => {
+                    unsafe { rfq_open_settings() };
+                    true
+                }
+                _ => true,
+            };
+            if self.menu.is_none() {
+                unsafe { rfq_integrations(false) };
+            }
+            if !goes_on {
+                return None;
+            }
+        }
+    }
+
+    fn find_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)]) -> Result<(), String> {
+        let title = format!("{}\n{}", self.title_of(game), t!("Download Hacks"));
+        let Some(plaza) = self.plaza(&title) else { return Ok(()) };
+        let (client, system, name) = (plaza.clone(), game.system.clone(), self.title_of(game));
+        let Some(found) = self.wait(t!("Searching Romhack Plaza..."), &Arc::default(), move || client.search(&system, &name)) else { return Ok(()) };
+        let found = found?;
+        if found.is_empty() {
+            return Err(t!("Romhack Plaza: no results for {name}", name = self.title_of(game)));
+        }
+        let kind = |kind: &str| match kind {
+            k if k.contains("translation") => t!("Translation"),
+            _ => t!("Hack"),
+        };
+        let lines: Vec<Line> = found.iter().map(|e| Line { name: e.title.clone(), value: kind(&e.kind).into(), ..Default::default() }).collect();
+        let (mut at, mut problem) = (0, String::new());
+        while let Some((n, _)) = self.pick_at(&title, "", &problem, &lines, at, false) {
+            at = n;
+            let result = self.show_entry(dirs, game, &plaza, found[n].id);
+            if self.closing {
+                return Ok(());
+            }
+            match result {
+                Ok(Some(news)) => return self.switch_hacks(dirs, game, there, &news),
+                Ok(None) => problem = String::new(),
+                Err(e) => problem = e,
+            }
+        }
+        Ok(())
+    }
+
+    /// One of Romhack Plaza's. Some: it was downloaded, and what there is to say about that
+    fn show_entry(&mut self, dirs: &Dirs, game: &Entry, plaza: &Plaza, id: u64) -> Result<Option<String>, String> {
+        let (client, d, path) = (plaza.clone(), dirs.clone(), game.path.clone());
+        let loaded = self.wait(t!("Loading details..."), &Arc::default(), move || {
+            let details = client.details(id)?;
+            let fits = if details.hashes.is_empty() { None } else { rom_of(&d, &path).and_then(|rom| matches(&details, &rom)) };
+            Ok::<_, String>((details, fits))
+        });
+        let Some(loaded) = loaded else { return Ok(None) };
+        let (details, fits) = loaded?;
+        let text = about(&details, fits);
+        let head = format!("{}\nRomhack Plaza", details.title);
+        let lines = [Line { name: t!("Download").into(), ..Default::default() }];
+        if self.pick_at(&head, &text, "", &lines, 0, false).is_none() {
+            return Ok(None);
+        }
+        let client = plaza.clone();
+        let Some(files) = self.wait(t!("Loading details..."), &Arc::default(), move || client.files(id)) else { return Ok(None) };
+        let mut files = files?;
+        let file = match files.len() {
+            0 => return Err(t!("Romhack Plaza: no files for {name}", name = details.title)),
+            1 => files.remove(0),
+            _ => {
+                let lines: Vec<Line> = files.iter().map(|f| Line { name: f.name.clone(), value: f.size.clone(), ..Default::default() }).collect();
+                match self.pick_at(&head, t!("Select a file"), "", &lines, 0, false) {
+                    Some((n, _)) => files.remove(n),
+                    None => return Ok(None),
+                }
+            }
+        };
+        let progress = Arc::new(Progress::default());
+        let (client, wanted, p) = (plaza.clone(), file.clone(), progress.clone());
+        let Some(data) = self.wait(&t!("Downloading {name}", name = file.name), &progress, move || client.download(&wanted, &p)) else { return Ok(None) };
+        let (system, rom) = (game.system.as_str(), game.path.as_path());
+        let new = hacks::unpack(dirs, system, rom, &details.title, &file.name, &data?)?;
+        let one = new.len() == 1;
+        if one {
+            let mut all = hacks::all(&self.settings, dirs, system, rom, &[]);
+            all.iter_mut().filter(|h| h.id == new[0]).for_each(|h| h.on = true);
+            hacks::save(&self.settings, system, rom, &all)?;
+        }
+        Ok(Some(if one { t!("Downloaded and enabled: {name}", name = details.title) } else { t!("Downloaded {n} patches. Enable the one to use.", n = new.len()) }))
+    }
+
+    fn show_cheats(&mut self, dirs: &Dirs, game: &Entry, kind: Device) -> Result<(), String> {
+        let (system, rom) = (game.system.as_str(), game.path.as_path());
+        let name = cheats::device_name(kind, system);
+        let title = format!("{}\n{name}", self.title_of(game));
+        let file = cheats::database(dirs);
+        let mut problem = String::new();
+        if !file.is_file() {
+            let progress = Arc::new(Progress::default());
+            let (d, p) = (dirs.clone(), progress.clone());
+            match self.wait(t!("Downloading cheat database"), &progress, move || cheats::download(&d, &p)) {
+                None if self.closing => return Ok(()),
+                // The user's own can be entered without it.
+                Some(Err(e)) => problem = e,
+                _ => {}
+            }
+        }
+        let mut known = Vec::new();
+        if file.is_file() {
+            let names = vec![rom.file_stem().unwrap_or_default().to_string_lossy().into_owned(), self.title_of(game), game.tags.title.clone()];
+            let (f, s, region) = (file, system.to_string(), game.release.clone());
+            match self.wait(t!("Loading cheats..."), &Arc::default(), move || cheats::known(&f, &s, &names, &region)) {
+                Some(Ok(found)) => known = found,
+                Some(Err(e)) => problem = e,
+                None => return Ok(()),
+            }
+        }
+        let mut all = cheats::all(&self.settings, system, rom, kind, &known);
+        let mut at = all.iter().position(|c| c.on).unwrap_or(0);
+        loop {
+            let mut text = Vec::new();
+            if let Some(core) = self.core_of(dirs, game).filter(|c| !cheats::does_cheats(c.id)) {
+                text.push(t!("{core} does not support cheats", core = core.name));
+            }
+            if self.settings.achievements() && self.settings.hardcore() {
+                text.push(t!("Cheats are off in hardcore mode").into());
+            }
+            if all.is_empty() {
+                text.push(t!("No codes for this game in the database").into());
+            }
+            let lines = all.iter().map(|c| (c.name.clone(), short(&c.code), c.on, c.own)).collect();
+            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: false, add: Some(t!("Add Code...")) };
+            self.show_switches(&page, at);
+            loop {
+                match self.switched(&page) {
+                    None | Some(Did::Back) => return Ok(()),
+                    Some(Did::Switch(n)) if n < all.len() => {
+                        at = n;
+                        all[n].on = !all[n].on;
+                        if let Err(e) = cheats::save(&self.settings, system, rom, kind, &all) {
+                            all[n].on = !all[n].on;
+                            problem = e;
+                            break;
+                        }
+                        self.mark(n, all[n].on);
+                    }
+                    Some(Did::Remove(n)) => {
+                        all.remove(n);
+                        problem = cheats::save(&self.settings, system, rom, kind, &all).err().unwrap_or_default();
+                        at = n.min(all.len().saturating_sub(1));
+                        break;
+                    }
+                    Some(Did::Add) => {
+                        problem = String::new();
+                        let note = t!("{device} code, e.g. {example}. Join several with +", device = name, example = cheats::example(kind, system));
+                        let Some(typed) = self.type_in(name, &note, "", Some("")).filter(|t| !t.trim().is_empty()) else {
+                            if self.closing {
+                                return Ok(());
+                            }
+                            break;
+                        };
+                        match cheats::read(kind, system, &typed) {
+                            Err(e) => problem = e,
+                            Ok(code) => {
+                                let called = self.type_in(t!("Name"), &code, "", Some("")).unwrap_or_default();
+                                let called = if called.trim().is_empty() { code.clone() } else { called.trim().into() };
+                                all.insert(0, Cheat { name: called, code, on: true, own: true });
+                                problem = cheats::save(&self.settings, system, rom, kind, &all).err().unwrap_or_default();
+                                at = 0;
+                            }
+                        }
+                        if self.closing {
+                            return Ok(());
+                        }
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+}
+
+fn short(code: &str) -> String {
+    match code.char_indices().nth(60) {
+        Some((at, _)) => format!("{}...", &code[..at]),
+        None => code.into(),
+    }
+}
+
+/// What there is to know before downloading a hack
+fn about(details: &Details, fits: Option<bool>) -> String {
+    const LONGEST: usize = 420;
+    let mut lines = Vec::new();
+    let facts = [details.authors.join(", "), details.version.clone(), details.released.clone(), details.status.clone(), details.languages.join(", ")];
+    lines.push(facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" - "));
+    lines.push(match (details.hashes.is_empty(), fits) {
+        (true, _) => String::new(),
+        (_, Some(true)) => t!("Checksum: matches this ROM").into(),
+        (_, Some(false)) => t!("Checksum: different ROM required ({name})", name = details.hashes[0].0),
+        (_, None) => t!("Checksum: not verified").into(),
+    });
+    lines.push(match details.description.char_indices().nth(LONGEST) {
+        Some((at, _)) => format!("{}...", details.description[..at].trim_end()),
+        None => details.description.clone(),
+    });
+    lines.retain(|l| !l.is_empty());
+    lines.join("\n")
+}

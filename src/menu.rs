@@ -224,6 +224,10 @@ pub struct Page<'a> {
     pub pictures: bool,
     /// Above the list, how large each of its lines is in relation to the others: a bar in their `colour`s
     pub shares: Vec<f64>,
+    /// The lines can be put in another order, with the mouse or by picking one up with Alt: `Answer::Moved`
+    pub movable: bool,
+    /// What Alt does on a page with a list: `Answer::Alt`
+    pub alt: Option<&'a str>,
 }
 
 impl Page<'_> {
@@ -241,6 +245,8 @@ pub struct Item<'a> {
     pub value: String,
     /// A red "!" after the name: something is to be done.
     pub mark: bool,
+    /// In a green bubble after the name, unless it is 0
+    pub count: usize,
     /// The delete button removes it, or Alt: `Answer::Remove`
     pub removable: bool,
     /// It is only there to be read: it cannot be chosen.
@@ -308,6 +314,8 @@ pub enum Action {
     Back,
     Hover(i32, i32),
     Click(i32, i32),
+    /// The mouse button was let go.
+    Release,
     /// Whatever else there is to do
     Alt,
     /// The same as Accept, unless there is something to be done with
@@ -351,6 +359,8 @@ pub enum Answer {
     Alt,
     /// The Alt button, on a line that is `removable`
     Remove(usize),
+    /// On a page that is `movable`: this line goes there. The page is to be shown anew.
+    Moved(usize, usize),
 }
 
 pub struct Menu {
@@ -376,6 +386,13 @@ pub struct Menu {
     toast: Option<(Sprite, Instant)>,
     alt: bool,
     now: bool,
+    movable: bool,
+    /// The selected line goes along with up and down.
+    held: bool,
+    /// The line that the mouse button is down on, and whether that has moved
+    dragged: Option<(usize, bool)>,
+    /// The first line that is seen of a long list
+    first: usize,
     /// Which lines are
     removable: Vec<bool>,
     /// See `Item::fixed`
@@ -567,12 +584,15 @@ fn markup(p: &Page) -> String {
             let picture = if p.pictures { format!(r#"<img id="picture{i}" src="{}">"#, item.picture.as_deref().map(picture_address).unwrap_or_default()) } else { String::new() };
             let before = before + &picture + &item.glyphs.0.as_ref().map(glyph).unwrap_or_default();
             let after: String = item.glyphs.1.iter().map(glyph).collect();
-            let mark = if item.mark { r#"<span class="mark">!</span>"# } else { "" };
+            let mut mark = if item.mark { r#"<span class="mark">!</span>"#.to_string() } else { String::new() };
+            if item.count > 0 {
+                mark += &count(item.count);
+            }
             let swatch = item.swatch.map(|c| format!(r#"<span class="swatch" style="background: {}"></span>"#, look::gradient(c))).unwrap_or_default();
             let slider = item.level.map(|l| format!(r#"<span class="slider"><span class="level" style="width: {}%"></span></span>"#, l.min(100))).unwrap_or_default();
             let value = match item.value.as_str() {
                 "" => String::new(),
-                value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
+                value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
             out += &format!(r#"<div class="mako-list-item">{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
@@ -587,7 +607,8 @@ fn markup(p: &Page) -> String {
         }
         let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
         let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["erase"], t!("delete"))) } else { String::new() };
-        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{remove}{}</footer>"#, badge(&["accept"], t!("choose")), badge(&["back"], t!("back")));
+        let alt = p.alt.or(p.movable.then(|| t!("move"))).map(|what| badge(&["alt"], what)).unwrap_or_default();
+        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), badge(&["back"], t!("back")));
     } else {
         let (alt, back) = match p.background {
             Some(what) => (badge(&["alt"], t!("cancel")), what),
@@ -602,6 +623,11 @@ fn markup(p: &Page) -> String {
     }
     let class = if p.beside { "beside" } else if p.mono { "mono" } else if p.pictures { "pictures" } else { "" };
     document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent")
+}
+
+/// How many of something are on
+pub fn count(n: usize) -> String {
+    format!(r#"<span class="count">{n}</span>"#)
 }
 
 fn document(body: &str, style: &str) -> String {
@@ -948,7 +974,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
+            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
         }
     }
 
@@ -1076,7 +1102,11 @@ impl Menu {
     pub fn show(&mut self, page: &Page) {
         (self.pads, self.bar) = (None, Bar::default());
         (self.columns, self.turns, self.volumes, self.beside, self.actions) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions);
-        (self.alt, self.now) = (page.background.is_some(), page.now.is_some());
+        (self.alt, self.now) = (page.background.is_some() || page.alt.is_some(), page.now.is_some());
+        self.movable = page.movable;
+        if !page.movable {
+            (self.held, self.dragged) = (false, None);
+        }
         self.visible = page.visible();
         self.removable = page.items.iter().map(|i| i.removable).collect();
         self.fixed = page.items.iter().map(|i| i.fixed).collect();
@@ -1168,6 +1198,16 @@ impl Menu {
 
     fn select(&mut self, line: usize) {
         let Some((node, note)) = self.lines.get(line).cloned() else { return };
+        // As if it was lifted
+        for (i, on) in [(self.selected, false), (line, self.held || self.dragged.is_some_and(|d| d.1))] {
+            let class = if on { "mako-list-item held" } else { "mako-list-item" };
+            if self.movable {
+                self.doc.mutate().set_attribute(self.lines[i].0, qual_name!("class"), class);
+            }
+        }
+        if self.movable {
+            self.set_text("alt-what", if self.held { t!("drop") } else { t!("move") });
+        }
         let highlighted = || QualName { local: LocalName::from("data-highlighted"), ..qual_name!("class") };
         let mut change = self.doc.mutate();
         change.clear_attribute(self.lines[self.selected].0, highlighted());
@@ -1198,7 +1238,11 @@ impl Menu {
         }
         let above = self.actions;
         let room = self.visible - above;
-        let first = above + self.selected.saturating_sub(above + room / 2).min(count - self.visible);
+        // What is dragged must not run away from the mouse.
+        if self.dragged.is_none() {
+            self.first = above + self.selected.saturating_sub(above + room / 2).min(count - self.visible);
+        }
+        let first = self.first.clamp(above, count - room);
         let mut change = self.doc.mutate();
         for (i, (node, _)) in self.lines.iter().enumerate() {
             if i < above || (first..first + room).contains(&i) {
@@ -1233,6 +1277,62 @@ impl Menu {
         let (x, y) = (x as f64 / scale, y as f64 / scale);
         let is_at = |node: &NodeId| self.doc.get_client_bounding_rect(*node).is_some_and(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y));
         self.shares.iter().position(is_at).or_else(|| self.lines.iter().position(|(node, _)| is_at(node)))
+    }
+
+    /// Changes what is at the right of a line, on a page with `turns`.
+    pub fn set_value(&mut self, line: usize, value: &str) {
+        self.set_text(&format!("value{line}"), value);
+        self.drawn = None;
+    }
+
+    /// Puts lines in another order. The outer None: that is not what this is about
+    fn reorder(&mut self, action: Action) -> Option<Option<Answer>> {
+        if !self.movable || self.lines.is_empty() {
+            return None;
+        }
+        let (now, last) = (self.selected, self.lines.len() - 1);
+        match action {
+            Action::Alt | Action::Type('s' | 'S') => {
+                self.held = !self.held;
+                self.select(now);
+                self.play(Sound::Confirm);
+                Some(None)
+            }
+            Action::Accept | Action::Done | Action::Back if self.held => {
+                self.held = false;
+                self.select(now);
+                self.play(Sound::Confirm);
+                Some(None)
+            }
+            Action::Up | Action::Down if self.held => {
+                let next = if action == Action::Up { now.saturating_sub(1) } else { (now + 1).min(last) };
+                (next != now).then(|| self.play(Sound::Cursor));
+                Some((next != now).then_some(Answer::Moved(now, next)))
+            }
+            Action::Left | Action::Right if self.held => Some(None),
+            Action::Click(x, y) => {
+                self.held = false;
+                self.dragged = self.line_at(x, y).map(|line| (line, false));
+                if let Some((line, _)) = self.dragged {
+                    self.select(line);
+                }
+                Some(None)
+            }
+            Action::Hover(x, y) => {
+                let (from, _) = self.dragged?;
+                let Some(to) = self.line_at(x, y).filter(|to| *to != from) else { return Some(None) };
+                self.dragged = Some((to, true));
+                self.play(Sound::Cursor);
+                Some(Some(Answer::Moved(from, to)))
+            }
+            Action::Release => {
+                let (line, moved) = self.dragged.take()?;
+                self.select(line);
+                self.play(Sound::Confirm);
+                Some((!moved).then_some(Answer::Line(line)))
+            }
+            _ => None,
+        }
     }
 
     /// Something the user entered was stored.
@@ -1341,6 +1441,9 @@ impl Menu {
         if let Some(answer) = self.handle_keyboard(action) {
             return answer;
         }
+        if let Some(answer) = self.reorder(action) {
+            return answer;
+        }
         let count = self.lines.len();
         let next = match action {
             Action::Back => {
@@ -1370,7 +1473,7 @@ impl Menu {
             Action::Hover(x, y) => self.line_at(x, y)?,
             Action::Accept | Action::Done => self.selected,
             Action::Click(x, y) => self.line_at(x, y)?,
-            Action::Type(_) | Action::Erase | Action::Alt => return None,
+            Action::Type(_) | Action::Erase | Action::Alt | Action::Release => return None,
         };
         if let Some(k) = &mut self.keyboard {
             k.typing &= matches!(action, Action::Hover(..));
@@ -1499,6 +1602,37 @@ mod tests {
         menu.show(&Page { title: "a & b", items: items.into(), ..Default::default() });
         menu.draw(SIZE).unwrap();
         menu
+    }
+
+    #[test]
+    fn reordering() {
+        let mut m = menu();
+        let show = |m: &mut Menu, at| {
+            let items = ["one", "two", "three"].map(|name| Item { name, value: "On".into(), count: 2, ..Default::default() });
+            m.show(&Page { title: "order", items: items.into(), turns: true, movable: true, ..Default::default() });
+            m.point_at(at);
+            m.draw(SIZE).unwrap();
+        };
+        show(&mut m, 0);
+        let at = |m: &Menu, line: usize| m.doc.get_client_bounding_rect(m.lines[line].0).map(|r| ((r.x + 9.0) as i32, (r.y + 9.0) as i32)).unwrap();
+        // Picked up, it goes along; put down, it stays.
+        assert_eq!((m.handle(Action::Alt), m.handle(Action::Up)), (None, None));
+        assert_eq!(m.handle(Action::Down), Some(Answer::Moved(0, 1)));
+        show(&mut m, 1);
+        assert_eq!(m.handle(Action::Down), Some(Answer::Moved(1, 2)));
+        show(&mut m, 2);
+        assert_eq!((m.handle(Action::Down), m.handle(Action::Accept), m.handle(Action::Down)), (None, None, None));
+        assert_eq!(m.handle(Action::Accept), Some(Answer::Line(0)));
+        assert_eq!(m.handle(Action::Back), Some(Answer::Back));
+        // With the mouse. Without moving, it is a click.
+        let places = [0, 1, 2].map(|i| at(&m, i));
+        let (hover, click) = (|i: usize| Action::Hover(places[i].0, places[i].1), |i: usize| Action::Click(places[i].0, places[i].1));
+        assert_eq!((m.handle(click(2)), m.handle(Action::Release)), (None, Some(Answer::Line(2))));
+        assert_eq!((m.handle(click(2)), m.handle(hover(1))), (None, Some(Answer::Moved(2, 1))));
+        show(&mut m, 1);
+        assert_eq!((m.handle(hover(1)), m.handle(hover(0))), (None, Some(Answer::Moved(1, 0))));
+        show(&mut m, 0);
+        assert_eq!((m.handle(Action::Release), m.handle(hover(2)), m.selected()), (None, None, 2));
     }
 
     #[test]

@@ -195,6 +195,15 @@ impl Settings {
         self.set(GAMES, game, what, value.into())
     }
 
+    /// Several things set for a game in their order: "hacks", "cheats"
+    pub fn list_of_game(&self, game: &str, what: &str) -> Vec<Value> {
+        self.section(GAMES, game).get(what).and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    pub fn set_list_of_game(&self, game: &str, what: &str, list: Vec<Value>) -> Result<(), String> {
+        self.set(GAMES, game, what, if list.is_empty() { Value::Null } else { list.into() })
+    }
+
     /// The core last used with any game of a system
     pub fn last_core(&self, system: &str) -> Option<String> {
         self.section(LAST_CORES, system).get("core")?.as_str().map(String::from)

@@ -1053,7 +1053,22 @@ msgstr "Volume number"
 msgid "Block size"
 msgstr "Block size"
 
-#: src/content.rs
+#: src/cheats.rs
+#, fuzzy
+msgid "Memory Codes"
+msgstr "Memory Codes"
+
+#: src/cheats.rs src/cores.rs
+#, fuzzy
+msgid "download: {e}"
+msgstr "download: {e}"
+
+#: src/cheats.rs
+#, fuzzy
+msgid "Invalid {device} code. Example: {example}"
+msgstr "Invalid {device} code. Example: {example}"
+
+#: src/content.rs src/hacks.rs
 #, fuzzy
 msgid "cannot read the archive"
 msgstr "cannot read the archive"
@@ -1063,7 +1078,7 @@ msgstr "cannot read the archive"
 msgid "the archive has no file that {core} supports"
 msgstr "the archive has no file that {core} supports"
 
-#: src/content.rs
+#: src/content.rs src/hacks.rs
 #, fuzzy
 msgid "unpacking {file}: {e}"
 msgstr "unpacking {file}: {e}"
@@ -1315,18 +1330,13 @@ msgstr "no cores available for {os} {arch}"
 
 #: src/cores.rs
 #, fuzzy
-msgid "{file} not found on server"
-msgstr "{file} not found on server"
-
-#: src/cores.rs
-#, fuzzy
 msgid "cancelled"
 msgstr "cancelled"
 
 #: src/cores.rs
 #, fuzzy
-msgid "download: {e}"
-msgstr "download: {e}"
+msgid "{file} not found on server"
+msgstr "{file} not found on server"
 
 #: src/databases.rs
 #, fuzzy
@@ -1475,6 +1485,11 @@ msgstr "download failed"
 
 #: src/game.rs
 #, fuzzy
+msgid "Games with hacks cannot be streamed."
+msgstr "Games with hacks cannot be streamed."
+
+#: src/game.rs
+#, fuzzy
 msgid "{core} does not support disc streaming."
 msgstr "{core} does not support disc streaming."
 
@@ -1482,6 +1497,41 @@ msgstr "{core} does not support disc streaming."
 #, fuzzy
 msgid "Download complete"
 msgstr "Download complete"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "{kind} files cannot be patched"
+msgstr "{kind} files cannot be patched"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "Not enough memory to patch this game: {n} MiB required"
+msgstr "Not enough memory to patch this game: {n} MiB required"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "unsupported file names in {file}"
+msgstr "unsupported file names in {file}"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "unsupported file name: {name}"
+msgstr "unsupported file name: {name}"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "{kind} files are not supported: extract the patch to {folder}"
+msgstr "{kind} files are not supported: extract the patch to {folder}"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "{name}: no patch in this archive"
+msgstr "{name}: no patch in this archive"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "not found"
+msgstr "not found"
 
 #: src/home.rs
 #, fuzzy
@@ -1717,6 +1767,7 @@ msgid ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
+"  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -1746,6 +1797,7 @@ msgstr ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
+"  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -1962,6 +2014,16 @@ msgstr "hold: fine steps"
 
 #: src/menu.rs
 #, fuzzy
+msgid "move"
+msgstr "move"
+
+#: src/menu.rs
+#, fuzzy
+msgid "toggle"
+msgstr "toggle"
+
+#: src/menu.rs
+#, fuzzy
 msgid "choose"
 msgstr "choose"
 
@@ -2017,6 +2079,11 @@ msgstr "Input Test"
 
 #: src/menu.rs
 #, fuzzy
+msgid "drop"
+msgstr "drop"
+
+#: src/menu.rs
+#, fuzzy
 msgid "Letters"
 msgstr "Letters"
 
@@ -2060,12 +2127,57 @@ msgstr "cannot write to {folder}: {e}"
 msgid "{path}: incomplete transfer ({size} of {all} bytes)"
 msgstr "{path}: incomplete transfer ({size} of {all} bytes)"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/shader.rs
+#: src/patches.rs
+#, fuzzy
+msgid "damaged patch"
+msgstr "damaged patch"
+
+#: src/patches.rs
+#, fuzzy
+msgid "unknown patch format"
+msgstr "unknown patch format"
+
+#: src/patches.rs
+#, fuzzy
+msgid "unsupported xdelta compression"
+msgstr "unsupported xdelta compression"
+
+#: src/patches.rs
+#, fuzzy
+msgid "{name}: made for another version of this game"
+msgstr "{name}: made for another version of this game"
+
+#: src/patches.rs
+#, fuzzy
+msgid "{name}: {why}"
+msgstr "{name}: {why}"
+
+#: src/plaza.rs
+#, fuzzy
+msgid "Romhack Plaza: API key rejected"
+msgstr "Romhack Plaza: API key rejected"
+
+#: src/plaza.rs
+#, fuzzy
+msgid "Romhack Plaza: API key lacks a scope. Required: entries:read, entries:download, metadata:read"
+msgstr "Romhack Plaza: API key lacks a scope. Required: entries:read, entries:download, metadata:read"
+
+#: src/plaza.rs
+#, fuzzy
+msgid "Romhack Plaza: rate limit reached. Try again in a minute."
+msgstr "Romhack Plaza: rate limit reached. Try again in a minute."
+
+#: src/plaza.rs
+#, fuzzy
+msgid "Romhack Plaza: unexpected download address"
+msgstr "Romhack Plaza: unexpected download address"
+
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/shader.rs
 #, fuzzy
 msgid "On"
 msgstr "On"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt.cpp src/settings.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt.cpp src/settings.rs src/shader.rs
 #, fuzzy
 msgid "Off"
 msgstr "Off"
@@ -2192,31 +2304,6 @@ msgstr "Indicators"
 msgid "Challenges, progress and leaderboard timers during play"
 msgstr "Challenges, progress and leaderboard timers during play"
 
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "API key"
-msgstr "API key"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "For series and badges. Set"
-msgstr "For series and badges. Set"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "For series and badges. Not set"
-msgstr "For series and badges. Not set"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "Clear API key"
-msgstr "Clear API key"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "Delete the stored key"
-msgstr "Delete the stored key"
-
 #: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp
 #, fuzzy
 msgid "Cancel"
@@ -2231,16 +2318,6 @@ msgstr "Sign out"
 #, fuzzy
 msgid "Signed in as {user}"
 msgstr "Signed in as {user}"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "RetroAchievements API key"
-msgstr "RetroAchievements API key"
-
-#: src/qt/achievements.rs
-#, fuzzy
-msgid "From retroachievements.org/settings"
-msgstr "From retroachievements.org/settings"
 
 #: src/qt/achievements.rs src/qt.cpp
 #, fuzzy
@@ -2397,7 +2474,7 @@ msgstr "Achievements..."
 msgid "Progress and leaderboards"
 msgstr "Progress and leaderboards"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/home.rs
 #, fuzzy
 msgid "Not set"
 msgstr "Not set"
@@ -2416,6 +2493,16 @@ msgstr "Emulator core for this game"
 #, fuzzy
 msgid "Settings for this game only"
 msgstr "Settings for this game only"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Cheats, Hacks, & Patches..."
+msgstr "Cheats, Hacks, & Patches..."
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Romhacks, Game Genie, Action Replay"
+msgstr "Romhacks, Game Genie, Action Replay"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2444,6 +2531,11 @@ msgstr "Can't launch early -- {kind} files cannot be streamed"
 
 #: src/qt/game_page.rs
 #, fuzzy
+msgid "Can't launch early -- hacks enabled"
+msgstr "Can't launch early -- hacks enabled"
+
+#: src/qt/game_page.rs
+#, fuzzy
 msgid "Can't launch early -- no core installed"
 msgstr "Can't launch early -- no core installed"
 
@@ -2457,12 +2549,12 @@ msgstr "Can't launch early -- core does not support vfs (disc streaming)"
 msgid "launch now (disc streaming)"
 msgstr "launch now (disc streaming)"
 
-#: src/qt/game_page.rs src/warm.rs
+#: src/qt/game_page.rs src/qt/hacks.rs src/warm.rs
 #, fuzzy
 msgid "Not a remote game."
 msgstr "Not a remote game."
 
-#: src/qt/game_page.rs src/qt/inspect.rs src/qt/servers.rs
+#: src/qt/game_page.rs src/qt/hacks.rs src/qt/inspect.rs src/qt/servers.rs
 #, fuzzy
 msgid "Downloading {name}"
 msgstr "Downloading {name}"
@@ -2502,7 +2594,7 @@ msgstr "Select a core"
 msgid "Installed"
 msgstr "Installed"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/hacks.rs
 #, fuzzy
 msgid "Download"
 msgstr "Download"
@@ -2511,6 +2603,11 @@ msgstr "Download"
 #, fuzzy
 msgid "Download failed: {e}"
 msgstr "Download failed: {e}"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "{n} enabled"
+msgstr "{n} enabled"
 
 #: src/qt/game_page.rs src/qt/pause.rs
 #, fuzzy
@@ -2557,6 +2654,226 @@ msgstr "Reset all"
 msgid "Metadata"
 msgstr "Metadata"
 
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Toggle"
+msgstr "Toggle"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Cheats, Hacks, & Patches"
+msgstr "Cheats, Hacks, & Patches"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Hacks..."
+msgstr "Hacks..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "{n} available"
+msgid_plural "{n} available"
+msgstr[0] "{n} available"
+msgstr[1] "{n} available"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Download Hacks..."
+msgstr "Download Hacks..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "{core} does not support cheats"
+msgstr "{core} does not support cheats"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Enable and add codes"
+msgstr "Enable and add codes"
+
+#: src/qt/hacks.rs src/qt/servers.rs
+#, fuzzy
+msgid "Connecting to {server} ..."
+msgstr "Connecting to {server} ..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Hacks"
+msgstr "Hacks"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid ""
+"No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n"
+"{folder}"
+msgstr ""
+"No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n"
+"{folder}"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Applied from top to bottom. Saves are shared with the unpatched game."
+msgstr "Applied from top to bottom. Saves are shared with the unpatched game."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "on the server"
+msgstr "on the server"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid ""
+"Romhack Plaza requires an API key. Create one at romhackplaza.org under Settings > API Keys.\n"
+"Scopes: entries:read, entries:download, metadata:read"
+msgstr ""
+"Romhack Plaza requires an API key. Create one at romhackplaza.org under Settings > API Keys.\n"
+"Scopes: entries:read, entries:download, metadata:read"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Open Settings"
+msgstr "Open Settings"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Settings > Integrations"
+msgstr "Settings > Integrations"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "settings"
+msgstr "settings"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Download Hacks"
+msgstr "Download Hacks"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Searching Romhack Plaza..."
+msgstr "Searching Romhack Plaza..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Romhack Plaza: no results for {name}"
+msgstr "Romhack Plaza: no results for {name}"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Translation"
+msgstr "Translation"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Hack"
+msgstr "Hack"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Loading details..."
+msgstr "Loading details..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Romhack Plaza: no files for {name}"
+msgstr "Romhack Plaza: no files for {name}"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Select a file"
+msgstr "Select a file"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Downloaded and enabled: {name}"
+msgstr "Downloaded and enabled: {name}"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Downloaded {n} patches. Enable the one to use."
+msgstr "Downloaded {n} patches. Enable the one to use."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Downloading cheat database"
+msgstr "Downloading cheat database"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Loading cheats..."
+msgstr "Loading cheats..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Cheats are off in hardcore mode"
+msgstr "Cheats are off in hardcore mode"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "No codes for this game in the database"
+msgstr "No codes for this game in the database"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Add Code..."
+msgstr "Add Code..."
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "{device} code, e.g. {example}. Join several with +"
+msgstr "{device} code, e.g. {example}. Join several with +"
+
+#: src/qt/hacks.rs src/qt.cpp
+#, fuzzy
+msgid "Name"
+msgstr "Name"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Checksum: matches this ROM"
+msgstr "Checksum: matches this ROM"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Checksum: different ROM required ({name})"
+msgstr "Checksum: different ROM required ({name})"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Checksum: not verified"
+msgstr "Checksum: not verified"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "RetroAchievements API key"
+msgstr "RetroAchievements API key"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Series and badges"
+msgstr "Series and badges"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "From retroachievements.org/settings"
+msgstr "From retroachievements.org/settings"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Romhack Plaza API key"
+msgstr "Romhack Plaza API key"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Hack downloads"
+msgstr "Hack downloads"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "romhackplaza.org > Settings > API Keys"
+msgstr "romhackplaza.org > Settings > API Keys"
+
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Server cache"
@@ -2581,6 +2898,11 @@ msgstr "Sounds"
 #, fuzzy
 msgid "Pause Menu"
 msgstr "Pause Menu"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Integrations"
+msgstr "Integrations"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2654,8 +2976,13 @@ msgstr "Colours, sounds, pause menu"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Achievements, account, API key"
-msgstr "Achievements, account, API key"
+msgid "Achievements, account"
+msgstr "Achievements, account"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "API keys"
+msgstr "API keys"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -2896,6 +3223,11 @@ msgstr "On gamepad disconnect"
 #, fuzzy
 msgid "Single Player: when no player's gamepad remains"
 msgstr "Single Player: when no player's gamepad remains"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Set"
+msgstr "Set"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3355,11 +3687,6 @@ msgstr "{done} of {total} MiB"
 
 #: src/qt/servers.rs
 #, fuzzy
-msgid "Connecting to {server} ..."
-msgstr "Connecting to {server} ..."
-
-#: src/qt/servers.rs
-#, fuzzy
 msgid "Trust"
 msgstr "Trust"
 
@@ -3570,11 +3897,6 @@ msgstr "Open Game…"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Name"
-msgstr "Name"
-
-#: src/qt.cpp
-#, fuzzy
 msgid "Remote: downloaded on launch"
 msgstr "Remote: downloaded on launch"
 
@@ -3627,6 +3949,16 @@ msgstr "Set &Core…"
 #, fuzzy
 msgid "&Settings…"
 msgstr "&Settings…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Cheats, &Hacks, && Patches…"
+msgstr "Cheats, &Hacks, && Patches…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Hacks enabled: %1"
+msgstr "Hacks enabled: %1"
 
 #: src/qt.cpp
 #, fuzzy
@@ -3785,11 +4117,6 @@ msgstr "Password:"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
-msgstr "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
-
-#: src/qt.cpp
-#, fuzzy
 msgid "Add Games Folder"
 msgstr "Add Games Folder"
 
@@ -3885,8 +4212,23 @@ msgstr "Sign Out"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "API key:"
-msgstr "API key:"
+msgid "RetroAchievements API key:"
+msgstr "RetroAchievements API key:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
+msgstr "Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Romhack Plaza API key:"
+msgstr "Romhack Plaza API key:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
+msgstr "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
 
 #: src/qt.cpp
 #, fuzzy

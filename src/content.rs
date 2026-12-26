@@ -23,23 +23,37 @@ fn rank(ext: &str) -> usize {
     ["m3u", "cue", "gdi", "ccd"].iter().position(|&e| e == ext).unwrap_or(9)
 }
 
-pub fn prepare(rom: &Path, core: &Core, cache: &Path) -> Result<Content, String> {
+impl Content {
+    /// A file as it is
+    pub fn of(file: &Path) -> Content {
+        Content { path: file.into(), unpacked: None }
+    }
+
+    /// Where more can be put that is only for this game
+    pub fn place(&mut self, cache: &Path) -> Result<&Path, String> {
+        let dir = cache.join(format!("unpacked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(self.unpacked.insert(dir))
+    }
+}
+
+/// `whole`: the game itself is needed, even if the core reads archives.
+pub fn prepare(rom: &Path, core: &Core, cache: &Path, whole: bool) -> Result<Content, String> {
     // Cores for other systems may use paths relative to their own idea of the current folder.
     let rom = std::path::absolute(rom).map_err(|e| e.to_string())?;
     let ext = readers::ext_of(&rom.to_string_lossy());
     let is_archive = ext == "zip" || ext == "7z";
-    if !is_archive || core.block_extract || core.extensions.contains(&ext) {
-        return Ok(Content { path: rom, unpacked: None });
+    if !is_archive || !whole && (core.block_extract || core.extensions.contains(&ext)) {
+        return Ok(Content::of(&rom));
     }
     let entries = readers::archive_entries(&rom).ok_or(t!("cannot read the archive"))?;
     let mut playable: Vec<_> = entries.iter().map(|e| (readers::ext_of(&e.name), e))
-        .filter(|(ext, e)| e.size > 0 && core.extensions.contains(ext)).collect();
+        .filter(|(ext, e)| e.size > 0 && core.extensions.contains(ext) && !matches!(ext.as_str(), "zip" | "7z")).collect();
     playable.sort_by_key(|(ext, _)| rank(ext));
     let (ext, chosen) = playable.first().ok_or_else(|| t!("the archive has no file that {core} supports", core = core.name))?;
 
-    let dir = cache.join(format!("unpacked-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut content = Content { path: PathBuf::new(), unpacked: Some(dir.clone()) };
+    let mut content = Content { path: PathBuf::new(), unpacked: None };
+    let dir = content.place(cache)?.to_path_buf();
     // Only the last part of a member's name is used, so nothing is written outside the folder.
     let base = |name: &str| name.rsplit(['/', '\\']).next().filter(|n| !matches!(*n, "" | "." | "..")).unwrap_or("game").to_string();
     for e in &entries {
