@@ -200,7 +200,7 @@ mod tests {
     fn files() {
         let root = std::env::temp_dir().join(format!("rfe-fetches-{}", std::process::id()));
         let p = PathBuf::new;
-        let dirs = Dirs { cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: root.clone(), kept: p(), hacks: p() };
+        let dirs = Dirs { cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: root.clone(), kept: p(), hacks: p(), manuals: p() };
         assert!(all(&dirs).is_empty());
         std::fs::create_dir_all(folder(&dirs)).unwrap();
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();

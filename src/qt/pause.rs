@@ -8,11 +8,12 @@ use std::time::SystemTime;
 /// While a shader is chosen or adjusted, it moves in the background this often.
 const PREVIEW: Duration = Duration::from_millis(180);
 
-const MAIN: [(&str, &str); 10] = [
+const MAIN: [(&str, &str); 11] = [
     (mark!("Resume"), ""),
     (mark!("Save State"), mark!("Save to a slot")),
     (mark!("Load State"), mark!("Load from a slot")),
     (mark!("Achievements"), mark!("RetroAchievements")),
+    (mark!("Manual"), ""),
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Shader"), mark!("Display filters")),
@@ -133,9 +134,11 @@ impl Qt {
                 subtitle = t!("Paused").into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
+                let manual = manual::count(game.dirs(), game.rom());
                 let value = |name| match name {
                     "Shader" => shader.as_str(),
                     "Achievements" => &status,
+                    "Manual" => &manual,
                     _ => "",
                 };
                 self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), crate::text::of(note))).collect()
@@ -195,7 +198,7 @@ impl Qt {
                 vec![Line::new(t!("Cancel"), "", ""), Line::new(name, "", "")]
             }
             // Has pages of its own
-            Place::Achievements => return,
+            Place::Achievements | Place::Manual => return,
         };
         self.answers.clear();
         if self.menu.is_none() {
@@ -240,6 +243,7 @@ impl Qt {
                     Step::Show(Place::Load, (0..states.len()).max_by_key(|i| (states[*i], std::cmp::Reverse(*i))).unwrap_or(0))
                 }
                 "Achievements" => Step::Show(Place::Achievements, line),
+                "Manual" => Step::Show(Place::Manual, line),
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Shader" => {
@@ -336,7 +340,7 @@ impl Qt {
                 }
                 Step::Show(Place::Settings, line)
             }
-            Place::Achievements => Step::Show(Place::Main, 0),
+            Place::Achievements | Place::Manual => Step::Show(Place::Main, 0),
             Place::Reset if line == 1 => Step::Leave(After::Reset),
             Place::Exit if line == 1 => Step::Quit,
             Place::Reset | Place::Exit => self.back(place, &Place::Main),
@@ -355,6 +359,7 @@ impl Qt {
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
             Place::Shaders => Step::Show(Place::Main, at("Shader")),
             Place::Achievements => Step::Show(Place::Main, at("Achievements")),
+            Place::Manual => Step::Show(Place::Main, at("Manual")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
             Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings")),
@@ -379,6 +384,16 @@ impl Qt {
                     let line = self.main_lines().position(|l| l.0 == "Achievements").unwrap_or(0);
                     self.show_place(game, &place, line, "");
                 }
+            }
+            if place == Place::Manual {
+                let (dirs, system, rom, title) = (game.dirs().clone(), game.system().to_string(), game.rom().to_path_buf(), self.title.clone());
+                let result = self.show_manual(&dirs, &title, &system, &rom);
+                if start == Place::Manual && result.is_ok() && !self.closing {
+                    return Choice::Picked(After::Resume);
+                }
+                (place, start) = (Place::Main, if start == Place::Manual { Place::Main } else { start });
+                let line = self.main_lines().position(|l| l.0 == "Manual").unwrap_or(0);
+                self.show_place(game, &place, line, &result.err().unwrap_or_default());
             }
             let events = self.passed_on.take().unwrap_or_else(|| self.poll());
             if let Some(session) = game.achievements() {

@@ -21,6 +21,8 @@ mod game;
 mod gamescope;
 mod glyphs;
 mod hacks;
+mod booklet;
+mod manuals;
 mod home;
 mod input;
 mod inspect;

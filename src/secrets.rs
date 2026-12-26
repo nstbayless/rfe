@@ -8,6 +8,9 @@ pub const RETROACHIEVEMENTS: &str = "retroachievements_api_key";
 /// For Romhack Plaza's.
 pub const ROMHACK_PLAZA: &str = "romhackplaza_api_key";
 
+/// For ScreenScraper's: the id and the password, with a colon between them
+pub const SCREENSCRAPER: &str = "screenscraper_api_key";
+
 pub struct Secrets {
     pub path: PathBuf,
 }

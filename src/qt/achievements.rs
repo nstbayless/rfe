@@ -340,7 +340,7 @@ extern "C" fn rfe_options() -> *mut c_char {
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
         "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "focus": by.focus, "unplug": by.unplug.id(),
-        "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA),
+        "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
     });
     c(&all.to_string()).into_raw()
 }
@@ -351,7 +351,7 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
     let all: serde_json::Value = serde_json::from_slice(CStr::from_ptr(json).to_bytes()).unwrap_or_default();
     let is = |name: &str| all[name].as_bool().unwrap_or(false);
     problem(stored().and_then(|(settings, secrets)| {
-        for (field, name) in [("retroachievements key", RETROACHIEVEMENTS), ("plaza key", ROMHACK_PLAZA)] {
+        for (field, name) in [("retroachievements key", RETROACHIEVEMENTS), ("plaza key", ROMHACK_PLAZA), ("scraper key", SCREENSCRAPER)] {
             if let Some(key) = all[field].as_str().filter(|k| k.trim() != secrets.get(name)) {
                 secrets.set(name, key)?;
             }

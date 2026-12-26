@@ -159,3 +159,7 @@ main .mako-list-item > img { flex-shrink: 0; width: 40px; height: 40px; margin-r
 .bios { display: flex; align-items: center; justify-content: center; line-height: 1; font-size: 19px; }
 .bios.available { background: linear-gradient(to bottom right, #2f9a4a, #0d4a1e); }
 .bios.missing { background: linear-gradient(to bottom right, #c43a3a, #5c0f0f); }
+
+/* Below a booklet */
+main.book { position: fixed; left: 0; right: 0; bottom: 0; max-width: none; padding: 0 28px 18px; }
+main.book #leaf { margin-left: auto; }

@@ -27,11 +27,12 @@ pub enum What {
     /// The version that is here, though there is a newer one
     LaunchOld,
     Hacks,
+    Manual,
 }
 
 impl What {
     pub fn of(number: c_int) -> Option<What> {
-        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks].into_iter().find(|w| *w as c_int == number)
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks, What::Manual].into_iter().find(|w| *w as c_int == number)
     }
 }
 
@@ -138,6 +139,7 @@ impl Qt {
             hacks.1.value = crate::hacks::applied(hacks.1.count, all.len());
             lines.push(hacks);
         }
+        lines.push(line(What::Manual, t!("Manual"), manual::count(dirs, &game.path), t!("PDF files and ScreenScraper")));
         lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
@@ -301,6 +303,7 @@ impl Qt {
             What::Core => self.set_core(dirs, game).map(|()| Done::Nothing),
             What::Hacks => self.show_hacks(dirs, game).map(|()| Done::Nothing),
             What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
+            What::Manual => self.show_manual(dirs, &self.title_of(game), &game.system, &game.path).map(|()| Done::Nothing),
             What::Edit => self.edit(dirs, game),
             What::Contents => self.show_contents(dirs, game).map(|()| Done::Nothing),
             What::Achievements => self.show_achievements_of(dirs, game).map(|()| Done::Nothing),

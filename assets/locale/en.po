@@ -1053,6 +1053,11 @@ msgstr "Volume number"
 msgid "Block size"
 msgstr "Block size"
 
+#: src/booklet.rs
+#, fuzzy
+msgid "{file}: cannot read PDF"
+msgstr "{file}: cannot read PDF"
+
 #: src/cheats.rs
 #, fuzzy
 msgid "Memory Codes"
@@ -1328,7 +1333,7 @@ msgstr "neither {var} nor HOME is set"
 msgid "no cores available for {os} {arch}"
 msgstr "no cores available for {os} {arch}"
 
-#: src/cores.rs
+#: src/cores.rs src/manuals.rs
 #, fuzzy
 msgid "cancelled"
 msgstr "cancelled"
@@ -1440,8 +1445,8 @@ msgstr "BIOS folder"
 
 #: src/disk.rs
 #, fuzzy
-msgid "Settings, shaders, partial downloads"
-msgstr "Settings, shaders, partial downloads"
+msgid "Settings, shaders, manuals, partial downloads"
+msgstr "Settings, shaders, manuals, partial downloads"
 
 #: src/disk.rs
 #, fuzzy
@@ -1533,7 +1538,7 @@ msgstr "unsupported file name: {name}"
 msgid "{kind} files are not supported: extract the patch to {folder}"
 msgstr "{kind} files are not supported: extract the patch to {folder}"
 
-#: src/hacks.rs
+#: src/hacks.rs src/manuals.rs
 #, fuzzy
 msgid "not found"
 msgstr "not found"
@@ -1862,6 +1867,96 @@ msgstr ""
 msgid "One of:"
 msgstr "One of:"
 
+#: src/manuals.rs
+#, fuzzy
+msgid "{name}: incomplete"
+msgstr "{name}: incomplete"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: request rejected"
+msgstr "ScreenScraper: request rejected"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: server busy, closed to non-members"
+msgstr "ScreenScraper: server busy, closed to non-members"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: API key rejected"
+msgstr "ScreenScraper: API key rejected"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: game not found"
+msgstr "ScreenScraper: game not found"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: API offline"
+msgstr "ScreenScraper: API offline"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: API key blocked"
+msgstr "ScreenScraper: API key blocked"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: rate limit reached. Try again in a minute."
+msgstr "ScreenScraper: rate limit reached. Try again in a minute."
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: daily quota reached"
+msgstr "ScreenScraper: daily quota reached"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: no connection"
+msgstr "ScreenScraper: no connection"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: request failed"
+msgstr "ScreenScraper: request failed"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: invalid API key. Format: id:password"
+msgstr "ScreenScraper: invalid API key. Format: id:password"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: system not supported"
+msgstr "ScreenScraper: system not supported"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: invalid response"
+msgstr "ScreenScraper: invalid response"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: no manual for this game"
+msgstr "ScreenScraper: no manual for this game"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: unexpected download address"
+msgstr "ScreenScraper: unexpected download address"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: not a PDF file"
+msgstr "ScreenScraper: not a PDF file"
+
+#: src/manuals.rs
+#, fuzzy
+msgid "ScreenScraper: checksum mismatch"
+msgstr "ScreenScraper: checksum mismatch"
+
 #: src/mappings.rs
 #, fuzzy
 msgid "custom"
@@ -1971,11 +2066,6 @@ msgstr "Space"
 #, fuzzy
 msgid "Delete"
 msgstr "Delete"
-
-#: src/menu.rs src/qt.cpp
-#, fuzzy
-msgid "Show"
-msgstr "Show"
 
 #: src/menu.rs
 #, fuzzy
@@ -2094,8 +2184,23 @@ msgstr "Letters"
 
 #: src/menu.rs
 #, fuzzy
-msgid "Hide"
-msgstr "Hide"
+msgid "zoom"
+msgstr "zoom"
+
+#: src/menu.rs
+#, fuzzy
+msgid "zoom out"
+msgstr "zoom out"
+
+#: src/menu.rs
+#, fuzzy
+msgid "one page"
+msgstr "one page"
+
+#: src/menu.rs
+#, fuzzy
+msgid "both pages"
+msgstr "both pages"
 
 #: src/multitap.rs
 #, fuzzy
@@ -2509,6 +2614,16 @@ msgstr "Cheats, Hacks, & Patches..."
 msgid "Romhacks, Game Genie, Action Replay"
 msgstr "Romhacks, Game Genie, Action Replay"
 
+#: src/qt/game_page.rs src/qt/manual.rs src/qt/pause.rs
+#, fuzzy
+msgid "Manual"
+msgstr "Manual"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "PDF files and ScreenScraper"
+msgstr "PDF files and ScreenScraper"
+
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Metadata..."
@@ -2554,7 +2669,7 @@ msgstr "Can't launch early -- core does not support vfs (disc streaming)"
 msgid "launch now (disc streaming)"
 msgstr "launch now (disc streaming)"
 
-#: src/qt/game_page.rs src/qt/hacks.rs src/warm.rs
+#: src/qt/game_page.rs src/qt/hacks.rs src/qt/manual.rs src/warm.rs
 #, fuzzy
 msgid "Not a remote game."
 msgstr "Not a remote game."
@@ -2694,7 +2809,7 @@ msgstr "{core} does not support cheats"
 msgid "Enable and add codes"
 msgstr "Enable and add codes"
 
-#: src/qt/hacks.rs src/qt/servers.rs
+#: src/qt/hacks.rs src/qt/manual.rs src/qt/servers.rs
 #, fuzzy
 msgid "Connecting to {server} ..."
 msgstr "Connecting to {server} ..."
@@ -2887,6 +3002,21 @@ msgstr "Hack downloads"
 #, fuzzy
 msgid "romhackplaza.org > Settings > API Keys"
 msgstr "romhackplaza.org > Settings > API Keys"
+
+#: src/qt/home.rs src/qt/manual.rs
+#, fuzzy
+msgid "ScreenScraper API key"
+msgstr "ScreenScraper API key"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Manual downloads"
+msgstr "Manual downloads"
+
+#: src/qt/home.rs src/qt/manual.rs
+#, fuzzy
+msgid "Developer ID and password. Format: id:password"
+msgstr "Developer ID and password. Format: id:password"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -3503,6 +3633,52 @@ msgstr "Left/right: skip {n} seconds"
 msgid "Play/Pause"
 msgstr "Play/Pause"
 
+#: src/qt/manual.rs
+#, fuzzy
+msgid "{n} PDF"
+msgid_plural "{n} PDFs"
+msgstr[0] "{n} PDF"
+msgstr[1] "{n} PDFs"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid ""
+"No manual found.\n"
+"Directory: {folder}"
+msgstr ""
+"No manual found.\n"
+"Directory: {folder}"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "ScreenScraper requires an API key."
+msgstr "ScreenScraper requires an API key."
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Enter API key"
+msgstr "Enter API key"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Search ScreenScraper"
+msgstr "Search ScreenScraper"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Download the manual, if available"
+msgstr "Download the manual, if available"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "On the server"
+msgstr "On the server"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Downloading manual..."
+msgstr "Downloading manual..."
+
 #: src/qt/pause.rs
 #, fuzzy
 msgid "Resume"
@@ -3986,6 +4162,11 @@ msgstr "Hacks enabled: %1"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Ma&nual…"
+msgstr "Ma&nual…"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "&Metadata…"
 msgstr "&Metadata…"
 
@@ -4258,6 +4439,16 @@ msgstr "Romhack Plaza API key:"
 #, fuzzy
 msgid "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
 msgstr "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "ScreenScraper API key:"
+msgstr "ScreenScraper API key:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"
+msgstr "Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"
 
 #: src/qt.cpp
 #, fuzzy

@@ -53,8 +53,8 @@ namespace {
 QJsonObject storedOptions();
 
 enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
-enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS }; /* as in game_page.rs */
-enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS };
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL }; /* as in game_page.rs */
+enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
 std::vector<KeyUse> keys;
@@ -672,6 +672,7 @@ private:
                 a->setToolTip(QString(T("Hacks enabled: %1")).arg(hacks));
             }
         }
+        add("application-pdf", T("Ma&nual…"), DO_MANUAL);
         add("document-edit", T("&Metadata…"), DO_EDIT);
         if (i.data(Can).toInt() & 2)
             add("media-optical", T("&Inspect Contents…"), DO_CONTENTS);
@@ -1221,6 +1222,7 @@ private:
             QJsonObject now = storedOptions();
             achievements->setVisible(now["achievements"].toBool() && !now["account"].toString().isEmpty());
         });
+        page("application-pdf", T("Ma&nual…"), "", PAGE_MANUAL);
         QMenu *viewMenu = menuBar()->addMenu(T("&View"));
         full = viewMenu->addAction(QIcon::fromTheme("view-fullscreen"), T("&Full Screen"));
         full->setShortcuts({QKeySequence("F11"), QKeySequence("Alt+Return")});
@@ -1338,7 +1340,6 @@ private:
         d.setWindowTitle(T("Sign in to RetroAchievements"));
         auto *user = new QLineEdit, *password = new QLineEdit;
         user->setMinimumWidth(260);
-        password->setEchoMode(QLineEdit::Password);
         auto *problem = new QLabel;
         problem->setWordWrap(true);
         problem->hide();
@@ -1510,21 +1511,16 @@ public:
         form = tab(T("Integrations"));
         auto secret = [&](const char *key, const char *name, const char *from) {
             auto *edit = new QLineEdit(before[key].toString());
-            edit->setEchoMode(QLineEdit::Password);
             edit->setMinimumWidth(320);
-            auto *show = new QCheckBox(T("Show"));
-            connect(show, &QCheckBox::toggled, edit, [edit](bool on) { edit->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
-            auto *line = new QHBoxLayout;
-            line->addWidget(edit);
-            line->addWidget(show);
             auto *help = new QLabel(from);
             help->setOpenExternalLinks(true);
-            form->addRow(name, line);
+            form->addRow(name, edit);
             form->addRow("", help);
             return edit;
         };
         auto *retro = secret("retroachievements key", T("RetroAchievements API key:"), T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
         auto *plaza = secret("plaza key", T("Romhack Plaza API key:"), T("API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"));
+        auto *scraper = secret("scraper key", T("ScreenScraper API key:"), T("Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"));
         auto *whole = new QVBoxLayout(&d);
         whole->addWidget(tabs);
         if (toIntegrations)
@@ -1545,7 +1541,7 @@ public:
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"focus", focus->isChecked()},
                             {"unplug", unplug->currentData().toString()},
-                            {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}};
+                            {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
                 QMessageBox::warning(this, "ReallyFriendlyEmulator", error);
         }
@@ -1636,14 +1632,13 @@ void rfq_set_place_icon(int place, int side, const uint8_t *pixels) { placeIcons
 
 
 /* What the user types, until the next call; null if they would rather not */
-const char *rfq_ask_text(const char *title, const char *note, const char *typed, bool secret)
+const char *rfq_ask_text(const char *title, const char *note, const char *typed)
 {
     static QByteArray text;
     QInputDialog d(window);
     d.setWindowTitle(str(title));
     d.setLabelText(str(note));
     d.setTextValue(str(typed));
-    d.setTextEchoMode(secret ? QLineEdit::Password : QLineEdit::Normal);
     d.resize(460, d.sizeHint().height());
     if (d.exec() != QDialog::Accepted)
         return nullptr;
@@ -1866,6 +1861,7 @@ bool rfq_pads_input(int *what, int *row, int *value)
     return true;
 }
 
+void rfq_open_file(const char *path) { QDesktopServices::openUrl(QUrl::fromLocalFile(QFile::decodeName(path))); }
 void rfq_open_bios_folder() { QDesktopServices::openUrl(QUrl::fromLocalFile(window->biosFolder)); }
 
 int rfq_answer()

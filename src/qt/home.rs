@@ -30,10 +30,11 @@ pub(super) enum Group {
 }
 
 /// Their names in `secrets`, what they are called, what for and where from
-fn keys() -> [(&'static str, &'static str, &'static str, &'static str); 2] {
+fn keys() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
     [
         (RETROACHIEVEMENTS, t!("RetroAchievements API key"), t!("Series and badges"), t!("From retroachievements.org/settings")),
         (ROMHACK_PLAZA, t!("Romhack Plaza API key"), t!("Hack downloads"), t!("romhackplaza.org > Settings > API Keys")),
+        (SCREENSCRAPER, t!("ScreenScraper API key"), t!("Manual downloads"), t!("Developer ID and password. Format: id:password")),
     ]
 }
 

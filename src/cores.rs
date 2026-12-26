@@ -157,6 +157,8 @@ pub struct Dirs {
     pub kept: PathBuf,
     /// The user's romhacks, see `hacks`
     pub hacks: PathBuf,
+    /// See `manuals`
+    pub manuals: PathBuf,
 }
 
 impl Dirs {
@@ -175,6 +177,7 @@ impl Dirs {
             cache: xdg("XDG_CACHE_HOME", ".cache")?,
             kept: xdg("XDG_DATA_HOME", ".local/share")?.join("kept"),
             hacks: xdg("XDG_DATA_HOME", ".local/share")?.join("hacks"),
+            manuals: xdg("XDG_DATA_HOME", ".local/share")?.join("manuals"),
         })
     }
 
@@ -373,7 +376,7 @@ mod tests {
     #[test]
     fn bios_files() {
         let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
-        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new() };
+        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new(), manuals: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();
         assert_eq!((missing("psx", 0, "a.cue"), missing("psx", 1, "a.cue")), (0, 1));

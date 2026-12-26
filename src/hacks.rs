@@ -39,8 +39,8 @@ impl Hack {
 }
 
 /// How deep within a game's folder they are looked for, and how many of them there can be
-const DEPTH: usize = 3;
-const MOST: usize = 500;
+pub const DEPTH: usize = 3;
+pub const MOST: usize = 500;
 
 const HACKS: &str = "hacks";
 
@@ -72,13 +72,17 @@ fn base(name: &str) -> String {
     if base.trim_matches('.').is_empty() { String::new() } else { base }
 }
 
-fn base_of(rom: &Path) -> String {
+pub fn base_of(rom: &Path) -> String {
     base(&stem(rom))
 }
 
 /// Is this file one of a game's patches, by its name alone?
 fn is_named(file: &str, game: &str) -> bool {
-    patches::kind(file).is_some() && file.rsplit_once('.').is_some_and(|n| base(n.0) == game)
+    patches::kind(file).is_some() && is_for(file, game)
+}
+
+pub fn is_for(file: &str, game: &str) -> bool {
+    file.rsplit_once('.').is_some_and(|n| base(n.0) == game)
 }
 
 /// The game's own folder among the user's data
@@ -95,7 +99,7 @@ fn places(dirs: &Dirs, rom: &Path) -> Vec<PathBuf> {
 }
 
 /// The game's folders in one of those places
-fn folders_in(place: &Path, game: &str) -> Vec<(String, PathBuf)> {
+pub fn folders_in(place: &Path, game: &str) -> Vec<(String, PathBuf)> {
     let all = std::fs::read_dir(place).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()));
     let mut all: Vec<_> = all.filter(|(name, path)| base(name) == game && path.is_dir()).collect();
     all.sort();
@@ -112,7 +116,7 @@ pub fn folders(dirs: &Dirs, rom: &Path, there: &[(String, String)]) -> Vec<PathB
     far.into_iter().chain(places(dirs, rom).iter().flat_map(|p| folders_in(p, &game)).map(|f| f.1)).collect()
 }
 
-fn is_plain(id: &str) -> bool {
+pub fn is_plain(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(char::is_control) && id.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
@@ -204,6 +208,14 @@ fn here(dirs: &Dirs, rom: &Path) -> Vec<(String, PathBuf)> {
 
 /// The same on the game's server: what they are called, and their paths there
 pub fn there(server: &mut dyn Server, address: &Address) -> Result<Vec<(String, String)>, Failure> {
+    // What is in an archive is only known once it is here.
+    let all = far(server, address, &|name| patches::kind(name).is_some(), &|name| patches::kind(name).is_some() || is_archive(name))?;
+    Ok(all.into_iter().map(|f| (f.0, f.1)).collect())
+}
+
+/// A game's files on its server: what they are called, their paths there and their sizes. `beside`: is it one, if it
+/// is next to the game and has its name? `inside`: if it is in one of its folders?
+pub fn far(server: &mut dyn Server, address: &Address, beside: &dyn Fn(&str) -> bool, inside: &dyn Fn(&str) -> bool) -> Result<Vec<(String, String, u64)>, Failure> {
     let parent = remote::parent(&address.path);
     let game = base_of(Path::new(&address.path));
     let mut all = Vec::new();
@@ -214,8 +226,8 @@ pub fn there(server: &mut dyn Server, address: &Address) -> Result<Vec<(String, 
             if base(&item.name) == game && is_plain(&item.name) {
                 folders.push((item.name, path, DEPTH));
             }
-        } else if is_named(&item.name, &game) && is_plain(&item.name) {
-            all.push((item.name, path));
+        } else if beside(&item.name) && is_for(&item.name, &game) && is_plain(&item.name) {
+            all.push((item.name, path, item.size));
         }
     }
     while let Some((before, folder, depth)) = folders.pop() {
@@ -229,9 +241,8 @@ pub fn there(server: &mut dyn Server, address: &Address) -> Result<Vec<(String, 
                 if depth > 1 && folders.len() < MOST {
                     folders.push((id, path, depth - 1));
                 }
-            } else if patches::kind(&id).is_some() || is_archive(&id) {
-                // What is in an archive is only known once it is here.
-                all.push((id, path));
+            } else if inside(&id) {
+                all.push((id, path, item.size));
             }
         }
     }
@@ -546,7 +557,7 @@ mod tests {
         let p = |n: &str| root.join(n);
         Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets.json"), layouts: p("layouts"), mappings: p("mappings"), settings: p("settings.json"),
-            states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("hacks"),
+            states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("hacks"), manuals: p("manuals"),
         }
     }
 

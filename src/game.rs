@@ -63,6 +63,8 @@ struct Running<'a> {
     core: &'a Core,
     info: &'a CoreInfo,
     system: &'a str,
+    rom: &'a Path,
+    dirs: &'a Dirs,
     /// The files of its states, without the number
     states: PathBuf,
     achievements: &'a mut Option<Session>,
@@ -86,6 +88,14 @@ impl Running<'_> {
 impl Game for Running<'_> {
     fn system(&self) -> &str {
         self.system
+    }
+
+    fn rom(&self) -> &Path {
+        self.rom
+    }
+
+    fn dirs(&self) -> &Dirs {
+        self.dirs
     }
 
     fn core(&self) -> &str {
@@ -341,7 +351,7 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, states: dirs.states.join(info.id).join(&stem), achievements: &mut achievements };
+            let mut game = Running { core, info, system, rom, dirs, states: dirs.states.join(info.id).join(&stem), achievements: &mut achievements };
             match ui.pause(&mut game, place) {
                 Choice::Picked(After::Resume) => {}
                 Choice::Picked(After::Reset) => events.reset = true,

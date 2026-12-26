@@ -38,6 +38,7 @@ pub enum Place {
     Shader,
     Settings,
     Achievements,
+    Manual,
     /// Whether to do these after all
     Reset,
     Exit,
@@ -55,6 +56,8 @@ pub enum After {
 /// changes something.
 pub trait Game {
     fn system(&self) -> &str;
+    fn rom(&self) -> &Path;
+    fn dirs(&self) -> &Dirs;
     /// The core's id
     fn core(&self) -> &str;
     /// When each slot was saved, if it was

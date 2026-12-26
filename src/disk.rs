@@ -55,7 +55,7 @@ impl Kind {
             Kind::Boxes => t!("Box art and badges"),
             Kind::Cores => t!("libretro cores"),
             Kind::Bios => t!("BIOS folder"),
-            Kind::Other => t!("Settings, shaders, partial downloads"),
+            Kind::Other => t!("Settings, shaders, manuals, partial downloads"),
         }
     }
 
@@ -167,7 +167,7 @@ pub fn usage() -> Usage {
     }
     let config = dirs.settings.parent().unwrap_or(&dirs.system);
     // The user may have made one folder a link to another.
-    let all = size_of(config) + size_of(&dirs.cache);
+    let all = size_of(config) + size_of(&dirs.cache) + size_of(&dirs.manuals);
     let cached = size_of(&dirs.cache.join("remote"));
     let sizes = [
         usage.sizes[0], usage.sizes[1], counted.iter().map(|p| size_of(p)).sum(), size_of(&dirs.saves) + size_of(&dirs.states),
@@ -281,7 +281,7 @@ mod tests {
         let (config, cache) = (root.join("config"), root.join("cache"));
         let dirs = Dirs {
             cores: config.join("cores"), system: config.join("system"), saves: config.join("saves"), secrets: config.join("secrets.json"), layouts: config.join("layouts.json"),
-            mappings: config.join("mappings.json"), settings: config.join("settings.json"), states: config.join("states"), shaders: config.join("shaders"), cache: cache.clone(), kept: root.join("kept"), hacks: root.join("patches"),
+            mappings: config.join("mappings.json"), settings: config.join("settings.json"), states: config.join("states"), shaders: config.join("shaders"), cache: cache.clone(), kept: root.join("kept"), hacks: root.join("patches"), manuals: root.join("manuals"),
         };
         let put = |path: PathBuf, size: usize| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

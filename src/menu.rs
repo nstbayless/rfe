@@ -1,6 +1,7 @@
 //! Big picture mode's menus: pages of materia-ui, laid out and drawn by Blitz, a small HTML and
 //! CSS engine. Everything seen and heard is materia-ui's own; the markup is what its React
 //! components produce, and this does what their scripts would.
+use crate::booklet::Booklet;
 use crate::look;
 use crate::glyphs::{self, Glyph};
 use crate::input::Bus;
@@ -207,7 +208,7 @@ pub struct Page<'a> {
     pub log: bool,
     /// A line to type in, with a keyboard to do it on, instead of a list.
     pub keyboard: bool,
-    /// What is in that line at first. It is shown then, as it is no secret.
+    /// What is in that line at first
     pub typed: Option<&'a str>,
     /// Lines beside each other; 0 is as good as 1.
     pub columns: usize,
@@ -329,7 +330,7 @@ const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_./"]
 /// The same places, for all else that a password or an address may have
 const SYMBOLS: [&str; 4] = [":/~.-_@#%&", "!?+=*$^|\\ ", "()[]{}<>\"'", ",;`\u{e4}\u{f6}\u{fc}\u{df}\u{e9}\u{e8}\u{f1}"];
 /// The keyboard's last row.
-const SPECIAL: [&str; 6] = [mark!("Shift"), mark!("Symbols"), mark!("Space"), mark!("Delete"), mark!("Show"), mark!("Done")];
+const SPECIAL: [&str; 5] = [mark!("Shift"), mark!("Symbols"), mark!("Space"), mark!("Delete"), mark!("Done")];
 
 #[derive(Default)]
 struct Keyboard {
@@ -338,8 +339,6 @@ struct Keyboard {
     /// A gamepad's button for that is held.
     held: bool,
     symbols: bool,
-    /// Is the text shown, or stars?
-    visible: bool,
     /// The last thing used was a real keyboard, so its Enter means "done", not the selected key.
     typing: bool,
 }
@@ -415,6 +414,9 @@ pub struct Menu {
     caret: bool,
     blinking: Instant,
     drawn: Option<Instant>,
+    /// For a booklet: what it lies on, and the prompts over it
+    desk: Vec<u8>,
+    over: Vec<u8>,
     started: Instant,
     sounds: Option<Sounds>,
 }
@@ -974,7 +976,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, started: Instant::now(), sounds,
+            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1115,7 +1117,7 @@ impl Menu {
         self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
         let mut notes = page.items.iter().map(|i| i.note.clone());
         self.lines = lines.into_iter().map(|node| (node, notes.next().unwrap_or_default())).collect();
-        self.keyboard = page.keyboard.then(|| Keyboard { text: page.typed.unwrap_or_default().into(), visible: page.typed.is_some(), ..Default::default() });
+        self.keyboard = page.keyboard.then(|| Keyboard { text: page.typed.unwrap_or_default().into(), ..Default::default() });
         self.caret = true;
         self.update_keyboard();
         self.update_prompts();
@@ -1342,13 +1344,9 @@ impl Menu {
 
     fn update_keyboard(&mut self) {
         let Some(k) = &self.keyboard else { return };
-        let (shift, symbols, visible) = (k.shift != k.held, k.symbols, k.visible);
+        let (shift, symbols) = (k.shift != k.held, k.symbols);
         let enter = if k.typing { t!("done") } else { t!("press") };
-        let text = match k.text.chars().count() {
-            0 => "\u{200b}".into(),
-            _ if visible => k.text.clone(),
-            n => "*".repeat(n),
-        };
+        let text = if k.text.is_empty() { "\u{200b}".into() } else { k.text.clone() };
         self.set_text("field", &text);
         self.set_text("accept-what", enter);
         // Seen at once after each key
@@ -1359,7 +1357,6 @@ impl Menu {
             self.set_text(&format!("key{i}"), &key);
         }
         self.set_text("Symbols", if symbols { t!("Letters") } else { t!("Symbols") });
-        self.set_text("Show", if visible { t!("Hide") } else { t!("Show") });
         self.drawn = None;
     }
 
@@ -1429,7 +1426,6 @@ impl Menu {
                 "Symbols" => k.symbols = !k.symbols,
                 "Space" => k.text.push(' '),
                 "Delete" => drop(k.text.pop()),
-                "Show" => k.visible = !k.visible,
                 _ => return Some(Answer::Text(std::mem::take(&mut k.text))),
             },
         }
@@ -1490,6 +1486,80 @@ impl Menu {
             self.play(Sound::Confirm);
         }
         if self.keyboard.is_some() { self.press(next) } else { Some(Answer::Line(next)) }
+    }
+
+    /// The prompts for leafing through a booklet, and what it lies on
+    pub fn open_book(&mut self) {
+        let prompts = [badge(&["accept"], t!("zoom")), badge(&["alt"], "-"), badge(&["back"], t!("back"))].concat();
+        let page = format!(r#"<main class="book"><footer>{prompts}<span class="mako-badge" id="leaf">-</span></footer></main>"#);
+        self.show(&Page::default());
+        self.doc = open(&document(&page, "background: transparent"), &self.fonts, self.size);
+        self.desk.clear();
+        self.update_prompts();
+    }
+
+    /// Where in the booklet that is
+    pub fn say_page(&mut self, book: &Booklet) {
+        self.set_text("leaf", &book.label());
+        self.set_text("accept-what", if book.is_zoomed() { t!("zoom out") } else { t!("zoom") });
+        self.set_text("alt-what", if book.pair() == Some(true) { t!("one page") } else { t!("both pages") });
+        if let Some(alt) = self.doc.get_element_by_id("alt-badge") {
+            let mut change = self.doc.mutate();
+            if book.pair().is_some() { change.remove_style_property(alt, "display") } else { change.set_style_property(alt, "display", "none") }
+        }
+        self.drawn = None;
+    }
+
+    pub fn rustle(&self, there: bool) {
+        if there {
+            self.play(Sound::Cursor);
+        }
+    }
+
+    pub fn close_book(&self) {
+        self.play(Sound::Cancel);
+    }
+
+    /// A booklet and the prompts, as RGBA, when something is new
+    pub fn draw_book(&mut self, book: &mut Booklet, size: (u32, u32)) -> Option<&[u8]> {
+        let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
+        if self.size != size {
+            self.size = size;
+            self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
+            self.doc.set_viewport(viewport(size));
+            self.drawn = None;
+        }
+        let length = size.0 as usize * size.1 as usize * 4;
+        if self.desk.len() != length {
+            let picture = self.backdrop.as_ref().filter(|b| b.1 == size).map(|b| match &mut self.paused {
+                Some(paused) => &*paused.get_or_insert_with(|| out_of_focus(&b.0, size)),
+                _ => &b.0,
+            });
+            let under = picture.unwrap_or_else(|| self.ground.paint(size, false));
+            self.desk = under.iter().map(|c| (*c as f64 * PAGE_LIGHT) as u8).collect();
+            self.drawn = None;
+        }
+        let fresh = self.drawn.is_none();
+        if fresh {
+            self.doc.resolve(self.started.elapsed().as_secs_f64());
+            self.renderer.reset();
+            let (doc, scale) = (&mut *self.doc, viewport(size).scale_f64());
+            self.renderer.render_to_vec(|scene| blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0), &mut self.over);
+            self.drawn = Some(Instant::now());
+        }
+        if !book.go_on(size) && !fresh {
+            return None;
+        }
+        self.pixels.resize(length, 0);
+        book.paint(&self.desk, &mut self.pixels);
+        // The prompts are at the bottom.
+        let from = length - length.min((130.0 * viewport(size).scale_f64()) as usize * size.0 as usize * 4);
+        for (under, over) in self.pixels[from..].chunks_exact_mut(4).zip(self.over[from..].chunks_exact(4)).filter(|p| p.1[3] > 0) {
+            let through = 255 - over[3] as u32;
+            (0..3).for_each(|i| under[i] = (over[i] as u32 + under[i] as u32 * through / 255).min(255) as u8);
+        }
+        self.pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        Some(&self.pixels)
     }
 
     /// The page as RGBA, when it has to be drawn anew.
@@ -1815,16 +1885,16 @@ mod tests {
         for a in [Accept, Down, Accept, Left, Accept, Up, Accept] {
             assert_eq!(m.handle(a), None);
         }
-        // Up round to Done, left five times to Shift, down round to the first key and on to "Q".
-        for a in [Up, Left, Left, Left, Left, Left, Accept, Down, Down, Accept] {
+        // Up round to Done, left four times to Shift, down round to the second key and on to "W".
+        for a in [Up, Left, Left, Left, Left, Accept, Down, Down, Accept] {
             assert_eq!(m.handle(a), None);
         }
-        assert_eq!(m.keyboard.as_ref().unwrap().text, "1qp0Q");
+        assert_eq!(m.keyboard.as_ref().unwrap().text, "1qp0W");
         // On a real one, whose Enter finishes.
         for a in [Type('\u{8}'), Type('x'), Type('Y'), Erase] {
             assert_eq!(m.handle(a), None);
         }
-        assert_eq!(m.handle(Accept), Some(Answer::Text("1qp0Qx".into())));
+        assert_eq!(m.handle(Accept), Some(Answer::Text("1qp0Wx".into())));
         m.handle(Type('a'));
         m.handle(Up);
         assert_eq!(m.handle(Done), Some(Answer::Text("a".into())));
@@ -1835,7 +1905,7 @@ mod tests {
             assert_eq!(m.handle(a), None);
         }
         let k = m.keyboard.as_ref().unwrap();
-        assert!(k.visible && k.text.starts_with("sftp") && k.text.len() == 5 && SYMBOLS[0].contains(k.text.chars().last().unwrap()), "{}", k.text);
+        assert!(k.text.starts_with("sftp") && k.text.len() == 5 && SYMBOLS[0].contains(k.text.chars().last().unwrap()), "{}", k.text);
         assert!(SYMBOLS.iter().all(|r| r.chars().count() == 10));
     }
 

@@ -1180,7 +1180,7 @@ mod tests {
         let p = |name: &str| root.join(name);
         Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets"), layouts: p("layouts"), mappings: p("mappings"),
-            settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("patches"),
+            settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("patches"), manuals: p("manuals"),
         }
     }
 

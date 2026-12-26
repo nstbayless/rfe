@@ -7,7 +7,7 @@ use crate::input::{pointer, Host, Kind, Model, Pads, Source, KEYBOARD};
 use crate::lobby::{Lobby, Outcome, Plugged, Press, Seat, Step};
 use crate::menu::{Action, Answer, EditPart, Item, Menu, PadsPage, Page, PlayerPart, Prompts};
 use crate::sdl::{Axis, Button, Event, Sdl};
-use crate::secrets::{Secrets, RETROACHIEVEMENTS, ROMHACK_PLAZA};
+use crate::secrets::{Secrets, RETROACHIEVEMENTS, ROMHACK_PLAZA, SCREENSCRAPER};
 use crate::settings::Settings;
 use crate::mappings::{self, mappings, shortcomings};
 use crate::setup::{lines, Layouts, Setup};
@@ -34,6 +34,8 @@ mod servers;
 mod achievements;
 #[path = "qt/hacks.rs"]
 mod hack_pages;
+#[path = "qt/manual.rs"]
+mod manual;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -123,12 +125,13 @@ extern "C" {
     fn rfq_set_cached(sizes: *const f64, count: c_int);
     /// RGBA, `side` wide and high
     fn rfq_set_place_icon(place: c_int, side: c_int, pixels: *const u8);
-    fn rfq_ask_text(title: *const c_char, note: *const c_char, typed: *const c_char, secret: bool) -> *const c_char;
+    fn rfq_ask_text(title: *const c_char, note: *const c_char, typed: *const c_char) -> *const c_char;
     #[allow(clippy::too_many_arguments)]
     fn rfq_ask(
         title: *const c_char, system: *const c_char, text: *const c_char, problem: *const c_char, n: c_int,
         names: *const *const c_char, notes: *const *const c_char, glyphs: *const *const c_char, button: *const c_char,
     );
+    fn rfq_open_file(path: *const c_char);
     fn rfq_open_bios_folder();
     fn rfq_mono(on: bool);
     fn rfq_rename(line: *const c_char);
@@ -209,6 +212,8 @@ enum Mode {
     Pads,
     /// Big picture mode's main screen
     Home,
+    /// A manual, as `book`
+    Book,
 }
 
 pub struct Qt {
@@ -275,6 +280,7 @@ pub struct Qt {
     passed_on: Option<Events>,
     /// The game that is paused has a session with RetroAchievements.
     achieving: bool,
+    book: Option<crate::booklet::Booklet>,
     shaders: crate::shader::Library,
     /// The pause menu is open.
     pausing: bool,
@@ -388,7 +394,7 @@ impl Qt {
         *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
         Ok(Qt {
             video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), picked: HashSet::new(), retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
-            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false,
+            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
             pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,
@@ -443,7 +449,7 @@ impl Qt {
             return;
         };
         let wanted = match self.mode {
-            Mode::Menu => true,
+            Mode::Menu | Mode::Book => true,
             Mode::Pads => self.listing && matches!(held.way, Action::Up | Action::Down),
             // Up and down lead into categories and out again there: one step at a time.
             Mode::Home => matches!(held.way, Action::Left | Action::Right) || self.home.as_ref().is_some_and(|h| h.is_on_page()),
@@ -496,7 +502,10 @@ impl Qt {
         unsafe { rfq_menu_size(&mut width, &mut height) };
         let drawn = match self.home.as_mut().filter(|_| self.mode == Mode::Home) {
             Some(home) => home.draw((width, height)),
-            None => menu.draw((width, height)),
+            None => match self.book.as_mut().filter(|_| self.mode == Mode::Book) {
+                Some(book) => menu.draw_book(book, (width, height)),
+                None => menu.draw((width, height)),
+            },
         };
         if let Some(pixels) = drawn {
             unsafe { rfq_menu_show(pixels.as_ptr(), width, height) };
@@ -1384,6 +1393,7 @@ impl Ui for Qt {
             4 => Some(Place::Options(None)),
             5 => Some(Place::Shaders),
             6 => Some(Place::Achievements),
+            7 => Some(Place::Manual),
             _ => None,
         };
         let covered = crate::gamescope::taken() && self.menu.is_some() && by.focus;
