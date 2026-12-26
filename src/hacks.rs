@@ -21,18 +21,12 @@ pub struct Hack {
 }
 
 impl Hack {
-    /// Without the ending
     pub fn name(&self) -> &str {
-        let name = self.id.rsplit('/').next().unwrap_or_default();
-        name.rsplit_once('.').map_or(name, |n| n.0)
+        self.id.rsplit('/').next().unwrap_or_default()
     }
 
     pub fn folder(&self) -> &str {
         self.id.rsplit_once('/').map_or("", |i| i.0)
-    }
-
-    pub fn kind(&self) -> String {
-        ext_of(&self.id).to_uppercase()
     }
 }
 
@@ -51,14 +45,29 @@ fn stem(rom: &Path) -> String {
 }
 
 /// The game's own folder among the user's data
-pub fn folder(dirs: &Dirs, system: &str, rom: &Path) -> PathBuf {
-    dirs.patches.join(system).join(stem(rom))
+pub fn folder(dirs: &Dirs, rom: &Path) -> PathBuf {
+    dirs.hacks.join(stem(rom))
 }
 
 /// The one next to it, and what else may be there. None: it is on a server.
 fn beside(rom: &Path) -> Option<(PathBuf, PathBuf)> {
     let parent = rom.parent().filter(|_| !remote::is_remote(rom))?;
     Some((parent.to_path_buf(), parent.join(stem(rom))))
+}
+
+/// The folders of the game's that there are. `there`: the patches on its server
+pub fn folders(dirs: &Dirs, rom: &Path, there: &[(String, String)]) -> Vec<PathBuf> {
+    let near = rom.parent().unwrap_or(Path::new("")).join(stem(rom));
+    let is_there = if remote::is_remote(rom) {
+        let own = format!("/{}/", stem(rom));
+        // Next to the ROM a patch has no more than its name.
+        there.iter().any(|(id, path)| path.strip_suffix(id.as_str()).is_some_and(|p| p.ends_with(&own)))
+    } else {
+        near.is_dir()
+    };
+    let own = folder(dirs, rom);
+    let has_own = own.is_dir();
+    is_there.then_some(near).into_iter().chain(has_own.then_some(own)).collect()
 }
 
 fn is_plain(id: &str) -> bool {
@@ -82,7 +91,7 @@ fn collect(folder: &Path, before: &str, depth: usize, all: &mut Vec<(String, Pat
     }
 }
 
-fn here(dirs: &Dirs, system: &str, rom: &Path) -> Vec<(String, PathBuf)> {
+fn here(dirs: &Dirs, rom: &Path) -> Vec<(String, PathBuf)> {
     let mut all = Vec::new();
     if let Some((parent, own)) = beside(rom) {
         let stem = stem(rom);
@@ -94,7 +103,7 @@ fn here(dirs: &Dirs, system: &str, rom: &Path) -> Vec<(String, PathBuf)> {
         }
         collect(&own, "", DEPTH, &mut all);
     }
-    collect(&folder(dirs, system, rom), "", DEPTH, &mut all);
+    collect(&folder(dirs, rom), "", DEPTH, &mut all);
     all
 }
 
@@ -140,7 +149,7 @@ fn chosen(settings: &Settings, key: &str) -> Vec<(String, bool)> {
 
 /// All that there are, in the order in which they are applied. `there`: those on its server
 pub fn all(settings: &Settings, dirs: &Dirs, system: &str, rom: &Path, there: &[(String, String)]) -> Vec<Hack> {
-    let mut found: Vec<Hack> = here(dirs, system, rom).into_iter().map(|(id, file)| Hack { id, file: Some(file), ..Default::default() }).collect();
+    let mut found: Vec<Hack> = here(dirs, rom).into_iter().map(|(id, file)| Hack { id, file: Some(file), ..Default::default() }).collect();
     for (id, path) in there {
         match found.iter_mut().find(|h| h.id == *id) {
             Some(hack) => hack.far = Some(path.clone()),
@@ -164,12 +173,17 @@ pub fn save(settings: &Settings, system: &str, rom: &Path, hacks: &[Hack]) -> Re
     settings.set_list_of_game(&game_key(system, rom), HACKS, list)
 }
 
+/// "2/3 applied", or nothing if there are none
+pub fn applied(on: usize, all: usize) -> String {
+    if all == 0 { String::new() } else { t!("{on}/{all} applied", on, all) }
+}
+
 /// Those that are on and here, with their files
 pub fn active(settings: &Settings, dirs: &Dirs, system: &str, rom: &Path) -> Vec<(String, PathBuf)> {
     if !has_any(system) {
         return Vec::new();
     }
-    let own = folder(dirs, system, rom);
+    let own = folder(dirs, rom);
     let find = |id: String| {
         let near = beside(rom).into_iter().flat_map(|(parent, own)| [Some(parent).filter(|_| !id.contains('/') && id.rsplit_once('.').is_some_and(|n| n.0 == stem(rom))), Some(own)]).flatten();
         let file = near.chain([own.clone()]).map(|f| f.join(&id)).find(|f| f.is_file())?;
@@ -299,11 +313,11 @@ pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, P
 }
 
 /// Takes the patches out of what was downloaded into a folder of the game's. Their ids
-pub fn unpack(dirs: &Dirs, system: &str, rom: &Path, title: &str, name: &str, data: &[u8]) -> Result<Vec<String>, String> {
+pub fn unpack(dirs: &Dirs, rom: &Path, title: &str, name: &str, data: &[u8]) -> Result<Vec<String>, String> {
     let title: String = title.chars().map(|c| if c == '/' || c.is_control() { '-' } else { c }).take(80).collect();
     let title = title.trim().trim_matches('.').to_string();
     let title = if title.is_empty() { "hack".into() } else { title };
-    let place = folder(dirs, system, rom).join(&title);
+    let place = folder(dirs, rom).join(&title);
     let base = |name: &str| name.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
     let store = |name: &str, data: &[u8]| -> Result<String, String> {
         let id = format!("{title}/{name}");
@@ -319,7 +333,7 @@ pub fn unpack(dirs: &Dirs, system: &str, rom: &Path, title: &str, name: &str, da
     }
     let ext = ext_of(&name);
     if ext != "zip" && ext != "7z" {
-        return Err(t!("{kind} files are not supported: extract the patch to {folder}", kind = if ext.is_empty() { &name } else { &ext }, folder = folder(dirs, system, rom).display()));
+        return Err(t!("{kind} files are not supported: extract the patch to {folder}", kind = if ext.is_empty() { &name } else { &ext }, folder = folder(dirs, rom).display()));
     }
     let packed = dirs.cache.join(format!("download-{}.{ext}", std::process::id()));
     std::fs::create_dir_all(&dirs.cache).and_then(|()| std::fs::write(&packed, data)).map_err(|e| format!("{}: {e}", packed.display()))?;
@@ -342,14 +356,14 @@ pub fn unpack(dirs: &Dirs, system: &str, rom: &Path, title: &str, name: &str, da
 }
 
 /// Copies one from its server to the user's own. This is how it gets used.
-pub fn bring(server: &mut dyn Server, dirs: &Dirs, system: &str, rom: &Path, hack: &Hack) -> Result<(), String> {
+pub fn bring(server: &mut dyn Server, dirs: &Dirs, rom: &Path, hack: &Hack) -> Result<(), String> {
     let Some(far) = hack.far.as_ref().filter(|_| is_plain(&hack.id)) else { return Err(t!("not found").into()) };
     let mut data = Vec::new();
     server.read(far, 0, u64::MAX, &mut |b| {
         data.extend_from_slice(b);
         data.len() < 2 << 30
     }).map_err(|e| format!("{}: {e}", hack.id))?;
-    let file = folder(dirs, system, rom).join(&hack.id);
+    let file = folder(dirs, rom).join(&hack.id);
     file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| crate::cores::write_atomic(&file, &data)).map_err(|e| format!("{}: {e}", file.display()))
 }
 
@@ -363,7 +377,7 @@ mod tests {
         let p = |n: &str| root.join(n);
         Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets.json"), layouts: p("layouts"), mappings: p("mappings"), settings: p("settings.json"),
-            states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), patches: p("patches"),
+            states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("hacks"),
         }
     }
 
@@ -385,13 +399,16 @@ mod tests {
         write(root.join("roms/My Game (USA)/Zeta.IPS"), b"PATCH\0\0\0\0\x01zEOF").unwrap();
         write(root.join("roms/My Game (USA)/more/beta.bps"), whole_bps(b"0123", b"beta")).unwrap();
         write(root.join("roms/My Game (USA)/readme.txt"), b"").unwrap();
-        create_dir_all(folder(&dirs, "nes", &rom)).unwrap();
-        write(folder(&dirs, "nes", &rom).join("alpha.ups"), b"").unwrap();
+        create_dir_all(folder(&dirs, &rom)).unwrap();
+        write(folder(&dirs, &rom).join("alpha.ups"), b"").unwrap();
         let settings = Settings::new(dirs.settings.clone());
         let ids = |hacks: &[Hack]| hacks.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
         let mut hacks = all(&settings, &dirs, "nes", &rom, &[]);
         assert_eq!(ids(&hacks), ["alpha.ups", "more/beta.bps", "My Game (USA).ips", "Zeta.IPS"]);
-        assert_eq!((hacks[1].name(), hacks[1].folder(), hacks[3].kind().as_str()), ("beta", "more", "IPS"));
+        assert_eq!((hacks[1].name(), hacks[1].folder()), ("beta.bps", "more"));
+        assert_eq!(folders(&dirs, &rom, &[]), [root.join("roms/My Game (USA)"), folder(&dirs, &rom)]);
+        let far = |path: &str| folders(&dirs, Path::new("ftp://a/b/Other.nes"), &[("x.ips".into(), path.into())]);
+        assert_eq!((far("/b/Other/x.ips"), far("/b/x.ips")), (vec![PathBuf::from("ftp://a/b/Other")], vec![]));
         assert!(active(&settings, &dirs, "nes", &rom).is_empty());
 
         // The order and what is on stay, whatever comes and goes.
@@ -399,7 +416,7 @@ mod tests {
         hacks.iter_mut().skip(2).for_each(|h| h.on = true);
         save(&settings, "nes", &rom, &hacks).unwrap();
         write(root.join("roms/My Game (USA)/New.ips"), b"").unwrap();
-        std::fs::remove_file(folder(&dirs, "nes", &rom).join("alpha.ups")).unwrap();
+        std::fs::remove_file(folder(&dirs, &rom).join("alpha.ups")).unwrap();
         let there = [("far.ips".to_string(), "/x/far.ips".to_string()), ("Zeta.IPS".to_string(), "/x/Zeta.IPS".to_string())];
         let hacks = all(&settings, &dirs, "nes", &rom, &there);
         assert_eq!(ids(&hacks), ["more/beta.bps", "Zeta.IPS", "My Game (USA).ips", "far.ips", "New.ips"]);
@@ -450,12 +467,12 @@ mod tests {
             z.write_all(name.as_bytes()).unwrap();
         }
         let data = z.finish().unwrap().into_inner();
-        let ids = unpack(&dirs, "snes", &rom, "A/B: hack", "h.zip", &data).unwrap();
+        let ids = unpack(&dirs, &rom, "A/B: hack", "h.zip", &data).unwrap();
         assert_eq!(ids, ["A-B: hack/a.ips", "A-B: hack/x - b.bps", "A-B: hack/y - b.bps"]);
         assert_eq!(all(&Settings::new(dirs.settings.clone()), &dirs, "snes", &rom, &[]).len(), 3);
         assert!(!root.join("a.ips").exists() && dirs.cache.read_dir().unwrap().next().is_none());
-        assert_eq!(unpack(&dirs, "snes", &rom, "..", "one.ips", b"1").unwrap(), ["hack/one.ips"]);
-        assert!(unpack(&dirs, "snes", &rom, "x", "one.rar", b"1").unwrap_err().contains("rar"));
+        assert_eq!(unpack(&dirs, &rom, "..", "one.ips", b"1").unwrap(), ["hack/one.ips"]);
+        assert!(unpack(&dirs, &rom, "x", "one.rar", b"1").unwrap_err().contains("rar"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -474,7 +491,7 @@ mod tests {
         let found = there(&mut *server, &address).unwrap();
         let hacks = all(&settings, &dirs, "snes", &rom, &found);
         assert_eq!(hacks.iter().map(|h| (h.id.as_str(), h.file.is_some())).collect::<Vec<_>>(), [("g.ips", false), ("in/h.ips", false)]);
-        bring(&mut *server, &dirs, "snes", &rom, &hacks[1]).unwrap();
+        bring(&mut *server, &dirs, &rom, &hacks[1]).unwrap();
         let mut hacks = all(&settings, &dirs, "snes", &rom, &found);
         assert_eq!(read(hacks[1].file.as_ref().unwrap()).unwrap(), b"2");
         hacks[1].on = true;

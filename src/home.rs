@@ -1224,7 +1224,7 @@ mod tests {
     fn dirs() -> crate::cores::Dirs {
         let p = PathBuf::new;
         crate::cores::Dirs {
-            cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: "/nonexistent".into(), kept: p(), patches: p(),
+            cores: p(), system: p(), saves: p(), secrets: p(), layouts: p(), mappings: p(), settings: p(), states: p(), shaders: p(), cache: "/nonexistent".into(), kept: p(), hacks: p(),
         }
     }
 

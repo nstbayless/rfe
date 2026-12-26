@@ -81,7 +81,7 @@ Files:
   $XDG_CACHE_HOME/rfe/databases  downloaded game databases
   $XDG_CACHE_HOME/rfe/crash.log  details of crashes
   $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled
-  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...
+  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name>/*.ips, ...
 
 SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.
 

@@ -11,13 +11,15 @@ use crate::remote::{is_remote, Address, Server};
 use crate::warm::Warm;
 use std::sync::Arc;
 
-/// How many hacks a game has on, for the desktop window's menu. Below 0: it cannot have any.
+/// How many hacks a game has on, and of how many, for the desktop window's menu. Below 0: it cannot have any.
 #[no_mangle]
-extern "C" fn rfe_hacks(game: *const c_char) -> c_int {
+extern "C" fn rfe_hacks(game: *const c_char, all: &mut c_int) -> c_int {
     let path = Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(game) }.to_bytes()));
     let Some((dirs, games)) = crate::disk::state() else { return -1 };
     let Some(game) = games.iter().find(|g| g.path == path).filter(|g| hacks::has_any(&g.system)) else { return -1 };
-    hacks::active(&Settings::new(dirs.settings.clone()), &dirs, &game.system, path).len() as c_int
+    let hacks = hacks::all(&Settings::new(dirs.settings.clone()), &dirs, &game.system, path, &[]);
+    *all = hacks.len() as c_int;
+    hacks.iter().filter(|h| h.on).count() as c_int
 }
 
 /// A page of things to turn on and off
@@ -30,8 +32,11 @@ struct Switches<'a> {
     lines: Vec<(String, String, bool, bool)>,
     /// Their order counts, and can be changed.
     movable: bool,
-    /// What adds another one is called this.
-    add: Option<&'a str>,
+    /// What adds another one is called this, and the note to it.
+    add: Option<(&'a str, &'a str)>,
+    /// Folders that the desktop window can open. What is in them may then be other than before.
+    places: &'a [PathBuf],
+    changed: Option<&'a dyn Fn() -> bool>,
 }
 
 enum Did {
@@ -40,6 +45,8 @@ enum Did {
     Move(usize, usize),
     Add,
     Remove(usize),
+    /// Something else did.
+    Refresh,
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -68,9 +75,9 @@ impl Qt {
         let above = page.add.is_some() as usize;
         if let Some(menu) = &mut self.menu {
             let (title, subtitle) = page.title.split_once('\n').unwrap_or((page.title, ""));
-            let mut items: Vec<Item> = page.add.iter().map(|name| Item { name, ..Default::default() }).collect();
+            let mut items: Vec<Item> = page.add.iter().map(|(name, note)| Item { name, note: note.to_string(), ..Default::default() }).collect();
             items.extend(page.lines.iter().map(|(name, note, on, own)| Item { name, note: note.clone(), value: on_off(*on).into(), removable: *own, ..Default::default() }));
-            menu.show(&Page { title, subtitle, text: page.text, problem: page.problem, items, actions: above, turns: true, movable: page.movable, ..Default::default() });
+            menu.show(&Page { title, subtitle, text: page.text, problem: page.problem, items, actions: above, turns: !page.lines.is_empty(), movable: page.movable, ..Default::default() });
             menu.point_at(at + above);
             return;
         }
@@ -78,7 +85,8 @@ impl Qt {
         self.show(page.title, page.text, page.problem, items, Some(t!("Toggle")));
         let on: String = page.lines.iter().map(|l| if l.2 { '1' } else { '0' }).collect();
         unsafe {
-            rfq_checks(c(&on).as_ptr(), page.movable, c(page.add.unwrap_or_default()).as_ptr());
+            rfq_checks(c(&on).as_ptr(), page.movable, c(page.add.unwrap_or_default().0).as_ptr());
+            rfq_places(c(&lines_of(page.places)).as_ptr());
             rfq_select(at as c_int);
         }
     }
@@ -86,9 +94,16 @@ impl Qt {
     /// What is done on such a page. None: the window was closed
     fn switched(&mut self, page: &Switches) -> Option<Did> {
         let above = page.add.is_some() as usize;
+        let mut looked = Instant::now();
         loop {
             if self.poll().quit {
                 return None;
+            }
+            if self.menu.is_none() && looked.elapsed() > Duration::from_secs(1) {
+                looked = Instant::now();
+                if page.changed.is_some_and(|changed| changed()) {
+                    return Some(Did::Refresh);
+                }
             }
             match self.answer() {
                 Some(Answer::Back) => return Some(Did::Back),
@@ -141,7 +156,7 @@ impl Qt {
             let line = |name: &str, value: String, note: String, count: usize| Line { name: name.into(), value, note, count, ..Default::default() };
             let on = all.iter().filter(|h| h.on).count();
             let mut lines = vec![
-                line(t!("Hacks..."), String::new(), tn!("{n} available", "{n} available", all.len()), on),
+                line(t!("Toggle Hacks..."), hacks::applied(on, all.len()), t!("Enable and reorder").into(), on),
                 line(t!("Download Hacks..."), String::new(), "Romhack Plaza".into(), 0),
             ];
             let core = self.core_of(dirs, game);
@@ -181,33 +196,54 @@ impl Qt {
 
     fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)], news: &str) -> Result<(), String> {
         let (system, rom) = (game.system.as_str(), game.path.as_path());
-        let title = format!("{}\n{}", self.title_of(game), t!("Hacks"));
+        let title = format!("{}\n{}", self.title_of(game), t!("Toggle Hacks"));
         let mut all = hacks::all(&self.settings, dirs, system, rom, there);
         let mut server: Option<Box<dyn Server>> = None;
-        let place = match rom.parent().filter(|_| !is_remote(rom)) {
-            Some(folder) => folder.join(rom.file_stem().unwrap_or_default()),
-            None => hacks::folder(dirs, system, rom),
-        };
+        let own = hacks::folder(dirs, rom);
         let mut problem = hacks::can_patch(rom).err().unwrap_or_default();
         let mut at = all.iter().position(|h| h.on).unwrap_or(0);
         loop {
-            let text = match (news, all.len()) {
-                (_, 0) => t!("No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n{folder}", folder = place.display()),
-                ("", _) => t!("Applied from top to bottom. Saves are shared with the unpatched game.").into(),
-                _ => news.into(),
+            let folders = hacks::folders(dirs, rom, there);
+            let mut text = Vec::new();
+            text.extend(Some(news.to_string()).filter(|n| !n.is_empty()));
+            match folders.as_slice() {
+                [] => text.push(t!("No hack directory").into()),
+                // The desktop window has them on their own, with buttons.
+                all if self.menu.is_some() => {
+                    text.push(t!("Reading hacks from:").into());
+                    text.extend(all.iter().map(|f| f.display().to_string()));
+                }
+                _ => {}
+            }
+            text.push(if all.is_empty() { t!("No IPS, BPS, UPS, xdelta, PPF or APS files found") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
+            let place = own.display().to_string();
+            let known: Vec<String> = all.iter().map(|h| h.id.clone()).collect();
+            let settings = self.settings.clone();
+            let changed = || {
+                let now = hacks::all(&settings, dirs, system, rom, there);
+                now.len() != known.len() || now.iter().any(|h| !known.contains(&h.id)) || hacks::folders(dirs, rom, there) != folders
             };
             let lines = all.iter().map(|h| {
-                let mut note = vec![h.kind()];
-                note.extend(Some(h.folder().to_string()).filter(|f| !f.is_empty()));
+                let mut note: Vec<String> = Some(h.folder().to_string()).filter(|f| !f.is_empty()).into_iter().collect();
                 note.extend(h.file.is_none().then(|| t!("on the server").into()));
                 (h.name().to_string(), note.join(" - "), h.on, false)
             }).collect();
-            let page = Switches { title: &title, text: &text, problem: &problem, lines, movable: true, add: None };
+            let add = folders.is_empty().then(|| (t!("Create Hack Directory"), place.as_str()));
+            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: self.menu.is_none() || !all.is_empty(), add, places: &folders, changed: Some(&changed) };
             self.show_switches(&page, at);
             // Until the page has to be another one
             loop {
                 match self.switched(&page) {
                     None | Some(Did::Back) => return Ok(()),
+                    Some(did @ (Did::Add | Did::Refresh)) => {
+                        problem = match did {
+                            Did::Add => std::fs::create_dir_all(&own).err().map_or(String::new(), |e| format!("{place}: {e}")),
+                            _ => String::new(),
+                        };
+                        all = hacks::all(&self.settings, dirs, system, rom, there);
+                        at = at.min(all.len().saturating_sub(1));
+                        break;
+                    }
                     Some(Did::Switch(n)) if n < all.len() => {
                         at = n;
                         if !all[n].on && all[n].file.is_none() {
@@ -261,7 +297,7 @@ impl Qt {
         let (dirs, game, hack) = (dirs.clone(), game.clone(), hack.clone());
         let title = t!("Downloading {name}", name = hack.name());
         let done = self.wait(&title, &Arc::default(), move || {
-            let result = hacks::bring(&mut *connected, &dirs, &game.system, &game.path, &hack);
+            let result = hacks::bring(&mut *connected, &dirs, &game.path, &hack);
             (connected, result)
         });
         let Some((connected, result)) = done else { return Ok(()) };
@@ -384,7 +420,7 @@ impl Qt {
         let (client, wanted, p) = (plaza.clone(), file.clone(), progress.clone());
         let Some(data) = self.wait(&t!("Downloading {name}", name = file.name), &progress, move || client.download(&wanted, &p)) else { return Ok(None) };
         let (system, rom) = (game.system.as_str(), game.path.as_path());
-        let new = hacks::unpack(dirs, system, rom, &details.title, &file.name, &data?)?;
+        let new = hacks::unpack(dirs, rom, &details.title, &file.name, &data?)?;
         let one = new.len() == 1;
         if one {
             let mut all = hacks::all(&self.settings, dirs, system, rom, &[]);
@@ -434,7 +470,7 @@ impl Qt {
                 text.push(t!("No codes for this game in the database").into());
             }
             let lines = all.iter().map(|c| (c.name.clone(), short(&c.code), c.on, c.own)).collect();
-            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: false, add: Some(t!("Add Code...")) };
+            let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: false, add: Some((t!("Add Code..."), "")), ..Default::default() };
             self.show_switches(&page, at);
             loop {
                 match self.switched(&page) {
@@ -484,6 +520,10 @@ impl Qt {
             }
         }
     }
+}
+
+fn lines_of(folders: &[PathBuf]) -> String {
+    folders.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("\n")
 }
 
 fn short(code: &str) -> String {

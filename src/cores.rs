@@ -156,7 +156,7 @@ pub struct Dirs {
     /// Games from servers that the user wants to keep, see `warm`
     pub kept: PathBuf,
     /// The user's romhacks, see `hacks`
-    pub patches: PathBuf,
+    pub hacks: PathBuf,
 }
 
 impl Dirs {
@@ -174,7 +174,7 @@ impl Dirs {
             shaders: config.join("shaders"),
             cache: xdg("XDG_CACHE_HOME", ".cache")?,
             kept: xdg("XDG_DATA_HOME", ".local/share")?.join("kept"),
-            patches: xdg("XDG_DATA_HOME", ".local/share")?.join("patches"),
+            hacks: xdg("XDG_DATA_HOME", ".local/share")?.join("hacks"),
         })
     }
 
@@ -191,7 +191,7 @@ impl Dirs {
     }
 
     pub fn create(&self) -> std::io::Result<()> {
-        [&self.cores, &self.system, &self.saves, &self.states, &self.shaders, &self.patches].into_iter().try_for_each(std::fs::create_dir_all)
+        [&self.cores, &self.system, &self.saves, &self.states, &self.shaders, &self.hacks].into_iter().try_for_each(std::fs::create_dir_all)
     }
 }
 
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn bios_files() {
         let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
-        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), patches: PathBuf::new() };
+        let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();
         assert_eq!((missing("psx", 0, "a.cue"), missing("psx", 1, "a.cue")), (0, 1));

@@ -41,7 +41,7 @@ extern "C" char *rfe_disk_usage(bool copiesOnly);
 extern "C" char *rfe_disk_remove(const char *file, bool unkeep);
 extern "C" void rfe_free(char *text);
 /* qt/hacks.rs */
-extern "C" int rfe_hacks(const char *game);
+extern "C" int rfe_hacks(const char *path, int *all);
 /* qt/achievements.rs */
 extern "C" char *rfe_options();
 extern "C" char *rfe_set_options(const char *json);
@@ -660,8 +660,11 @@ private:
         menu.addSeparator();
         add("cpu", T("Set &Core…"), DO_CORE);
         add("configure", T("&Settings…"), DO_SETTINGS);
-        if (int hacks = rfe_hacks(path.constData()); hacks >= 0) {
+        int all = 0;
+        if (int hacks = rfe_hacks(path.constData(), &all); hacks >= 0) {
             QAction *a = add("", T("Cheats, &Hacks, && Patches…"), DO_HACKS);
+            if (all > 0) /* where a shortcut would be */
+                a->setText(a->text() + "\t" + QString(T("%1/%2 applied")).arg(hacks).arg(all));
             if (hacks > 0) {
                 a->setIcon(bubble(hacks));
                 a->setIconVisibleInMenu(true);
@@ -827,6 +830,7 @@ public:
     LibraryPage *library = new LibraryPage([this] { chooseFile(); }, [this] { chooseFolder(); });
     QLabel *title = new QLabel, *system = new QLabel, *text = new QLabel, *problem = new QLabel, *status = new QLabel;
     QListWidget *list = new QListWidget;
+    QWidget *places = new QWidget;
     QPushButton *use = new QPushButton;
     /* These three only for changing what buttons do */
     QPushButton *add = new QPushButton(T("Add…")), *clear = new QPushButton(T("Clear")), *restore = new QPushButton(T("Restore Defaults"));
@@ -887,6 +891,7 @@ public:
         c->addWidget(title);
         c->addWidget(system);
         c->addLayout(warning);
+        c->addWidget(places);
         c->addWidget(text);
         c->addWidget(list, 1);
         c->addWidget(buttons);
@@ -925,6 +930,32 @@ public:
             i->setCheckState(i->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
         else
             answer = list->row(i);
+    }
+
+    /* Folders, with buttons that open them. Those on servers are only named. */
+    void setPlaces(const QStringList &folders)
+    {
+        delete places->layout();
+        qDeleteAll(places->findChildren<QWidget *>(Qt::FindDirectChildrenOnly));
+        places->setVisible(!folders.isEmpty());
+        auto *grid = new QGridLayout(places);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setColumnStretch(0, 1);
+        grid->addWidget(new QLabel(T("Reading hacks from:")), 0, 0, 1, 2);
+        for (const QString &folder : folders) {
+            int row = grid->rowCount();
+            auto *name = new QLabel(folder);
+            name->setTextFormat(Qt::PlainText);
+            name->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            name->setWordWrap(true);
+            grid->addWidget(name, row, 0);
+            if (!folder.startsWith('/'))
+                continue;
+            auto *open = new QPushButton(QIcon::fromTheme("folder-open"), T("Open"));
+            open->setAccessibleName(T("Open") + (" " + folder));
+            connect(open, &QPushButton::clicked, this, [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+            grid->addWidget(open, row, 1);
+        }
     }
 
     void setEdits(bool on)
@@ -1658,6 +1689,7 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     answer = -1;
     turns = false;
     window->setEdits(false);
+    window->setPlaces({});
     window->nameButton();
     showPage(window->chooser);
     window->list->setFocus();
@@ -1684,9 +1716,12 @@ void rfq_checks(const char *on, bool movable, const char *add)
         window->restore->hide();
         window->add->setText(str(add));
         window->clear->setText(T("Remove"));
+        window->clear->setVisible(!movable);
     }
     checks = true;
 }
+/* One on each line */
+void rfq_places(const char *folders) { window->setPlaces(str(folders).split('\n', Qt::SkipEmptyParts)); }
 void rfq_check(int line, bool on)
 {
     QSignalBlocker quiet(window->list);

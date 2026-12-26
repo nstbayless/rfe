@@ -133,7 +133,9 @@ impl Qt {
         lines.push(line(What::Settings, t!("Settings"), String::new(), t!("Settings for this game only")));
         if crate::hacks::has_any(&game.system) {
             let mut hacks = line(What::Hacks, t!("Cheats, Hacks, & Patches..."), String::new(), t!("Romhacks, Game Genie, Action Replay"));
-            hacks.1.count = crate::hacks::active(&self.settings, dirs, &game.system, &game.path).len();
+            let all = crate::hacks::all(&self.settings, dirs, &game.system, &game.path, &[]);
+            hacks.1.count = all.iter().filter(|h| h.on).count();
+            hacks.1.value = crate::hacks::applied(hacks.1.count, all.len());
             lines.push(hacks);
         }
         lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));

@@ -1500,6 +1500,11 @@ msgstr "Download complete"
 
 #: src/hacks.rs
 #, fuzzy
+msgid "{on}/{all} applied"
+msgstr "{on}/{all} applied"
+
+#: src/hacks.rs
+#, fuzzy
 msgid "{kind} files cannot be patched"
 msgstr "{kind} files cannot be patched"
 
@@ -1767,7 +1772,7 @@ msgid ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
-"  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...\n"
+"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -1797,7 +1802,7 @@ msgstr ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
-"  $XDG_DATA_HOME/rfe/patches     patches by system and game: <system>/<ROM name>/*.ips, ...\n"
+"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -2666,15 +2671,13 @@ msgstr "Cheats, Hacks, & Patches"
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "Hacks..."
-msgstr "Hacks..."
+msgid "Toggle Hacks..."
+msgstr "Toggle Hacks..."
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "{n} available"
-msgid_plural "{n} available"
-msgstr[0] "{n} available"
-msgstr[1] "{n} available"
+msgid "Enable and reorder"
+msgstr "Enable and reorder"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2698,17 +2701,23 @@ msgstr "Connecting to {server} ..."
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "Hacks"
-msgstr "Hacks"
+msgid "Toggle Hacks"
+msgstr "Toggle Hacks"
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid ""
-"No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n"
-"{folder}"
-msgstr ""
-"No patches found. Place IPS, BPS, UPS, xdelta, PPF or APS files in\n"
-"{folder}"
+msgid "No hack directory"
+msgstr "No hack directory"
+
+#: src/qt/hacks.rs src/qt.cpp
+#, fuzzy
+msgid "Reading hacks from:"
+msgstr "Reading hacks from:"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "No IPS, BPS, UPS, xdelta, PPF or APS files found"
+msgstr "No IPS, BPS, UPS, xdelta, PPF or APS files found"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2719,6 +2728,11 @@ msgstr "Applied from top to bottom. Saves are shared with the unpatched game."
 #, fuzzy
 msgid "on the server"
 msgstr "on the server"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Create Hack Directory"
+msgstr "Create Hack Directory"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -3957,6 +3971,11 @@ msgstr "Cheats, &Hacks, && Patches…"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "%1/%2 applied"
+msgstr "%1/%2 applied"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Hacks enabled: %1"
 msgstr "Hacks enabled: %1"
 
@@ -3984,6 +4003,11 @@ msgstr "Clear"
 #, fuzzy
 msgid "Restore Defaults"
 msgstr "Restore Defaults"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Open"
+msgstr "Open"
 
 #: src/qt.cpp
 #, fuzzy

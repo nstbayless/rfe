@@ -84,6 +84,7 @@ extern "C" {
     fn rfq_selected() -> c_int;
     fn rfq_turns(on: bool);
     fn rfq_checks(on: *const c_char, movable: bool, add: *const c_char);
+    fn rfq_places(folders: *const c_char);
     fn rfq_check(line: c_int, on: bool);
     fn rfq_integrations(on: bool);
     fn rfq_open_settings();
