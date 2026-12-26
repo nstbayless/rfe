@@ -1,6 +1,6 @@
 //! A game's manual: from the menu that it has, and while it is played
 use super::*;
-use crate::booklet::{Booklet, Way};
+use crate::booklet::{Booklet, Layout, Way};
 use crate::cores::Progress;
 use crate::home::Line;
 use crate::manuals::{self, Manual, Wanted};
@@ -124,7 +124,10 @@ impl Qt {
     }
 
     /// Until the user goes back
-    fn leaf_through(&mut self, book: Booklet) {
+    fn leaf_through(&mut self, mut book: Booklet) {
+        if let Some(layout) = self.settings.manual_layout(book.id()).and_then(|l| Layout::from_id(&l)) {
+            book.lay_out(layout);
+        }
         let before = std::mem::replace(&mut self.mode, Mode::Book);
         self.actions.clear();
         self.pressed.clear();
@@ -148,6 +151,13 @@ impl Qt {
                     Action::Right => book.go(Way::Right),
                     Action::Click(x, _) => book.click(x),
                     Action::Alt | Action::Type('s' | 'S') => book.look_at_both(),
+                    Action::Erase | Action::Type('\u{7f}') => {
+                        let done = book.next_layout();
+                        if done {
+                            self.settings.set_manual_layout(book.id(), book.chosen().map(Layout::id)).unwrap_or_else(|e| eprintln!("{e}"));
+                        }
+                        done
+                    }
                     Action::Accept | Action::Done => {
                         book.zoom();
                         true
@@ -164,7 +174,7 @@ impl Qt {
                 menu.close_book();
                 break;
             }
-            let now = (book.label(), book.pair(), book.is_zoomed());
+            let now = (book.label(), book.pair(), book.is_zoomed(), book.layout());
             if said.as_ref() != Some(&now) {
                 menu.say_page(book);
                 said = Some(now);

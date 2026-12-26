@@ -88,6 +88,7 @@ const LAST_CORES: &str = "last cores";
 const PARAMETERS: &str = "shader parameters";
 const MULTITAPS: &str = "multitaps";
 const LIBRARY: &str = "library";
+const MANUALS: &str = "manuals";
 const INTERFACE: &str = "interface";
 const ACHIEVEMENTS: &str = "achievements";
 /// What was set or edited for single games, and the options of cores for them
@@ -404,6 +405,15 @@ impl Settings {
 
     pub fn set_certificate(&self, server: &str, key: Option<&str>) -> Result<(), String> {
         self.set(LIBRARY, "certificates", server, key.into())
+    }
+
+    /// How a manual's pages lie, if not as the file has it. `pdf`: its checksum
+    pub fn manual_layout(&self, pdf: &str) -> Option<String> {
+        self.section(MANUALS, "layouts").get(pdf)?.as_str().map(String::from)
+    }
+
+    pub fn set_manual_layout(&self, pdf: &str, layout: Option<&str>) -> Result<(), String> {
+        self.set(MANUALS, "layouts", pdf, layout.into())
     }
 
     pub fn parameters(&self, shader: &str) -> HashMap<String, f32> {

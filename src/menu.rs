@@ -1490,7 +1490,7 @@ impl Menu {
 
     /// The prompts for leafing through a booklet, and what it lies on
     pub fn open_book(&mut self) {
-        let prompts = [badge(&["accept"], t!("zoom")), badge(&["alt"], "-"), badge(&["back"], t!("back"))].concat();
+        let prompts = [badge(&["accept"], t!("zoom")), badge(&["alt"], "-"), badge(&["erase"], "-"), badge(&["back"], t!("back"))].concat();
         let page = format!(r#"<main class="book"><footer>{prompts}<span class="mako-badge" id="leaf">-</span></footer></main>"#);
         self.show(&Page::default());
         self.doc = open(&document(&page, "background: transparent"), &self.fonts, self.size);
@@ -1503,9 +1503,12 @@ impl Menu {
         self.set_text("leaf", &book.label());
         self.set_text("accept-what", if book.is_zoomed() { t!("zoom out") } else { t!("zoom") });
         self.set_text("alt-what", if book.pair() == Some(true) { t!("one page") } else { t!("both pages") });
-        if let Some(alt) = self.doc.get_element_by_id("alt-badge") {
-            let mut change = self.doc.mutate();
-            if book.pair().is_some() { change.remove_style_property(alt, "display") } else { change.set_style_property(alt, "display", "none") }
+        self.set_text("erase-what", &book.layout().map_or(String::new(), |l| t!("layout: {layout}", layout = l.name())));
+        for (id, shown) in [("alt-badge", book.pair().is_some()), ("erase-badge", book.layout().is_some() && self.prompts.erase != self.prompts.alt)] {
+            if let Some(badge) = self.doc.get_element_by_id(id) {
+                let mut change = self.doc.mutate();
+                if shown { change.remove_style_property(badge, "display") } else { change.set_style_property(badge, "display", "none") }
+            }
         }
         self.drawn = None;
     }

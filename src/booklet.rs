@@ -3,6 +3,7 @@
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::object::{Dict, Name};
 use hayro::hayro_syntax::Pdf;
+use sha1::{Digest, Sha1};
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -48,17 +49,47 @@ impl Spread {
     }
 }
 
-/// `layout`: what the file says about it, if it does
-fn spreads(layout: Option<&str>, sizes: &[(f32, f32)]) -> Vec<Spread> {
+/// How the pages lie. They count from 1, as they do in the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Layout {
+    Single,
+    OddLeft,
+    OddRight,
+}
+
+impl Layout {
+    const ALL: [Layout; 3] = [Layout::Single, Layout::OddLeft, Layout::OddRight];
+
+    /// For the settings
+    pub fn id(self) -> &'static str {
+        ["single", "odd left", "odd right"][self as usize]
+    }
+
+    pub fn from_id(id: &str) -> Option<Layout> {
+        Layout::ALL.into_iter().find(|l| l.id() == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        [t!("single page"), t!("odd on left"), t!("odd on right")][self as usize]
+    }
+
+    /// `layout`: what the file says about it, if it does
+    fn of(layout: Option<&str>, sizes: &[(f32, f32)], mirrored: bool) -> Layout {
+        let cover = match layout {
+            Some("TwoPageRight" | "TwoColumnRight") => true,
+            Some("TwoPageLeft" | "TwoColumnLeft") => false,
+            Some("SinglePage" | "OneColumn") => return Layout::Single,
+            // A booklet, most likely
+            _ if sizes.len() > 2 && sizes.iter().filter(|(w, h)| h > w).count() * 2 > sizes.len() => true,
+            _ => return Layout::Single,
+        };
+        if cover != mirrored { Layout::OddRight } else { Layout::OddLeft }
+    }
+}
+
+fn spreads(layout: Layout, sizes: &[(f32, f32)], mirrored: bool) -> Vec<Spread> {
     let upright = |i: usize| sizes[i].1 > sizes[i].0;
-    let most = (0..sizes.len()).filter(|i| upright(*i)).count() * 2 > sizes.len();
-    let (pairs, cover) = match layout {
-        Some("TwoPageRight" | "TwoColumnRight") => (true, true),
-        Some("TwoPageLeft" | "TwoColumnLeft") => (true, false),
-        Some("SinglePage" | "OneColumn") => (false, false),
-        // A booklet, most likely
-        _ => (most && sizes.len() > 2, true),
-    };
+    let (pairs, cover) = (layout != Layout::Single, (layout == Layout::OddRight) != mirrored);
     let alone = |i| Spread { early: None, late: Some(i) };
     if !pairs {
         return (0..sizes.len()).map(alone).collect();
@@ -168,6 +199,11 @@ pub enum Way {
 
 pub struct Booklet {
     sizes: Vec<(f32, f32)>,
+    /// The file, whatever its name is
+    id: String,
+    /// As the file has it, and as it is
+    own: Layout,
+    layout: Layout,
     spreads: Vec<Spread>,
     /// Its pages go from right to left.
     mirrored: bool,
@@ -199,6 +235,7 @@ impl Drop for Booklet {
 impl Booklet {
     pub fn open(file: &Path) -> Result<Booklet, String> {
         let data = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let id = Sha1::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
         let read = std::panic::catch_unwind(move || {
             let pdf = Pdf::new(data).ok()?;
             let sizes: Vec<(f32, f32)> = pdf.pages().iter().map(|p| p.render_dimensions()).map(|(w, h)| (w.max(1.0), h.max(1.0))).collect();
@@ -213,12 +250,15 @@ impl Booklet {
         let (work, (send, done)) = (Work::default(), channel());
         let shared = work.clone();
         std::thread::spawn(move || draw_pages(&pdf, &shared, &send));
-        Ok(Booklet::with(sizes, layout.as_deref(), mirrored, work, done))
+        let mut book = Booklet::with(sizes, layout.as_deref(), mirrored, work, done);
+        book.id = id;
+        Ok(book)
     }
 
     fn with(sizes: Vec<(f32, f32)>, layout: Option<&str>, mirrored: bool, work: Work, done: Receiver<(usize, u32, Image)>) -> Booklet {
+        let own = Layout::of(layout, &sizes, mirrored);
         Booklet {
-            spreads: spreads(layout, &sizes), sizes, mirrored, at: 0, late: true, both: false, zoomed: false, pan: (0.0, 0.0), turn: None, camera: None,
+            id: String::new(), own, layout: own, spreads: spreads(own, &sizes, mirrored), sizes, mirrored, at: 0, late: true, both: false, zoomed: false, pan: (0.0, 0.0), turn: None, camera: None,
             moved: Instant::now(), size: (0, 0), usual: HashMap::new(), exact: HashMap::new(), work, done, dirty: true,
         }.settled()
     }
@@ -226,6 +266,35 @@ impl Booklet {
     fn settled(mut self) -> Booklet {
         self.late = self.spreads[0].early.is_none();
         self
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// None: there is only one page.
+    pub fn layout(&self) -> Option<Layout> {
+        (self.sizes.len() > 1).then_some(self.layout)
+    }
+
+    /// None: it is as the file has it.
+    pub fn chosen(&self) -> Option<Layout> {
+        Some(self.layout).filter(|l| *l != self.own)
+    }
+
+    pub fn next_layout(&mut self) -> bool {
+        self.lay_out(Layout::ALL[(self.layout as usize + 1) % 3]);
+        self.sizes.len() > 1
+    }
+
+    /// The same page is looked at as before.
+    pub fn lay_out(&mut self, layout: Layout) {
+        let page = self.page();
+        (self.layout, self.spreads) = (layout, spreads(layout, &self.sizes, self.mirrored));
+        self.at = self.spreads.iter().position(|s| s.early == Some(page) || s.late == Some(page)).unwrap_or(0);
+        self.late = self.spreads[self.at].late == Some(page);
+        self.both &= self.spreads[self.at].is_pair();
+        (self.turn, self.camera, self.pan, self.dirty) = (None, None, (0.0, 0.0), true);
     }
 
     /// The pages that are looked at, and how many there are
@@ -735,6 +804,7 @@ mod tests {
 
     #[test]
     fn laying_out() {
+        let spreads = |layout, sizes: &[(f32, f32)]| spreads(Layout::of(layout, sizes, false), sizes, false);
         assert_eq!(pages(&spreads(Some("TwoPageRight"), &[UPRIGHT; 4])), [(0, 1), (2, 3), (4, 0)]);
         assert_eq!(pages(&spreads(Some("TwoPageLeft"), &[UPRIGHT; 4])), [(1, 2), (3, 4)]);
         assert_eq!(pages(&spreads(Some("SinglePage"), &[UPRIGHT; 3])), [(0, 1), (0, 2), (0, 3)]);
@@ -766,6 +836,30 @@ mod tests {
             b.go(Way::Right);
         }
         assert_eq!((b.label().as_str(), b.go(Way::Right)), ("6 / 6", false));
+    }
+
+    #[test]
+    fn choosing_a_layout() {
+        for mirrored in [false, true] {
+            let mut b = book(6, None, mirrored);
+            let forward = if mirrored { Way::Left } else { Way::Right };
+            // From right to left, the cover is a left page.
+            let (own, other) = if mirrored { (Layout::OddLeft, Layout::OddRight) } else { (Layout::OddRight, Layout::OddLeft) };
+            assert_eq!((b.layout(), b.chosen()), (Some(own), None));
+            assert!(b.go(forward) && b.look_at_both() && b.label() == "2-3 / 6");
+            b.lay_out(other);
+            assert_eq!((b.label().as_str(), b.pair(), b.chosen()), ("1-2 / 6", Some(true), Some(other)));
+            assert!(b.go(forward) && b.label() == "2 / 6" && b.go(forward) && b.label() == "3 / 6");
+            b.lay_out(Layout::Single);
+            assert_eq!((b.label().as_str(), b.pair()), ("3 / 6", None));
+            // All of them, and back again
+            assert!(b.next_layout() && b.layout() == Some(Layout::OddLeft) && b.next_layout() && b.next_layout());
+            assert_eq!((b.layout(), b.label().as_str(), b.turn.is_none()), (Some(Layout::Single), "3 / 6", true));
+            b.go_on((1280, 800));
+        }
+        assert!(Layout::ALL.iter().all(|l| Layout::from_id(l.id()) == Some(*l)) && Layout::from_id("").is_none());
+        let mut one = book(1, None, false);
+        assert!(!one.next_layout() && one.layout().is_none());
     }
 
     #[test]

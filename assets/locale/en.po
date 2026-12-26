@@ -1055,6 +1055,21 @@ msgstr "Block size"
 
 #: src/booklet.rs
 #, fuzzy
+msgid "single page"
+msgstr "single page"
+
+#: src/booklet.rs
+#, fuzzy
+msgid "odd on left"
+msgstr "odd on left"
+
+#: src/booklet.rs
+#, fuzzy
+msgid "odd on right"
+msgstr "odd on right"
+
+#: src/booklet.rs
+#, fuzzy
 msgid "{file}: cannot read PDF"
 msgstr "{file}: cannot read PDF"
 
@@ -2201,6 +2216,11 @@ msgstr "one page"
 #, fuzzy
 msgid "both pages"
 msgstr "both pages"
+
+#: src/menu.rs
+#, fuzzy
+msgid "layout: {layout}"
+msgstr "layout: {layout}"
 
 #: src/multitap.rs
 #, fuzzy
