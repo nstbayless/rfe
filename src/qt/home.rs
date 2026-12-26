@@ -2,7 +2,7 @@
 use crate::disk;
 use crate::look;
 use crate::remote;
-use crate::library::edited;
+use crate::library::{edited, file_names, merged, Copies};
 use crate::warm::{Whereabouts, Warm, MIB};
 use super::achievements::Ra;
 use super::game_page::{Done, Download, What};
@@ -150,8 +150,20 @@ fn on_off(on: bool) -> String {
 
 /// Tells the desktop window what is in a category.
 /// `parts`: the games that there is only a part of. `old`: those with a newer version
-fn send_games(node: &Node, games: &[Entry], depth: c_int, parent: &str, warm: &Warm, [wanted, parts, old]: [&HashSet<PathBuf>; 3]) {
+fn send_games(node: &Node, games: &[Entry], copies: &Copies, depth: c_int, parent: &str, warm: &Warm, [wanted, parts, old]: [&HashSet<PathBuf>; 3]) {
     for child in &node.children {
+        // One with several files is a folder with these.
+        if let tree::Kind::Game(i) = child.kind {
+            if let Some(files) = copies.get(&games[i].path) {
+                let (e, none) = (&games[i], c(""));
+                let id = format!("{parent}\u{1f}{}\u{1f}", e.path.display());
+                let details = [e.tags.console.clone(), e.released(), e.tags.publisher.clone().unwrap_or_default()].map(|d| c(&d));
+                unsafe { rfq_library_add(depth, c(&child.name).as_ptr(), c(&id).as_ptr(), none.as_ptr(), details[0].as_ptr(), details[1].as_ptr(), details[2].as_ptr(), Whereabouts::Own as c_int, 0) };
+                let children = file_names(files).into_iter().enumerate().map(|(i, name)| Node { kind: tree::Kind::Game(i), name, children: Vec::new() }).collect();
+                send_games(&Node { kind: child.kind, name: String::new(), children }, files, &Copies::new(), depth + 1, &id, warm, [wanted, parts, old]);
+                continue;
+            }
+        }
         let (id, path, details) = match child.kind {
             tree::Kind::Game(i) => {
                 let e = &games[i];
@@ -169,7 +181,7 @@ fn send_games(node: &Node, games: &[Entry], depth: c_int, parent: &str, warm: &W
             _ => 0,
         };
         unsafe { rfq_library_add(depth, c(&child.name).as_ptr(), c(&id).as_ptr(), path.as_ptr(), details[0].as_ptr(), details[1].as_ptr(), details[2].as_ptr(), place as c_int, can) };
-        send_games(child, games, depth + 1, &id, warm, [wanted, parts, old]);
+        send_games(child, games, copies, depth + 1, &id, warm, [wanted, parts, old]);
     }
 }
 
@@ -205,15 +217,17 @@ impl Qt {
         let warm = Warm::new(dirs, 0);
         let settings = self.settings.clone();
         let show = |games: &[Entry]| {
+            let sizes: Vec<f64> = games.iter().filter_map(|e| Some(warm.size(&e.path)? as f64 / MIB)).collect();
+            let (games, copies) = merged(games.to_vec(), &HashSet::new());
+            let games = &games;
             let tags: Vec<Tags> = games.iter().map(|e| e.tags.local()).collect();
             let none = c("");
-            let sizes: Vec<f64> = games.iter().filter_map(|e| Some(warm.size(&e.path)? as f64 / MIB)).collect();
             unsafe {
                 rfq_set_cached(sizes.as_ptr(), sizes.len() as c_int);
                 rfq_library_begin();
                 rfq_library_add(0, c(t!("All Games")).as_ptr(), c("all").as_ptr(), none.as_ptr(), none.as_ptr(), none.as_ptr(), none.as_ptr(), 0, 0);
                 let old = crate::updates::outdated(dirs).into_iter().collect();
-                send_games(&tree::build(&tags), games, 1, "all", &warm, [&settings.wanted().into_iter().collect(), &crate::partial::games(&dirs.cache), &old]);
+                send_games(&tree::build(&tags), games, &copies, 1, "all", &warm, [&settings.wanted().into_iter().collect(), &crate::partial::games(&dirs.cache), &old]);
                 rfq_library_end();
             }
         };
@@ -246,7 +260,7 @@ impl Qt {
                 }
             }
             if let Some(new) = library.news(&mut version) {
-                count = new.len();
+                count = merged(edited(new.clone(), &self.settings), &HashSet::new()).0.len();
                 show(&edited(new.clone(), &self.settings));
                 games = new;
                 disk::set(dirs, &edited(games.clone(), &self.settings));
@@ -325,6 +339,9 @@ impl Qt {
     /// Lets the user choose a game. `problem`: what became of the last one. None: they want to leave.
     pub fn choose_at_home(&mut self, dirs: &Dirs, problem: &str) -> Option<PathBuf> {
         let place = std::fs::read(Self::place_file(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let place: Vec<String> = place;
+        // The file that was played last still stands for its game.
+        self.picked = place.iter().filter_map(|id| Some(PathBuf::from(id.rsplit_once('\u{1f}')?.1))).collect();
         self.home = Some(Home::new(Boxes::new(dirs, self.settings.boxes()), Warm::new(dirs, 0), place));
         if let Some(home) = &mut self.home {
             let (dirs, settings) = (dirs.clone(), self.settings.clone());
@@ -383,8 +400,10 @@ impl Qt {
             if let Some(home) = &mut self.home {
                 if let Some(games) = library.news(&mut version) {
                     raw = games.clone();
-                    let games = edited(games, &self.settings);
-                    disk::set(dirs, &games);
+                    let all = edited(games, &self.settings);
+                    disk::set(dirs, &all);
+                    let games;
+                    (games, self.copies) = merged(all, &self.picked);
                     // On a game's page nothing else is in sight that could change.
                     let on_page = home.is_on_page();
                     if library.is_live() || on_page { home.set_games(games) } else { home.offer(games) }
@@ -444,7 +463,26 @@ impl Qt {
                 }
             }
             match result {
-                Some(Outcome::Chosen) => self.show_game_page(dirs),
+                Some(Outcome::Chosen) => {
+                    let entry = self.home.as_ref().and_then(Home::selected).cloned();
+                    if let Some((entry, copies)) = entry.and_then(|e| Some((e.clone(), self.copies.get(&e.path)?.clone()))) {
+                        self.mode = Mode::Menu;
+                        let picked = self.over_home(|qt| qt.pick_copy(&entry, &copies));
+                        self.mode = Mode::Home;
+                        self.forget_presses();
+                        if self.closing {
+                            break None;
+                        }
+                        self.home.iter_mut().for_each(|h| h.show_again());
+                        let Some(picked) = picked else { continue };
+                        copies.iter().for_each(|c| { self.picked.remove(&c.path); });
+                        self.picked.insert(picked.path.clone());
+                        self.copies.remove(&entry.path);
+                        self.copies.insert(picked.path.clone(), copies);
+                        self.home.iter_mut().for_each(|h| h.replace(&entry.path, picked.clone()));
+                    }
+                    self.show_game_page(dirs);
+                }
                 Some(Outcome::Line(n)) => {
                     let Some(entry) = self.home.as_ref().and_then(Home::selected).cloned() else { continue };
                     let Some(what) = self.game_lines(dirs, &entry).get(n).map(|l| l.0) else { continue };
@@ -500,7 +538,11 @@ impl Qt {
                     if let Some(home) = &mut self.home {
                         match &result {
                             Ok(Done::Nothing | Done::Launch) => {}
-                            Ok(Done::Edited) => home.set_games(edited(raw.clone(), &self.settings)),
+                            Ok(Done::Edited) => {
+                                let games;
+                                (games, self.copies) = merged(edited(raw.clone(), &self.settings), &self.picked);
+                                home.set_games(games);
+                            }
                             Err(e) => home.warn(e.clone()),
                         }
                         home.show_again();
@@ -564,6 +606,18 @@ impl Qt {
     }
 
     /// How far the search is, until it is over, cancelled, or sent to the background. False: rfe should close.
+    /// Which file of a game is meant. None: the user went back.
+    fn pick_copy(&mut self, game: &Entry, copies: &[Entry]) -> Option<Entry> {
+        let title = format!("{}\n{}", game.tags.title, t!("Select a ROM"));
+        let lines: Vec<crate::home::Line> = file_names(copies).into_iter().zip(copies).map(|(name, e)| {
+            let hash = e.sha1.as_ref().map_or(String::new(), |s| format!("\nSHA-1 {s}"));
+            crate::home::Line { name, note: format!("{}{hash}", e.path.display()), ..Default::default() }
+        }).collect();
+        let at = copies.iter().position(|c| c.path == game.path).unwrap_or(0);
+        let (n, _) = self.pick_at(&title, "", "", &lines, at, false)?;
+        copies.get(n).cloned()
+    }
+
     fn show_scan(&mut self, library: &Library) -> bool {
         let title = t!("Scanning games folders");
         if let Some(menu) = &mut self.menu {

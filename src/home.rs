@@ -616,6 +616,18 @@ impl Home {
         self.levels.len() > 1 || self.open
     }
 
+    /// Another file of the same game stands for it from now on.
+    pub fn replace(&mut self, game: &std::path::Path, by: Entry) {
+        let Some(at) = self.entries.iter().position(|e| e.path == game) else { return };
+        for item in self.items.iter_mut().filter(|i| i.kind == Kind::Game(at)) {
+            if let Some((parent, _)) = item.id.rsplit_once('\u{1f}') {
+                item.id = format!("{parent}\u{1f}{}", by.path.display());
+            }
+        }
+        self.entries[at] = by;
+        (self.stale, self.copy) = (true, None);
+    }
+
     /// The selected game; None: it is a category.
     pub fn selected(&self) -> Option<&Entry> {
         let level = self.levels.last()?;

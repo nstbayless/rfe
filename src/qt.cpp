@@ -613,7 +613,8 @@ private:
     void show(const QModelIndex &folder)
     {
         contents->setRootIndex(folder);
-        contents->setColumnWidth(0, 210);
+        /* The files of one game have long names, with their hashes. */
+        contents->setColumnWidth(0, folder.data(Id).toString().endsWith(QChar(0x1f)) ? 420 : 210);
         contents->setColumnWidth(1, 160);
         contents->setColumnWidth(2, 80);
         up->setEnabled(folder.parent().isValid());
@@ -926,9 +927,10 @@ public:
 
     void choose(QListWidgetItem *i)
     {
-        if (checks && i)
-            i->setCheckState(i->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
-        else
+        if (checks && i) {
+            if (i->flags() & Qt::ItemIsUserCheckable)
+                i->setCheckState(i->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+        } else
             answer = list->row(i);
     }
 
@@ -1700,14 +1702,15 @@ int rfq_selected(void) { return window->list->currentRow(); }
 
 /* For what rfq_ask shows, until its next call */
 void rfq_turns(bool on) { turns = on; }
-/* on: '1' for each line that is ticked. add: what a button for more is called, if there is one */
+/* on: '1' for each line that is ticked, '-' for those without a box. add: what a button for more is called, if there is one */
 void rfq_checks(const char *on, bool movable, const char *add)
 {
     QListWidget *list = window->list;
     for (int i = 0; i < list->count() && on[i]; i++) {
         QListWidgetItem *item = list->item(i);
-        item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | (movable ? Qt::ItemIsDragEnabled : Qt::NoItemFlags));
-        item->setCheckState(on[i] == '1' ? Qt::Checked : Qt::Unchecked);
+        item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | (on[i] == '-' ? Qt::NoItemFlags : Qt::ItemIsUserCheckable) | (movable ? Qt::ItemIsDragEnabled : Qt::NoItemFlags));
+        if (on[i] != '-')
+            item->setCheckState(on[i] == '1' ? Qt::Checked : Qt::Unchecked);
     }
     if (movable)
         list->setDragDropMode(QAbstractItemView::InternalMove);

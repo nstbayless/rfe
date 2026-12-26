@@ -5,6 +5,8 @@ main .mako-window { overflow-wrap: anywhere; white-space: pre-line; }
 main .mako-list { padding-left: 32px; }
 main .mako-list--grid { row-gap: 8px; }
 footer { display: flex; gap: 10px; }
+/* All as high as the highest glyph needs, whichever are there */
+footer .mako-badge { box-sizing: border-box; height: 50px; }
 main .mako-list-item .value { margin-left: auto; padding-right: 12px; color: var(--mako-ink-muted); }
 #log { height: 450px; font-size: 17px; line-height: 25px; white-space: pre; overflow: hidden; color: #d0d4e4; }
 main .mako-list-item .mark { margin-left: 8px; width: 24px; height: 24px; line-height: 24px; border-radius: 12px; text-align: center; font-size: 20px; color: #fff; background: #d81e28; }

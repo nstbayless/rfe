@@ -34,6 +34,53 @@ pub struct Entry {
     pub art: Vec<String>,
     /// The names of its series and licences, and where their badges are
     pub badges: Vec<(String, String)>,
+    /// Of its data without any added header, if that was worked out
+    pub sha1: Option<String>,
+}
+
+/// Files that are the same game, by the one that stands for them
+pub type Copies = HashMap<PathBuf, Vec<Entry>>;
+
+/// Each game once, and the files of those that there are several of. `picked`: those that stand for theirs,
+/// rather than the first
+pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Copies) {
+    let mut groups: Vec<Vec<Entry>> = Vec::new();
+    let mut known: HashMap<(String, String, String, Option<u32>), usize> = HashMap::new();
+    for e in entries {
+        if e.tags.title.is_empty() {
+            groups.push(vec![e]);
+            continue;
+        }
+        let at = *known.entry((e.system.clone(), e.tags.title.to_lowercase(), e.release.clone(), e.disc)).or_insert(groups.len());
+        if at == groups.len() { groups.push(vec![e]) } else { groups[at].push(e) }
+    }
+    let mut copies = Copies::new();
+    let games = groups.into_iter().map(|mut group| {
+        group.sort_by(|a, b| a.path.cmp(&b.path));
+        let one = group.iter().find(|e| picked.contains(&e.path)).unwrap_or(&group[0]).clone();
+        if group.len() > 1 {
+            copies.insert(one.path.clone(), group);
+        }
+        one
+    }).collect();
+    (games, copies)
+}
+
+/// What tells such files apart: their names, with as much of where they are as is needed, and their hashes
+pub fn file_names(copies: &[Entry]) -> Vec<String> {
+    let end = |e: &Entry, parts: usize| {
+        let all: Vec<String> = e.path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        all[all.len().saturating_sub(parts)..].join("/")
+    };
+    copies.iter().map(|e| {
+        let most = e.path.iter().count();
+        let name = (1..most).map(|parts| (parts, end(e, parts))).find(|(parts, name)| copies.iter().filter(|c| end(c, *parts) == *name).count() == 1);
+        let name = name.map_or_else(|| e.path.to_string_lossy().into_owned(), |n| n.1);
+        match &e.sha1 {
+            Some(sha1) => format!("{name} ({})", sha1.get(..8).unwrap_or(sha1)),
+            None => name,
+        }
+    }).collect()
 }
 
 #[derive(Default)]
@@ -717,7 +764,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
         // With other databases, what was not certain may be found now; so it may with all of a file.
         let better = |path: &Path, k: &Seen| k.databases != *stamp || (k.part && server.as_ref().is_some_and(|s| s.is_warm(path)));
         let old = wanted.len();
-        wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && !k.exact && better(&f.0, k))));
+        wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && (!k.exact && better(&f.0, k) || !k.hashed && server.as_ref().is_none_or(|s| s.is_warm(&f.0))))));
         again += wanted.len() - old;
         if let Some(server) = &mut server {
             // A hundred cartridges take as long as one disc.
@@ -779,7 +826,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 queue.push_back((path.clone(), signature.clone(), false));
                 lock().total += 1;
             }
-            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, dated: true, entry });
+            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, dated: true, hashed: true, entry });
             unsaved = true;
             lock().done += 1;
             if live && shown.elapsed() > UPDATE {
@@ -866,7 +913,7 @@ fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry,
     let (date, year) = (date_in(""), date_in(&release.join(", ")).map(|d| d.0));
     let launch = launch(&system);
     let entry = Entry {
-        path: path.into(), release: release.join(", "), year, disc, art, badges, system,
+        path: path.into(), release: release.join(", "), year, disc, art, badges, system, sha1: game.sha1.clone(),
         tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher, date, launch },
     };
     Ok(Some((entry, game.matched_bytes > 0)))
@@ -931,6 +978,8 @@ struct Seen {
     part: bool,
     /// Its date was looked for.
     dated: bool,
+    /// Its hash was asked for, which earlier versions did not.
+    hashed: bool,
     /// None: not a game
     entry: Option<Entry>,
 }
@@ -949,7 +998,7 @@ fn load(store: &Path) -> Known {
         let path = PathBuf::from(path);
         let g = &file["game"];
         let entry = g.is_object().then(|| Entry {
-            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]),
+            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]), sha1: g["sha1"].as_str().map(String::from),
             tags: Tags {
                 title: text(&g["title"]), console: text(&g["console"]), series: strings(&g["series"]), licenses: strings(&g["licenses"]),
                 publisher: g["publisher"].as_str().map(String::from),
@@ -958,7 +1007,7 @@ fn load(store: &Path) -> Known {
                 launch: launch(&text(&g["system"])),
             },
         });
-        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), entry })
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), entry })
     }).collect()
 }
 
@@ -967,10 +1016,13 @@ fn keep(store: &Path, known: &Known) -> Result<(), String> {
     let files: serde_json::Map<String, Value> = known.iter().filter_map(|(path, seen)| {
         let game = seen.entry.as_ref().map(|e| json!({
             "system": e.system, "release": e.release, "year": e.year, "disc": e.disc, "art": e.art, "badges": e.badges, "title": e.tags.title, "console": e.tags.console, "series": e.tags.series,
-            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher, "date": e.tags.date,
+            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher, "date": e.tags.date, "sha1": e.sha1,
         }));
         // Not yet looked for: that is seen by there being none.
-        let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); } g });
+        let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); }
+            if !seen.hashed { g.as_object_mut().map(|g| g.remove("sha1")); }
+            g
+        });
         Some((path.to_str()?.to_string(), json!({ "signature": seen.signature, "databases": seen.databases, "exact": seen.exact, "part": seen.part, "game": game })))
     }).collect();
     let text = serde_json::to_vec(&json!({ "version": VERSION, "files": files })).unwrap_or_default();
@@ -1137,6 +1189,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         library.news(&mut 0).unwrap_or_default()
+    }
+
+    #[test]
+    fn copies() {
+        let game = |path: &str, title: &str, release: &str, sha1: &str| Entry {
+            path: path.into(), system: "snes".into(), release: release.into(), sha1: Some(sha1.to_string()).filter(|s| !s.is_empty()), tags: Tags { title: title.into(), ..Default::default() }, ..Default::default()
+        };
+        let all = vec![game("/b/x/A.sfc", "A", "USA", "0123456789"), game("/b/B.sfc", "B", "USA", ""), game("/a/x/A.sfc", "a", "USA", ""), game("/a/A.sfc", "A", "Japan", ""), game("/a/A (USA).smc", "A", "USA", "")];
+        let (games, copies) = merged(all.clone(), &HashSet::new());
+        assert_eq!(games.iter().map(|g| g.path.to_str().unwrap()).collect::<Vec<_>>(), ["/a/A (USA).smc", "/b/B.sfc", "/a/A.sfc"]);
+        // As much of the folders as is needed
+        assert_eq!((copies.len(), file_names(&copies[&games[0].path])), (1, vec!["A (USA).smc".into(), "a/x/A.sfc".into(), "b/x/A.sfc (01234567)".into()]));
+        let (games, copies) = merged(all, &["/b/x/A.sfc".into()].into());
+        assert!(games[0].path == Path::new("/b/x/A.sfc") && copies[&games[0].path].len() == 3);
     }
 
     #[test]

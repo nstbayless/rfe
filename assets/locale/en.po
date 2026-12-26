@@ -1500,6 +1500,11 @@ msgstr "Download complete"
 
 #: src/hacks.rs
 #, fuzzy
+msgid "{name}: no patch in this archive"
+msgstr "{name}: no patch in this archive"
+
+#: src/hacks.rs
+#, fuzzy
 msgid "{on}/{all} applied"
 msgstr "{on}/{all} applied"
 
@@ -1527,11 +1532,6 @@ msgstr "unsupported file name: {name}"
 #, fuzzy
 msgid "{kind} files are not supported: extract the patch to {folder}"
 msgstr "{kind} files are not supported: extract the patch to {folder}"
-
-#: src/hacks.rs
-#, fuzzy
-msgid "{name}: no patch in this archive"
-msgstr "{name}: no patch in this archive"
 
 #: src/hacks.rs
 #, fuzzy
@@ -1772,7 +1772,7 @@ msgid ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
-"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name>/*.ips, ...\n"
+"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name without parentheses>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -1802,7 +1802,7 @@ msgstr ""
 "  $XDG_CACHE_HOME/rfe/databases  downloaded game databases\n"
 "  $XDG_CACHE_HOME/rfe/crash.log  details of crashes\n"
 "  $XDG_DATA_HOME/rfe/kept        remote games with \"Keep\" enabled\n"
-"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name>/*.ips, ...\n"
+"  $XDG_DATA_HOME/rfe/hacks       hacks by game: <ROM name without parentheses>/*.ips, ...\n"
 "\n"
 "SFTP uses the ssh client and its configuration (~/.ssh). file:// treats a local folder as remote.\n"
 "\n"
@@ -2716,8 +2716,8 @@ msgstr "Reading hacks from:"
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "No IPS, BPS, UPS, xdelta, PPF or APS files found"
-msgstr "No IPS, BPS, UPS, xdelta, PPF or APS files found"
+msgid "No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)"
+msgstr "No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2733,6 +2733,11 @@ msgstr "on the server"
 #, fuzzy
 msgid "Create Hack Directory"
 msgstr "Create Hack Directory"
+
+#: src/qt/hacks.rs
+#, fuzzy
+msgid "Downloaded {n} patches. Enable the one to use."
+msgstr "Downloaded {n} patches. Enable the one to use."
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2802,11 +2807,6 @@ msgstr "Select a file"
 #, fuzzy
 msgid "Downloaded and enabled: {name}"
 msgstr "Downloaded and enabled: {name}"
-
-#: src/qt/hacks.rs
-#, fuzzy
-msgid "Downloaded {n} patches. Enable the one to use."
-msgstr "Downloaded {n} patches. Enable the one to use."
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2962,6 +2962,11 @@ msgstr "Scanning for games…<br>View details in Settings &gt; Library &gt; Scan
 #, fuzzy
 msgid "No games found.<br>Press {button} for settings."
 msgstr "No games found.<br>Press {button} for settings."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Select a ROM"
+msgstr "Select a ROM"
 
 #: src/qt/home.rs
 #, fuzzy

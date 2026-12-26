@@ -2,7 +2,7 @@
 use super::*;
 use crate::cheats::{self, Cheat, Device};
 use crate::cores::Progress;
-use crate::hacks::{self, Hack};
+use crate::hacks::{self, Hack, Row};
 use crate::home::Line;
 use super::home_screen::Group;
 use crate::library::Entry;
@@ -22,14 +22,17 @@ extern "C" fn rfe_hacks(game: *const c_char, all: &mut c_int) -> c_int {
     hacks.iter().filter(|h| h.on).count() as c_int
 }
 
+/// Before what is in the line above. (Lines are trimmed of other spaces.)
+const INDENT: &str = "\u{a0}\u{a0}\u{a0}\u{a0}";
+
 /// A page of things to turn on and off
 #[derive(Default)]
 struct Switches<'a> {
     title: &'a str,
     text: &'a str,
     problem: &'a str,
-    /// Name, note, whether it is on, and whether it can be deleted
-    lines: Vec<(String, String, bool, bool)>,
+    /// Name, note, whether it is on (None: it only is about the next ones), and whether it can be deleted
+    lines: Vec<(String, String, Option<bool>, bool)>,
     /// Their order counts, and can be changed.
     movable: bool,
     /// What adds another one is called this, and the note to it.
@@ -76,14 +79,14 @@ impl Qt {
         if let Some(menu) = &mut self.menu {
             let (title, subtitle) = page.title.split_once('\n').unwrap_or((page.title, ""));
             let mut items: Vec<Item> = page.add.iter().map(|(name, note)| Item { name, note: note.to_string(), ..Default::default() }).collect();
-            items.extend(page.lines.iter().map(|(name, note, on, own)| Item { name, note: note.clone(), value: on_off(*on).into(), removable: *own, ..Default::default() }));
+            items.extend(page.lines.iter().map(|(name, note, on, own)| Item { name, note: note.clone(), value: on.map_or(String::new(), |on| on_off(on).into()), removable: *own, ..Default::default() }));
             menu.show(&Page { title, subtitle, text: page.text, problem: page.problem, items, actions: above, turns: !page.lines.is_empty(), movable: page.movable, ..Default::default() });
             menu.point_at(at + above);
             return;
         }
         let items = page.lines.iter().map(|(name, note, _, _)| Item { name, note: note.clone(), ..Default::default() }).collect();
         self.show(page.title, page.text, page.problem, items, Some(t!("Toggle")));
-        let on: String = page.lines.iter().map(|l| if l.2 { '1' } else { '0' }).collect();
+        let on: String = page.lines.iter().map(|l| match l.2 { Some(true) => '1', Some(false) => '0', None => '-' }).collect();
         unsafe {
             rfq_checks(c(&on).as_ptr(), page.movable, c(page.add.unwrap_or_default().0).as_ptr());
             rfq_places(c(&lines_of(page.places)).as_ptr());
@@ -195,17 +198,18 @@ impl Qt {
     }
 
     fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[(String, String)], news: &str) -> Result<(), String> {
+        let mut news = news.to_string();
         let (system, rom) = (game.system.as_str(), game.path.as_path());
         let title = format!("{}\n{}", self.title_of(game), t!("Toggle Hacks"));
         let mut all = hacks::all(&self.settings, dirs, system, rom, there);
         let mut server: Option<Box<dyn Server>> = None;
         let own = hacks::folder(dirs, rom);
         let mut problem = hacks::can_patch(rom).err().unwrap_or_default();
-        let mut at = all.iter().position(|h| h.on).unwrap_or(0);
+        let mut at = hacks::rows(&all).iter().position(|r| matches!(*r, Row::Hack(i) if all[i].on)).unwrap_or(0);
         loop {
             let folders = hacks::folders(dirs, rom, there);
             let mut text = Vec::new();
-            text.extend(Some(news.to_string()).filter(|n| !n.is_empty()));
+            text.extend(Some(news.clone()).filter(|n| !n.is_empty()));
             match folders.as_slice() {
                 [] => text.push(t!("No hack directory").into()),
                 // The desktop window has them on their own, with buttons.
@@ -215,7 +219,7 @@ impl Qt {
                 }
                 _ => {}
             }
-            text.push(if all.is_empty() { t!("No IPS, BPS, UPS, xdelta, PPF or APS files found") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
+            text.push(if all.is_empty() { t!("No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
             let place = own.display().to_string();
             let known: Vec<String> = all.iter().map(|h| h.id.clone()).collect();
             let settings = self.settings.clone();
@@ -223,10 +227,22 @@ impl Qt {
                 let now = hacks::all(&settings, dirs, system, rom, there);
                 now.len() != known.len() || now.iter().any(|h| !known.contains(&h.id)) || hacks::folders(dirs, rom, there) != folders
             };
-            let lines = all.iter().map(|h| {
-                let mut note: Vec<String> = Some(h.folder().to_string()).filter(|f| !f.is_empty()).into_iter().collect();
-                note.extend(h.file.is_none().then(|| t!("on the server").into()));
-                (h.name().to_string(), note.join(" - "), h.on, false)
+            let rows = hacks::rows(&all);
+            let folder = |of: &str| if folders.len() > 1 { of.to_string() } else { of.split_once('/').map_or(String::new(), |f| f.1.into()) };
+            let lines = rows.iter().map(|row| match *row {
+                Row::Pack(i) => {
+                    let (place, name) = all[i].pack().and_then(|p| p.rsplit_once('/')).unwrap_or_default();
+                    (name.to_string(), folder(place), None, false)
+                }
+                Row::Hack(i) => {
+                    let h = &all[i];
+                    if let Some(inside) = h.pack().and_then(|p| h.id.get(p.len() + 1..)) {
+                        return (format!("{INDENT}{inside}"), String::new(), Some(h.on), false);
+                    }
+                    let mut note: Vec<String> = Some(folder(h.folder())).filter(|f| !f.is_empty()).into_iter().collect();
+                    note.extend(h.file.is_none().then(|| t!("on the server").into()));
+                    (h.name().to_string(), note.join(" - "), Some(h.on), false)
+                }
             }).collect();
             let add = folders.is_empty().then(|| (t!("Create Hack Directory"), place.as_str()));
             let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: self.menu.is_none() || !all.is_empty(), add, places: &folders, changed: Some(&changed) };
@@ -241,11 +257,12 @@ impl Qt {
                             _ => String::new(),
                         };
                         all = hacks::all(&self.settings, dirs, system, rom, there);
-                        at = at.min(all.len().saturating_sub(1));
+                        at = at.min(hacks::rows(&all).len().saturating_sub(1));
                         break;
                     }
-                    Some(Did::Switch(n)) if n < all.len() => {
-                        at = n;
+                    Some(Did::Switch(row)) if row < rows.len() => {
+                        at = row;
+                        let Row::Hack(n) = rows[row] else { continue };
                         if !all[n].on && all[n].file.is_none() {
                             if let Err(e) = self.bring_hack(dirs, game, &all[n], &mut server) {
                                 problem = e;
@@ -255,10 +272,16 @@ impl Qt {
                                 return Ok(());
                             }
                             let before = all;
+                            let id = before[n].id.clone();
                             all = hacks::all(&self.settings, dirs, system, rom, there);
                             // Their order here may not have been saved yet.
-                            all.sort_by_key(|h| before.iter().position(|b| b.id == h.id));
-                            all[n].on = all[n].file.is_some();
+                            all.sort_by_key(|h| before.iter().position(|b| h.id.strip_prefix(&b.id).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))));
+                            let inside = all.iter().filter(|h| h.pack() == Some(&id)).count();
+                            if inside > 0 {
+                                news = t!("Downloaded {n} patches. Enable the one to use.", n = inside);
+                            } else {
+                                all.iter_mut().filter(|h| h.id == id).for_each(|h| h.on = h.file.is_some());
+                            }
                             problem = hacks::save(&self.settings, system, rom, &all).err().unwrap_or_default();
                             break;
                         }
@@ -268,14 +291,13 @@ impl Qt {
                             problem = e;
                             break;
                         }
-                        self.mark(n, all[n].on);
+                        self.mark(row, all[n].on);
                     }
-                    Some(Did::Move(from, to)) if from < all.len() && to < all.len() => {
-                        let hack = all.remove(from);
-                        all.insert(to, hack);
-                        at = to;
+                    Some(Did::Move(from, to)) if from < rows.len() && to < rows.len() => {
+                        at = hacks::moved(&mut all, from, to);
                         let result = hacks::save(&self.settings, system, rom, &all);
-                        if result.is_err() || self.menu.is_some() {
+                        // Without archives the desktop window's list already is as it should be.
+                        if result.is_err() || self.menu.is_some() || rows.len() > all.len() {
                             problem = result.err().unwrap_or_default();
                             break;
                         }
@@ -294,10 +316,10 @@ impl Qt {
             None => self.connect(&address)?,
         };
         let Some(mut connected) = connected else { return Ok(()) };
-        let (dirs, game, hack) = (dirs.clone(), game.clone(), hack.clone());
+        let (dirs, hack) = (dirs.clone(), hack.clone());
         let title = t!("Downloading {name}", name = hack.name());
         let done = self.wait(&title, &Arc::default(), move || {
-            let result = hacks::bring(&mut *connected, &dirs, &game.path, &hack);
+            let result = hacks::bring(&mut *connected, &dirs, &hack);
             (connected, result)
         });
         let Some((connected, result)) = done else { return Ok(()) };
@@ -469,7 +491,7 @@ impl Qt {
             if all.is_empty() {
                 text.push(t!("No codes for this game in the database").into());
             }
-            let lines = all.iter().map(|c| (c.name.clone(), short(&c.code), c.on, c.own)).collect();
+            let lines = all.iter().map(|c| (c.name.clone(), short(&c.code), Some(c.on), c.own)).collect();
             let page = Switches { title: &title, text: &text.join("\n"), problem: &problem, lines, movable: false, add: Some((t!("Add Code..."), "")), ..Default::default() };
             self.show_switches(&page, at);
             loop {

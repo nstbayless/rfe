@@ -14,7 +14,7 @@ use crate::setup::{lines, Layouts, Setup};
 use crate::stage::{Pressed, DIAL, Cell, Stage};
 use crate::ui::{self, After, Choice, Events, Game, Place, Question, Ui};
 use crate::video::{Api, Context, GlRequest, Picture, ProcAddress, Surface, Video};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -241,6 +241,9 @@ pub struct Qt {
     wants_rescan: bool,
     /// Games that are being downloaded in the background
     fetching: Vec<crate::fetches::Fetch>,
+    /// The games with several files, and which of these the user has picked
+    copies: crate::library::Copies,
+    picked: HashSet<PathBuf>,
     /// Games to be kept whose download was tried again since the last scan
     retried: HashSet<PathBuf>,
     /// How the game that was chosen is to be played, see main.rs
@@ -384,7 +387,7 @@ impl Qt {
         }
         *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
         Ok(Qt {
-            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), picked: HashSet::new(), retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
