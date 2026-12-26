@@ -51,6 +51,8 @@ pub enum Kind {
     Misc,
     Console,
     Publisher,
+    /// Games that were searched for; the tree itself has none.
+    Search,
     Game(usize),
 }
 
@@ -101,7 +103,7 @@ impl Node {
 }
 
 /// "The Lion King" is under L, and "Mega Man 10" after "Mega Man 9".
-fn order(a: &str, b: &str) -> Ordering {
+pub fn order(a: &str, b: &str) -> Ordering {
     fn parts(s: &str) -> Vec<(u64, String)> {
         let s = s.to_lowercase();
         let s = s.strip_prefix("the ").unwrap_or(&s);

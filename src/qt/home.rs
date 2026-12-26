@@ -29,6 +29,9 @@ pub(super) enum Group {
     Integrations,
 }
 
+/// The line that they begin on
+const KEYS: usize = 1;
+
 /// Their names in `secrets`, what they are called, what for and where from
 fn keys() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
     [
@@ -58,6 +61,7 @@ impl Group {
         match self {
             Group::Cache => Group::Library,
             Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
+            Group::RetroAchievements => Group::Integrations,
             _ => Group::Main,
         }
     }
@@ -116,6 +120,12 @@ enum Shown {
     Copies(bool),
     /// What to do with this one
     Copy(bool, usize),
+    /// Save data or manuals
+    Own(disk::Kind),
+    /// One of these
+    OwnOne(disk::Kind, usize),
+    /// Is it to be deleted?
+    OwnGone(disk::Kind, usize),
 }
 
 /// What there is to choose from: in GiB, and in MiB
@@ -348,10 +358,12 @@ impl Qt {
         dirs.cache.join("place.json")
     }
 
-    /// Lets the user choose a game. `problem`: what became of the last one. None: they want to leave.
-    pub fn choose_at_home(&mut self, dirs: &Dirs, problem: &str) -> Option<PathBuf> {
+    /// Lets the user choose a game. `problem`: what became of the last one. `back`: they come from it, and
+    /// its page is to be open. None: they want to leave.
+    pub fn choose_at_home(&mut self, dirs: &Dirs, problem: &str, back: bool) -> Option<PathBuf> {
         let place = std::fs::read(Self::place_file(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let place: Vec<String> = place;
+        let mut back = place.last().filter(|_| back).and_then(|id| Some(PathBuf::from(id.rsplit_once('\u{1f}')?.1)));
         // The file that was played last still stands for its game.
         self.picked = place.iter().filter_map(|id| Some(PathBuf::from(id.rsplit_once('\u{1f}')?.1))).collect();
         self.home = Some(Home::new(Boxes::new(dirs, self.settings.boxes()), Warm::new(dirs, 0), place));
@@ -416,10 +428,12 @@ impl Qt {
                     disk::set(dirs, &all);
                     let games;
                     (games, self.copies) = merged(all, &self.picked);
+                    home.also = self.copies.iter().map(|(path, all)| (path.clone(), all.iter().map(|e| e.tags.title.clone()).collect())).collect();
                     // On a game's page nothing else is in sight that could change.
                     let on_page = home.is_on_page();
                     if library.is_live() || on_page { home.set_games(games) } else { home.offer(games) }
                     refresh |= on_page && home.is_on_page();
+                    refresh |= back.take_if(|b| home.selected().is_some_and(|g| g.path == *b)).is_some();
                 }
                 library.problems().into_iter().for_each(|p| home.warn(p));
                 let seen = library.progress().filter(|_| self.settings.shows_scan());
@@ -434,13 +448,15 @@ impl Qt {
                     }
                 };
                 let part = seen.map(|p| p.part);
-                let settings = prompt(model, 2);
+                let keyboard = model.kind == Kind::Keyboard;
+                let settings = if keyboard { Glyph::Framed("Backspace".into()) } else { delete(model) };
+                let find = (keyboard || has_delete(model)).then(|| prompt(model, 2));
                 let message = match (folders, library.progress().is_some()) {
                     (false, _) => t!("No games folders.<br>Press {button} to add one in the settings.", button = crate::menu::glyph(&settings)),
                     (true, true) => t!("Scanning for games…<br>View details in Settings &gt; Library &gt; Scan in Progress...").into(),
                     (true, false) => t!("No games found.<br>Press {button} for settings.", button = crate::menu::glyph(&settings)),
                 };
-                home.say([prompt(model, 0), prompt(model, 1), settings], status, part, message);
+                home.say([prompt(model, 0), prompt(model, 1), settings], find, status, part, message);
             }
             if refresh {
                 self.show_game_page(dirs);
@@ -456,9 +472,13 @@ impl Qt {
             for (id, source) in std::mem::take(&mut self.pressed) {
                 let Some(host) = self.pads.host(id) else { continue };
                 let Some(action) = action(host.model, source) else { continue };
-                actions.push(action);
+                // With too few buttons there is no search, only the settings.
+                actions.push(if action == Action::Alt && !has_delete(host.model) { Action::Erase } else { action });
             }
             let mut result = None;
+            if !actions.is_empty() {
+                back = None;
+            }
             for action in actions {
                 let on_page = self.home.as_ref().is_some_and(Home::is_on_page);
                 let outcome = self.home.as_mut().map_or(Outcome::Nothing, |h| h.handle(action));
@@ -474,7 +494,7 @@ impl Qt {
                             break;
                         }
                     }
-                    Outcome::Chosen | Outcome::Line(_) | Outcome::Settings => {
+                    Outcome::Chosen | Outcome::Line(_) | Outcome::Settings | Outcome::Search => {
                         menu.confirm_sound();
                         result = Some(outcome);
                         break;
@@ -593,6 +613,23 @@ impl Qt {
                     if self.home.as_ref().is_some_and(Home::is_on_page) {
                         self.show_game_page(dirs);
                     }
+                }
+                Some(Outcome::Search) => {
+                    self.mode = Mode::Menu;
+                    let (mut problem, mut typed) = ("", None);
+                    while let Some(term) = self.over_home(|qt| qt.type_in(t!("Search"), "", problem, typed.as_deref())) {
+                        let term = term.trim();
+                        if term.is_empty() || self.home.as_mut().is_some_and(|h| h.search(term)) {
+                            break;
+                        }
+                        (problem, typed) = (t!("No games found."), Some(term.to_string()));
+                    }
+                    self.mode = Mode::Home;
+                    self.forget_presses();
+                    if self.closing {
+                        break None;
+                    }
+                    self.home.iter_mut().for_each(Home::show_again);
                 }
                 Some(Outcome::Settings) => {
                     if library.is_complete() {
@@ -729,9 +766,8 @@ impl Qt {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
                 open(Group::Interface, t!("Colours, sounds, pause menu")),
-                open(Group::RetroAchievements, t!("Achievements, account")),
-                open(Group::Integrations, t!("API keys")),
-                line(Setting::Exit, t!("Exit"), String::new(), ""),
+                open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
+                line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
             Group::Library => vec![
                 Line { mark: none, ..line(Setting::Folders, t!("Games folders"), "...".into(), if none { t!("No folders added") } else { t!("Local and remote folders") }) },
@@ -785,9 +821,9 @@ impl Qt {
                 ]
             }
             Group::RetroAchievements => self.ra_lines().into_iter().map(|l| line(Setting::RetroAchievements(l.what), l.name, l.value, l.note)).collect(),
-            Group::Integrations => keys().iter().enumerate().map(|(i, (secret, name, about, _))| {
-                line(Setting::Key(i), name, if self.secrets.get(secret).is_empty() { t!("Not set") } else { t!("Set") }.into(), about)
-            }).collect(),
+            Group::Integrations => [open(Group::RetroAchievements, t!("Achievements, account"))].into_iter().chain(keys().iter().enumerate().map(|(i, (secret, name, about, _))| {
+                line(Setting::Key(i), &format!("{name}..."), if self.secrets.get(secret).is_empty() { t!("Not set") } else { t!("Set") }.into(), about)
+            })).collect(),
         }
     }
 
@@ -851,14 +887,15 @@ impl Qt {
         match page {
             Shown::Folders => line < self.settings.folders().len(),
             Shown::Copies(kept) => line < self.usage.games(*kept).len(),
+            Shown::Own(kind) => self.usage.own(*kind).get(line).is_some_and(|o| !o.folder),
             Shown::List(Group::RetroAchievements) => self.can_remove_ra(line),
-            Shown::List(Group::Integrations) => keys().get(line).is_some_and(|k| !self.secrets.get(k.0).is_empty()),
+            Shown::List(Group::Integrations) => line.checked_sub(KEYS).and_then(|n| keys().into_iter().nth(n)).is_some_and(|k| !self.secrets.get(k.0).is_empty()),
             _ => false,
         }
     }
 
     fn show_settings(&mut self, page: &Shown, line: usize, problem: &str) {
-        let removable: Vec<bool> = (0..self.settings.folders().len().max(self.usage.games(true).len()).max(self.usage.games(false).len()) + 64).map(|i| self.can_remove(page, i)).collect();
+        let removable: Vec<bool> = (0..self.settings.folders().len().max(self.usage.games(true).len()).max(self.usage.games(false).len()).max(self.usage.saves.len()).max(self.usage.manuals.len()) + 64).map(|i| self.can_remove(page, i)).collect();
         let list = if let Shown::List(group) = page { self.settings_lines(*group) } else { Vec::new() };
         if self.menu.is_none() {
             return;
@@ -878,7 +915,8 @@ impl Qt {
                     group => group.name(),
                 };
                 for line in list {
-                    lines.push((line.name, line.value, line.note));
+                    let opens = line.value == "...";
+                    lines.push(if opens { (line.name + "...", String::new(), line.note) } else { (line.name, line.value, line.note) });
                     looks.push((line.swatch, line.level, line.mark));
                 }
             }
@@ -905,7 +943,7 @@ impl Qt {
             Shown::Disk => {
                 subtitle = t!("Library: disk usage");
                 text = disk::summary(&self.usage);
-                lines.extend(disk::KINDS.iter().zip(self.usage.sizes).map(|((kind, _), size)| (kind.name().into(), disk::size_text(size), kind.note().into())));
+                lines.extend(disk::KINDS.iter().zip(self.usage.sizes).map(|((kind, _), size)| (format!("{}{}", kind.name(), if kind.has_list() { "..." } else { "" }), disk::size_text(size), kind.note().into())));
             }
             Shown::Copies(kept) => {
                 subtitle = if *kept { t!("Disk usage: kept games") } else { t!("Disk usage: cached games") };
@@ -914,6 +952,27 @@ impl Qt {
                     lines.push((t!("None").into(), String::new(), String::new()));
                 }
                 lines.extend(games.iter().map(|g| (g.name.clone(), disk::size_text(g.copy.size), disk::about(g))));
+            }
+            Shown::Own(kind) => {
+                subtitle = kind.name();
+                let all = self.usage.own(*kind);
+                if all.is_empty() {
+                    lines.push((t!("None").into(), String::new(), String::new()));
+                }
+                lines.extend(all.iter().map(|o| (o.name.clone(), disk::size_text(o.size), o.about.clone())));
+            }
+            Shown::OwnOne(kind, n) | Shown::OwnGone(kind, n) => {
+                let asks = matches!(page, Shown::OwnGone(..));
+                subtitle = kind.name();
+                let Some(own) = self.usage.own(*kind).get(*n) else { return };
+                let files: Vec<String> = own.files.iter().map(|f| f.display().to_string()).collect();
+                text = format!("{}{} ({})\n\n{}", if asks { format!("{}\n\n", t!("Delete permanently?")) } else { String::new() }, own.name, disk::size_text(own.size), files.join("\n"));
+                lines.push((if asks { t!("Cancel") } else { t!("Back") }.into(), String::new(), String::new()));
+                if asks {
+                    lines.push((t!("Delete").into(), String::new(), String::new()));
+                } else if !own.folder {
+                    lines.push((t!("Delete...").into(), String::new(), tn!("{n} file", "{n} files", files.len())));
+                }
             }
             Shown::Bios => {
                 subtitle = t!("BIOS files");
@@ -1013,7 +1072,7 @@ impl Qt {
     pub(super) fn settings_pages(&mut self, start: Group) -> Option<bool> {
         let mut page = Shown::List(start);
         // Only what needs a key for it goes there directly.
-        let line = if start == Group::Integrations { keys().iter().position(|k| k.0 == ROMHACK_PLAZA) } else { None };
+        let line = if start == Group::Integrations { keys().iter().position(|k| k.0 == ROMHACK_PLAZA).map(|n| n + KEYS) } else { None };
         self.show_settings(&page, line.unwrap_or(0), "");
         let mut scanning = self.is_scanning();
         let mut looked = Instant::now();
@@ -1125,7 +1184,7 @@ impl Qt {
                     Shown::List(Group::RetroAchievements)
                 }
                 (Shown::List(Group::Integrations), Answer::Remove(n)) => {
-                    problem = keys().get(n).and_then(|k| self.save_key(k.0, "").err()).unwrap_or_default();
+                    problem = n.checked_sub(KEYS).and_then(|n| keys().into_iter().nth(n)).and_then(|k| self.save_key(k.0, "").err()).unwrap_or_default();
                     line = n;
                     Shown::List(Group::Integrations)
                 }
@@ -1173,6 +1232,27 @@ impl Qt {
                 (Shown::Bios, _) => {
                     line = self.settings_lines(Group::Library).iter().position(|l| l.setting == Setting::Bios).unwrap_or(0);
                     Shown::List(Group::Library)
+                }
+                (Shown::Disk, Answer::Line(n)) if matches!(disk::KINDS[n].0, disk::Kind::Saves | disk::Kind::Manuals) => Shown::Own(disk::KINDS[n].0),
+                (Shown::Own(kind), answer @ (Answer::Line(n) | Answer::Remove(n))) if n < self.usage.own(kind).len() => {
+                    if matches!(answer, Answer::Remove(_)) { Shown::OwnGone(kind, n) } else { Shown::OwnOne(kind, n) }
+                }
+                (Shown::Own(kind), _) => {
+                    line = kind as usize;
+                    Shown::Disk
+                }
+                (Shown::OwnOne(kind, n), Answer::Line(1)) => Shown::OwnGone(kind, n),
+                (Shown::OwnOne(kind, n), _) => {
+                    line = n;
+                    Shown::Own(kind)
+                }
+                (Shown::OwnGone(kind, n), answer) => {
+                    if let (Answer::Line(1), Some(own)) = (answer, self.usage.own(kind).get(n)) {
+                        problem = disk::delete(own).err().unwrap_or_default();
+                        self.usage.renew();
+                    }
+                    line = n;
+                    Shown::Own(kind)
                 }
                 (Shown::Disk, Answer::Line(n)) if disk::KINDS[n].0.has_list() => Shown::Copies(disk::KINDS[n].0 == disk::Kind::Kept),
                 (Shown::Disk, Answer::Line(n)) => {

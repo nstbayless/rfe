@@ -56,17 +56,28 @@ impl Qt {
             },
         }
         let mut bar = Bar::default();
+        self.waiting = true;
+        let result = self.wait_for(title, progress, now.is_some(), &mut bar, &thread);
+        self.waiting = false;
+        if !result {
+            return None;
+        }
+        thread.join().ok()
+    }
+
+    /// False: they do not.
+    fn wait_for<T>(&mut self, title: &str, progress: &Progress, now: bool, bar: &mut Bar, thread: &std::thread::JoinHandle<T>) -> bool {
         while !thread.is_finished() {
             let quit = self.poll().quit;
             let answer = self.answer();
-            if now.is_some() && matches!(answer, Some(Answer::Line(_))) {
+            if now && matches!(answer, Some(Answer::Line(_))) {
                 progress.cancel.store(true, Relaxed);
                 self.how = crate::STREAM.into();
-                return None;
+                return false;
             }
             if quit || answer == Some(Answer::Back) {
                 progress.cancel.store(true, Relaxed);
-                return None;
+                return false;
             }
             let (done, total) = (progress.done.load(Relaxed), progress.total.load(Relaxed));
             if total > 0 {
@@ -80,10 +91,7 @@ impl Qt {
             std::thread::sleep(Duration::from_millis(10));
         }
         // When all of it is to end, the connection may have ended first: that is no result.
-        if self.poll().quit {
-            return None;
-        }
-        thread.join().ok()
+        !self.poll().quit
     }
 
     /// Shows some lines, and returns the one that is chosen. None: back, or the window was closed

@@ -22,6 +22,7 @@ mod gamescope;
 mod glyphs;
 mod hacks;
 mod booklet;
+mod cover;
 mod manuals;
 mod home;
 mod input;
@@ -190,9 +191,18 @@ fn main() -> ExitCode {
                         }
                         command.arg("--").arg(rom);
                     }
-                    Next::Home(problem) => drop(command.env(PROBLEM, problem.replace('\0', ""))),
+                    Next::Home(problem) => {
+                        command.env(PROBLEM, problem.replace('\0', ""));
+                        if std::env::var_os(FROM_HOME).is_some() {
+                            command.env(FROM_HOME, "1");
+                        }
+                    }
                     Next::Leave => {}
                 }
+                match big_picture.then(cover::leave).flatten() {
+                    Some(cover) => command.env(cover::COVER, cover),
+                    None => command.env_remove(cover::COVER),
+                };
                 command.exec()
             });
             eprintln!("rfe: cannot restart: {e:?}");
@@ -205,7 +215,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Set for a game that was chosen on the main screen: it is where to go afterwards.
+/// Set for a game that was chosen on the main screen: it is where to go afterwards. And then for the main screen, which
+/// begins on the page of that game.
 const FROM_HOME: &str = "RFE_FROM_MAIN_SCREEN";
 /// What the main screen should say first
 const PROBLEM: &str = "RFE_PROBLEM";
@@ -238,7 +249,7 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     let Some(rom) = rom else {
         let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
         let problem = std::env::var(PROBLEM).unwrap_or_default();
-        let chosen = if big_picture { qt.choose_at_home(&dirs, &problem) } else { qt.choose_in_window(&dirs, &problem) };
+        let chosen = if big_picture { qt.choose_at_home(&dirs, &problem, from_home) } else { qt.choose_in_window(&dirs, &problem) };
         return Ok(chosen.map_or(Next::Leave, |rom| Next::Play(rom, true, qt.how)));
     };
     library::go_on(&dirs);
@@ -337,6 +348,12 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                 }
             }
         };
+        match ui.bring_support(dirs, core) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            // Most games work without them.
+            Err(e) => eprintln!("rfe: {e}"),
+        }
         // One in the library is used by itself.
         let trouble = match ui.bring_bios(dirs, core, &system.id, rom) {
             Ok(()) => String::new(),

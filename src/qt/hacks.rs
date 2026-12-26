@@ -168,22 +168,10 @@ impl Qt {
         let (system, rom) = (game.system.as_str(), game.path.as_path());
         let title = format!("{}\n{}", self.title_of(game), t!("Cheats, Hacks, & Patches"));
         let mut problem = String::new();
-        // What there is on its server is only looked up once.
-        let mut far: Option<Vec<There>> = None;
         let mut at = 0;
         loop {
-            if far.is_none() {
-                far = Some(Vec::new());
-                match self.far_hacks(rom) {
-                    Ok(found) => far = Some(found),
-                    Err(e) => problem = e,
-                }
-                if self.closing {
-                    return Ok(());
-                }
-            }
-            let there = far.as_deref().unwrap_or_default();
-            let all = hacks::all(&self.settings, dirs, system, rom, there);
+            let there = self.far_hacks.get(rom).cloned().unwrap_or_default();
+            let all = hacks::all(&self.settings, dirs, system, rom, &there);
             let line = |name: &str, value: String, note: String, count: usize| Line { name: name.into(), value, note, count, ..Default::default() };
             let on = all.iter().filter(|h| h.on).count();
             let mut lines = vec![
@@ -202,8 +190,23 @@ impl Qt {
             let Some((n, _)) = self.pick_at(&title, "", &problem, &lines, at, false) else { return Ok(()) };
             at = n;
             let result = match n {
-                0 => self.switch_hacks(dirs, game, there, ""),
-                1 => self.find_hacks(dirs, game, there),
+                0 => {
+                    // What there is on its server is only looked up now, and once.
+                    let mut news = String::new();
+                    if !self.far_hacks.contains_key(rom) {
+                        match self.far_hacks(rom) {
+                            Ok(Some(found)) => drop(self.far_hacks.insert(rom.into(), found)),
+                            Ok(None) => {}
+                            Err(e) => news = e,
+                        }
+                        if self.closing {
+                            return Ok(());
+                        }
+                    }
+                    let there = self.far_hacks.get(rom).cloned().unwrap_or_default();
+                    self.switch_hacks(dirs, game, &there, &news)
+                }
+                1 => self.find_hacks(dirs, game, &there),
                 n => self.show_cheats(dirs, game, kinds[n - 2]),
             };
             if self.closing {
@@ -213,16 +216,16 @@ impl Qt {
         }
     }
 
-    /// The patches next to a game on its server
-    fn far_hacks(&mut self, rom: &Path) -> Result<Vec<There>, String> {
-        let Some(address) = Address::of(rom) else { return Ok(Vec::new()) };
-        let Some(mut server) = self.connect(&address)? else { return Ok(Vec::new()) };
+    /// The patches next to a game on its server. None: the user did not want to wait.
+    fn far_hacks(&mut self, rom: &Path) -> Result<Option<Vec<There>>, String> {
+        let Some(address) = Address::of(rom) else { return Ok(Some(Vec::new())) };
+        let Some(mut server) = self.connect(&address)? else { return Ok(None) };
         let title = t!("Connecting to {server} ...", server = address.server());
         let found = self.wait(&title, &Arc::default(), move || {
             server.hurry();
             hacks::there(&mut *server, &address)
         });
-        found.unwrap_or(Ok(Vec::new())).map_err(|e| e.to_string())
+        found.transpose().map_err(|e| e.to_string())
     }
 
     fn switch_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[There], news: &str) -> Result<(), String> {

@@ -134,7 +134,7 @@ impl Qt {
             let mut keep = line(What::Keep, &format!("{}{}", t!("Keep"), if on && !old { "" } else { star }), if on { t!("On") } else { t!("Off") }.into(), note);
             keep.1.turns = true;
             lines.push(keep);
-            if Warm::new(dirs, 0).has_any(&game.path) {
+            if self.fetching.iter().any(|f| f.game == game.path && f.end.is_none()) || Warm::new(dirs, 0).has_any(&game.path) {
                 lines.push(line(What::Remove, t!("Remove"), String::new(), t!("Delete the downloaded game. Saves are kept.")));
             }
         }
@@ -502,8 +502,8 @@ impl Qt {
                     Some(own) => called(own.as_deref()),
                     None => t!("Default ({value})", value = called(self.settings.shader(&game.system).as_deref())),
                 };
-                lines.push((t!("Shader").into(), shader));
-                lines.extend(categories.iter().map(|c| (c.1.clone(), "...".into())));
+                lines.push((t!("Shader...").into(), shader));
+                lines.extend(categories.iter().map(|c| (format!("{}...", c.1), String::new())));
             }
             let before = lines.len();
             lines.extend(shown.iter().map(|o| {

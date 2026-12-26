@@ -51,4 +51,4 @@ adapted by hunterk. In `assets/shaders`.
 [hayro](https://github.com/LaurenzV/hayro) (MIT or Apache 2.0). `cargo tree` lists all Rust crates.
 [rcheevos](https://github.com/RetroAchievements/rcheevos) 12.5.0 (MIT, © 2018 RetroAchievements.org), in `vendor/rcheevos`. Achievements, their
 badges and leaderboards come from [RetroAchievements](https://retroachievements.org) and its community.
-The emulator cores are downloaded from [libretro's buildbot](https://buildbot.libretro.com) and have their own licences.
+The emulator cores, and the system files of Dolphin and PPSSPP, are downloaded from [libretro's buildbot](https://buildbot.libretro.com) and have their own licences.

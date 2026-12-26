@@ -93,6 +93,8 @@ pub trait Ui {
     /// Puts what the core needs into the BIOS folder, as far as the library has it. That may have to be
     /// downloaded, which the user can cancel.
     fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String>;
+    /// Downloads the files that the core needs besides itself. False: the user does not want to wait.
+    fn bring_support(&mut self, dirs: &Dirs, core: &CoreInfo) -> Result<bool, String>;
     /// Lets the user choose one of `lines` for getting on without a BIOS file. The first is also
     /// taken as soon as `there` says that the file has come.
     fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize>;

@@ -19,8 +19,13 @@ const TRAIL: f32 = 0.07;
 /// How much of the window's height a page has
 const FIT: f32 = 0.88;
 const ZOOM: f32 = 2.0;
-/// No page is drawn larger.
+/// Pages that are narrower than this for their height, as those of websites, are zoomed to the width that such a one has.
+const NARROW: f32 = 0.6;
+/// One step across a page that is zoomed, in window heights
+const STEP: f32 = 0.23;
+/// No page is drawn larger, but for one that is higher than usual.
 const MOST: u32 = 4096;
+const HIGHEST: f32 = 16384.0;
 /// So many pages on both sides are kept.
 const NEAR: usize = 7;
 const PAPER: [u8; 3] = [240, 238, 232];
@@ -331,6 +336,22 @@ impl Booklet {
 
     pub fn zoom(&mut self) {
         (self.zoomed, self.pan) = (!self.zoomed, (0.0, 0.0));
+        // The top of a long one
+        if self.zoomed && self.narrow() > 1.0 {
+            self.pan.1 = -self.room().1;
+        }
+    }
+
+    /// How much more than others what is looked at has to be zoomed
+    fn narrow(&self) -> f32 {
+        let (from, to) = self.sight();
+        (NARROW / (to - from).max(0.01)).max(1.0)
+    }
+
+    /// As high as the page is drawn at most
+    fn most(&self, page: usize) -> u32 {
+        let area = MOST as f32 * MOST as f32 * 0.75;
+        (area / self.wide(page)).sqrt().min(HIGHEST).max(MOST as f32) as u32
     }
 
     /// Looks at both pages, or at one again. False: only one is open.
@@ -346,7 +367,7 @@ impl Booklet {
     pub fn go(&mut self, way: Way) -> bool {
         if self.zoomed {
             let before = self.pan;
-            let step = 0.13;
+            let step = STEP * self.size.1 as f32 / self.scale();
             match way {
                 Way::Up => self.pan.1 -= step,
                 Way::Down => self.pan.1 += step,
@@ -418,14 +439,15 @@ impl Booklet {
         let (from, to) = self.sight();
         let (width, height) = (self.size.0 as f32, self.size.1 as f32);
         let fit = (height * FIT).min(width * 0.96 / (to - from).max(0.01));
-        (if self.zoomed { fit * ZOOM } else { fit }).round().max(1.0)
+        (if self.zoomed { fit * ZOOM * self.narrow() } else { fit }).round().max(1.0)
     }
 
     /// How far one can move from the middle
     fn room(&self) -> (f32, f32) {
         let ((from, to), scale) = (self.sight(), self.scale());
-        let room = |page: f32, window: u32| ((page + 0.06 - window as f32 / scale) / 2.0).max(0.0);
-        (room(to - from, self.size.0), room(1.0, self.size.1) + if self.zoomed { 0.05 } else { 0.0 })
+        let margin = if self.zoomed { 1.0 / self.narrow() } else { 1.0 };
+        let room = |page: f32, window: u32| ((page + 0.06 * margin - window as f32 / scale) / 2.0).max(0.0);
+        (room(to - from, self.size.0), room(1.0, self.size.1) + if self.zoomed { 0.05 * margin } else { 0.0 })
     }
 
     fn target(&self) -> Camera {
@@ -468,7 +490,7 @@ impl Booklet {
             (if height == usual { &mut self.usual } else { &mut self.exact }).insert(page, (height, image));
             new = true;
         }
-        self.order(usual, (target.scale as u32).min(MOST));
+        self.order(usual, target.scale as u32);
         new
     }
 
@@ -482,14 +504,15 @@ impl Booklet {
         let open = |p: &usize| now.early == Some(*p) || now.late == Some(*p);
         let here = self.page();
         self.usual.retain(|p, i| i.0 == usual && p.abs_diff(here) <= NEAR);
-        self.exact.retain(|p, i| i.0 == exact && open(p));
+        let limits: Vec<u32> = (0..self.sizes.len()).map(|p| exact.min(self.most(p))).collect();
+        self.exact.retain(|p, i| i.0 == limits[*p] && open(p));
         let mut pages = vec![here];
         for i in [self.at, self.at + 1, self.at.wrapping_sub(1), self.at + 2] {
             pages.extend(self.spreads.get(i).into_iter().flat_map(|s| [s.early, s.late]).flatten());
         }
         let mut list: Vec<(usize, u32)> = pages.iter().filter(|p| !self.usual.contains_key(p)).map(|p| (*p, usual)).collect();
         if exact != usual {
-            let large = pages.iter().filter(|p| open(p) && !self.exact.contains_key(p)).map(|p| (*p, exact));
+            let large = pages.iter().filter(|p| open(p) && !self.exact.contains_key(p)).map(|p| (*p, limits[*p]));
             // After what is to be seen at all
             let at = list.iter().position(|(p, _)| !open(p)).unwrap_or(list.len());
             list.splice(at..at, large.collect::<Vec<_>>());
@@ -1043,6 +1066,26 @@ mod tests {
         assert_eq!(b.label(), "1 / 3");
         b.zoom();
         assert_eq!(b.pan, (0.0, 0.0));
+    }
+
+    #[test]
+    fn long_pages() {
+        // Of a manual that was a website
+        let mut b = book(2, None, false);
+        b.sizes = vec![(675.0, 3352.0); 2];
+        b.go_on((1280, 800));
+        let usual = b.scale();
+        b.zoom();
+        let across = b.scale() * b.wide(0);
+        assert!(across > 800.0 && across < 1280.0 && b.scale() > usual * 4.0, "{across}");
+        // From its top to its end, a part of the window at a time
+        let top = b.target().y - 400.0 / b.scale();
+        assert!(top < -0.5 && top > -0.56 && !b.go(Way::Up));
+        let steps = (0..100).filter(|_| b.go(Way::Down)).count();
+        assert!((15..40).contains(&steps), "{steps}");
+        assert!(b.most(0) > MOST && b.scale() as u32 <= b.most(0));
+        b.zoom();
+        assert!(b.pan == (0.0, 0.0) && b.scale() == usual);
     }
 
     /// Pages in one colour each, so that it can be told what is where

@@ -3,6 +3,7 @@
 //!
 //! Everything with words on it is drawn once, by materia-ui's style sheet in a thread of its own
 //! (`Painter`); what moves is only where these sprites go.
+use unicode_normalization::UnicodeNormalization;
 use crate::artwork::{self, Picture};
 use crate::glyphs::Glyph;
 use crate::library::{Boxes, Entry};
@@ -43,7 +44,7 @@ const CLOUD_SIZE: f64 = 0.075;
 /// How far the captions are from the pictures, whose shadow is between them
 const BELOW: f64 = 0.036;
 /// A line of the prompts at the top right
-const CORNER: (f64, f64) = (0.5, 0.075);
+const CORNER: (f64, f64) = (0.9, 0.075);
 /// From one to the next
 const CORNER_STEP: f64 = 0.09;
 /// The row above is this much less opaque, and out of focus.
@@ -355,6 +356,7 @@ pub enum Outcome {
     /// This line of its page
     Line(usize),
     Settings,
+    Search,
     /// The new categories are shown now.
     Updated,
 }
@@ -397,11 +399,15 @@ pub struct Home {
     copy: Option<(PathBuf, (Whereabouts, Option<Need>), Instant)>,
     /// What a game needs of BIOS files, see `bios::need`
     pub needs: Box<dyn Fn(&Entry) -> Option<Need>>,
+    /// Titles of hacks and other files that are shown as one game, by its path
+    pub also: HashMap<PathBuf, Vec<String>>,
     /// Games as a search in the background found them, which would change what is on the screen
     pending: Option<Vec<Entry>>,
     /// How far the line about them is folded out
     fold: f64,
     settings: Option<Glyph>,
+    /// None: the gamepad has no button left for it.
+    find: Option<Glyph>,
     back: Option<Glyph>,
     prompts: Vec<(Glyph, &'static str)>,
     status: String,
@@ -430,6 +436,19 @@ pub struct Home {
 }
 
 /// What the tree of these games looks like as a list, which the root is the first of
+/// What the ids of searches begin with
+const SEARCH: &str = "\u{1f}Search ";
+
+/// What was searched for, by the id of the row or of a game in it
+fn searched(id: &str) -> Option<&str> {
+    id.strip_prefix(SEARCH).map(|rest| rest.split('\u{1f}').next().unwrap_or(rest))
+}
+
+/// For comparisons: without accents, capitals, spaces and punctuation
+fn plain(text: &str) -> String {
+    text.nfkd().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 fn items(entries: &[Entry]) -> Vec<Item> {
     let tags: Vec<Tags> = entries.iter().map(|e| e.tags.local()).collect();
     let mut all = Vec::new();
@@ -480,7 +499,7 @@ impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
             entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), boxes, warm, copy: None, needs: Box::new(|_| None),
-            pending: None, fold: 0.0, settings: None, back: None, puts: Vec::new(), toasts: Vec::new(),
+            pending: None, also: HashMap::new(), fold: 0.0, settings: None, find: None, back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
         };
@@ -503,6 +522,9 @@ impl Home {
             let child = self.items[last.item].children[at];
             if i + 1 == place.len() {
                 self.wanted = None;
+            } else if let Some(term) = searched(&place[i + 1]) {
+                let Some(found) = self.find(term) else { break };
+                self.levels.push(Level::new(found, 0));
             } else if !self.items[child].children.is_empty() {
                 self.levels.push(Level::new(child, 0));
             }
@@ -546,6 +568,10 @@ impl Home {
         let same = self.levels.iter().all(|level| {
             // This level's place in the new tree
             let id = &self.items[level.item].id;
+            if let Some(term) = searched(id) {
+                let paths = self.items[level.item].games.iter().map(|g| &self.entries[*g].path);
+                return paths.eq(self.matching(term, &entries).into_iter().map(|g| &entries[g].path));
+            }
             if level.item != 0 {
                 let Some(found) = new[at].children.iter().copied().find(|c| new[*c].id == *id) else { return false };
                 at = found;
@@ -557,6 +583,55 @@ impl Home {
         } else {
             (self.pending, self.stale) = (Some(entries), true);
         }
+    }
+
+    /// The games with all these words in their title or in that of one of their hacks
+    fn matching(&self, term: &str, entries: &[Entry]) -> Vec<usize> {
+        let words: Vec<String> = term.split_whitespace().map(plain).filter(|w| !w.is_empty()).collect();
+        let is_in = |title: &str| { let title = plain(title); words.iter().all(|w| title.contains(w)) };
+        let mut all: Vec<usize> = (0..entries.len()).filter(|i| !words.is_empty() && (is_in(&entries[*i].tags.title) || self.also.get(&entries[*i].path).is_some_and(|a| a.iter().any(|t| is_in(t))))).collect();
+        // Those that begin with it come first.
+        let start = words.concat();
+        all.sort_by(|a, b| {
+            let [a, b] = [a, b].map(|i| &entries[*i].tags.title);
+            let is_later = |title: &str| !plain(title).starts_with(&start);
+            is_later(a).cmp(&is_later(b)).then_with(|| tree::order(a, b))
+        });
+        all
+    }
+
+    /// A row of them. None: there are none.
+    fn find(&mut self, term: &str) -> Option<usize> {
+        let games = self.matching(term, &self.entries);
+        if games.is_empty() {
+            return None;
+        }
+        let id = format!("{SEARCH}{term}");
+        let first = self.items.len();
+        self.items.extend(games.iter().map(|&g| {
+            let entry = &self.entries[g];
+            Item { kind: Kind::Game(g), name: entry.tags.title.clone(), id: format!("{id}\u{1f}{}", entry.path.display()), children: Vec::new(), games: vec![g] }
+        }));
+        self.items.push(Item { kind: Kind::Search, name: term.into(), id, children: (first..self.items.len()).collect(), games });
+        Some(self.items.len() - 1)
+    }
+
+    /// Opens a row of the games that are called so. False: there are none.
+    pub fn search(&mut self, term: &str) -> bool {
+        // Also among those that came meanwhile
+        if let Some(games) = self.pending.take() {
+            self.set_games(games);
+        }
+        let Some(found) = self.find(term) else { return false };
+        // Not one search above another
+        if self.levels.last().is_some_and(|l| self.items[l.item].kind == Kind::Search) {
+            self.leave(self.levels.len() - 1);
+        }
+        let mut level = Level { rise: Rise { to: 0.0, ..Rise::START }, ..Level::new(found, 0) };
+        level.rise.turn(1.0);
+        self.levels.push(level);
+        (self.opened, self.ready, self.wanted, self.stale) = (Instant::now(), false, None, true);
+        true
     }
 
     /// Something went wrong that the player should know.
@@ -577,7 +652,7 @@ impl Home {
     /// `buttons`: to choose, to go back, for the settings. `status`: what goes on. `scan`: how
     /// far a search is, up to 1. `message`: instead
     /// of games
-    pub fn say(&mut self, [accept, back, settings]: [Glyph; 3], status: String, scan: Option<f64>, message: String) {
+    pub fn say(&mut self, [accept, back, settings]: [Glyph; 3], find: Option<Glyph>, status: String, scan: Option<f64>, message: String) {
         let mut prompts = Vec::new();
         if !self.is_empty() {
             prompts.push((accept, t!("Select")));
@@ -587,8 +662,9 @@ impl Home {
             prompts.push((back.clone(), t!("Back")));
         }
         let (settings, back) = (Some(settings), Some(back));
-        if (&prompts, &status, &message, &settings, &back, scan) != (&self.prompts, &self.status, &self.message, &self.settings, &self.back, self.scan) {
-            (self.prompts, self.status, self.message, self.settings, self.back, self.scan, self.stale) = (prompts, status, message, settings, back, scan, true);
+        let find = find.filter(|_| !self.open && !self.is_empty());
+        if (&prompts, &status, &message, &settings, &find, &back, scan) != (&self.prompts, &self.status, &self.message, &self.settings, &self.find, &self.back, self.scan) {
+            (self.prompts, self.status, self.message, self.settings, self.find, self.back, self.scan, self.stale) = (prompts, status, message, settings, find, back, scan, true);
         }
     }
 
@@ -627,6 +703,9 @@ impl Home {
             if let Some((parent, _)) = item.id.rsplit_once('\u{1f}') {
                 item.id = format!("{parent}\u{1f}{}", by.path.display());
             }
+        }
+        if let Some(also) = self.also.remove(game) {
+            self.also.insert(by.path.clone(), also);
         }
         self.entries[at] = by;
         (self.stale, self.copy) = (true, None);
@@ -716,7 +795,7 @@ impl Home {
 
     pub fn handle(&mut self, action: Action) -> Outcome {
         let outcome = self.act(action);
-        if !matches!(outcome, Outcome::Nothing | Outcome::Settings) {
+        if !matches!(outcome, Outcome::Nothing | Outcome::Settings | Outcome::Search) {
             // From here on the player decides.
             (self.wanted, self.stale) = (None, true);
         }
@@ -724,13 +803,14 @@ impl Home {
     }
 
     fn act(&mut self, action: Action) -> Outcome {
-        if self.open && !matches!(action, Action::Alt | Action::Type(_)) {
+        if self.open && !matches!(action, Action::Alt | Action::Erase | Action::Type(_)) {
             return self.act_on_page(action);
         }
         let level = self.levels.last().expect("the root's at least");
         let (count, selected) = (self.items[level.item].children.len(), level.selected);
         match action {
-            Action::Alt | Action::Type('s' | 'S' | 'c' | 'C') => Outcome::Settings,
+            Action::Erase | Action::Type('c' | 'C') => Outcome::Settings,
+            Action::Alt | Action::Type('s' | 'S') if !self.open && !self.is_empty() => Outcome::Search,
             Action::Left | Action::Right if count > 1 => {
                 let right = action == Action::Right;
                 // Past an end it goes on in the same direction, and the other end comes from there.
@@ -1020,8 +1100,6 @@ impl Home {
             // As large as fits: a letter is this wide, in parts of the font's size.
             let size = ((wide * 800.0 - 80.0) / (heading.chars().count().max(1) as f64 * 0.6)).clamp(18.0, 44.0);
             self.ask_for_words(Key::Head, format!(r#"<div class="heading" style="font-size: {size:.1}px">{}</div>"#, menu::escape(&heading)), (wide, 0.08));
-            // Below the row above, if there is one
-            fading |= self.put(Key::Head, 0.0, (0.115 + self.above(0).min(1.0) * 0.055) * height, 1.0);
         } else if !self.message.is_empty() {
             self.ask_for_words(Key::Message, format!(r#"<div class="message"><div class="mako-window">{}</div></div>"#, self.message), (wide, 0.5));
             fading |= self.put(Key::Message, 0.0, 0.27 * height, 1.0);
@@ -1122,6 +1200,10 @@ impl Home {
                 }
             }
         }
+        if !self.entries.is_empty() {
+            // Over the row above, and close to its lower end, if there is one
+            fading |= self.put(Key::Head, 0.0, (0.115 + self.above(0).min(1.0) * 0.055) * height, 1.0);
+        }
         ahead.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.ahead = ahead.iter().map(|a| self.items[a.1].id.clone()).collect();
         for (_, child, categories) in ahead {
@@ -1165,14 +1247,15 @@ impl Home {
         self.ask_for_words(Key::Foot, format!(r#"<div class="foot"><div>{prompts}</div><div>{}</div></div>"#, menu::escape(&self.status)), (wide, 0.06));
         fading |= self.put(Key::Foot, 0.0, 0.93 * height, 1.0);
 
-        let corner = |glyph: &Glyph, what: &str| format!(r#"<div class="corner"><div class="mako-window">{} {what}</div></div>"#, menu::glyph(glyph));
+        let window = |glyph: &Glyph, what: &str| format!(r#"<div class="mako-window">{} {what}</div>"#, menu::glyph(glyph));
+        let corner = |windows: String| format!(r#"<div class="corner">{windows}</div>"#);
         let left = (wide - CORNER.0 - 0.03) * height;
-        if let Some(html) = self.back.as_ref().filter(|_| self.fold > 0.0).map(|g| corner(g, t!("Categories updated"))) {
+        if let Some(html) = self.back.as_ref().filter(|_| self.fold > 0.0).map(|g| corner(window(g, t!("Categories updated")))) {
             self.ask_for_words(Key::Update, html, CORNER);
             // It comes out from under the line above.
             fading |= self.put(Key::Update, left, (0.03 + self.fold * CORNER_STEP) * height, self.fold);
         }
-        if let Some(html) = self.settings.as_ref().map(|g| corner(g, t!("Settings"))) {
+        if let Some(html) = self.settings.as_ref().map(|g| corner(self.find.as_ref().map_or(String::new(), |f| window(f, t!("Search"))) + &window(g, t!("Settings")))) {
             self.ask_for_words(Key::Settings, html, CORNER);
             fading |= self.put(Key::Settings, left, 0.03 * height, 1.0);
         }
@@ -1326,7 +1409,38 @@ mod tests {
         again.set_games(entries());
         assert_eq!(again.handle(Accept), Outcome::Chosen);
         assert_eq!((again.handle(Back), again.handle(Accept), again.handle(Accept)), (Outcome::Closed, Outcome::Opened, Outcome::Chosen));
-        assert_eq!(h.handle(Action::Alt), Outcome::Settings);
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Search));
+        h.show_lines(vec![Line::default()], None);
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Nothing));
+    }
+
+    #[test]
+    fn searching() {
+        let all = |titles: &[&str]| -> Vec<Entry> { titles.iter().map(|t| Entry { tags: game(t, "SNES"), path: format!("/{t}").into(), system: "snes".into(), ..Default::default() }).collect() };
+        let titles = ["Super Metroid", "Metroid II", "Mega Man", "Pokémon Red", "Kirby", "Tetris", "Zelda", "Doom", "Contra", "Metroid Fusion"];
+        let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        h.set_games(all(&titles));
+        h.also.insert("/Super Metroid".into(), vec!["V I T A L I T Y".into()]);
+        let row = |h: &Home| h.items[h.levels.last().unwrap().item].children.iter().map(|c| h.items[*c].name.clone()).collect::<Vec<_>>();
+        assert!(!h.search("sonic") && !h.search(" - ") && h.levels.len() == 1);
+        for (term, first) in [("POKEMON", "Pokémon Red"), ("megaman", "Mega Man"), ("vitality", "Super Metroid"), ("metroid super", "Super Metroid")] {
+            assert!(h.search(term) && row(&h) == [first] && h.levels.len() == 2, "{term}");
+        }
+        assert!(h.search("metroid"));
+        assert_eq!(row(&h), ["Metroid Fusion", "Metroid II", "Super Metroid"]);
+        h.handle(Action::Right);
+        // It stays when there are other games, and until the next time.
+        let mut more = all(&titles);
+        more.extend(all(&["Asteroids"]));
+        h.offer(more.clone());
+        assert_eq!(h.levels.len(), 2);
+        let mut again = Home::new(boxes(), Warm::new(&dirs(), 0), h.place());
+        again.set_games(more.clone());
+        assert_eq!((again.selected().unwrap().tags.title.as_str(), again.levels.len(), again.wanted.is_none()), ("Metroid II", 2, true));
+        assert_eq!((again.handle(Action::Accept), again.handle(Action::Back), again.levels.len()), (Outcome::Chosen, Outcome::Closed, 1));
+        more.extend(all(&["Metroid Prime"]));
+        h.offer(more);
+        assert!(h.pending.is_some());
     }
 
     fn settle(h: &mut Home, size: (u32, u32)) -> Vec<u8> {

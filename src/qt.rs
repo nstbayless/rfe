@@ -144,6 +144,8 @@ extern "C" {
     fn rfq_progress(text: *const c_char, part: f64);
     fn rfq_view_open(title: *const c_char, aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool;
     fn rfq_view_close();
+    fn rfq_hold_back();
+    fn rfq_reveal();
     fn rfq_make_current(core: bool) -> bool;
     fn rfq_swap();
     fn rfq_size(width: *mut u32, height: *mut u32);
@@ -252,6 +254,8 @@ pub struct Qt {
     fetching: Vec<crate::fetches::Fetch>,
     /// The games with several files, and which of these the user has picked
     copies: crate::library::Copies,
+    /// Hacks on servers, by the games that they were looked up for
+    far_hacks: HashMap<PathBuf, Vec<crate::hacks::There>>,
     picked: HashSet<PathBuf>,
     /// Its page in big picture mode shows these.
     picking: bool,
@@ -265,6 +269,12 @@ pub struct Qt {
     offer: Option<Result<(), String>>,
     /// `loading` is shown.
     loading: bool,
+    /// Since when the window before this one is still shown instead of it, see `cover`
+    covered: Option<Instant>,
+    /// When this one was shown
+    revealed: Option<Instant>,
+    /// What is shown is only that something takes a while.
+    waiting: bool,
     /// The games folders at the last search that got to its end
     searched: Vec<PathBuf>,
     /// The search that was under way when the settings were opened, and its folders
@@ -333,6 +343,11 @@ fn prompt(model: Model, which: usize) -> Glyph {
     glyphs::host(model, [accept, back, alt][which], "")
 }
 
+/// Does it have a button for that, besides the one for all else?
+fn has_delete(model: Model) -> bool {
+    !mappings::ui(model).delete.is_empty()
+}
+
 /// The button that deletes
 fn delete(model: Model) -> Glyph {
     let own = mappings::ui(model).delete.first().copied().filter(|_| model.kind != Kind::Keyboard);
@@ -373,7 +388,24 @@ fn scroll_stick(model: Model, way: Source) -> Glyph {
     glyphs::host(model, way, "")
 }
 
+/// The window before stays for this long if there is only something to wait for.
+const COVERED: Duration = Duration::from_secs(4);
+/// Until a new window is really seen
+const SEEN: Duration = Duration::from_millis(400);
+
 impl Qt {
+    /// Shows this window instead of the one before, as soon as there is something to see in it.
+    fn uncover(&mut self) {
+        if self.covered.is_some_and(|s| !self.waiting || self.video.is_some() || s.elapsed() > COVERED) {
+            unsafe { rfq_reveal() };
+            (self.covered, self.revealed) = (None, Some(Instant::now()));
+        }
+        if self.revealed.is_some_and(|r| r.elapsed() > SEEN) {
+            self.revealed = None;
+            crate::cover::lift();
+        }
+    }
+
     /// The player has used this.
     fn used(&mut self, id: u32) {
         if self.primary != Some(id) {
@@ -400,6 +432,10 @@ impl Qt {
         mappings::load(&dirs.mappings);
         let pads = Pads::new(&sdl);
         let folder = rom.and_then(|r| std::path::absolute(r).ok()).and_then(|r| r.parent().map(PathBuf::from)).unwrap_or_default();
+        let covered = big_picture && crate::cover::is_there();
+        if covered {
+            unsafe { rfq_hold_back() };
+        }
         unsafe { rfq_init(c_path(&dirs.system).as_ptr(), c_path(&folder).as_ptr(), big_picture) };
         glyphs::FONTS.iter().for_each(|f| unsafe { rfq_glyph_font(f.as_ptr(), f.len() as c_int) });
         let secrets = Secrets { path: dirs.secrets.clone() };
@@ -410,7 +446,7 @@ impl Qt {
         }
         *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
         Ok(Qt {
-            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
@@ -1246,7 +1282,10 @@ impl Ui for Qt {
                 None => unsafe { rfq_progress(c(&title).as_ptr(), -1.0) },
             }
         }
-        self.poll().quit || self.answer() == Some(Answer::Back)
+        self.waiting = true;
+        let quit = self.poll().quit;
+        self.waiting = false;
+        quit || self.answer() == Some(Answer::Back)
     }
 
     fn sdl(&self) -> &Sdl {
@@ -1262,6 +1301,15 @@ impl Ui for Qt {
             (None, Some(path)) => Choice::Open(path),
             (None, None) => Choice::Quit,
         }
+    }
+
+    fn bring_support(&mut self, dirs: &Dirs, core: &CoreInfo) -> Result<bool, String> {
+        if !crate::cores::lacks_support(dirs, core.id) {
+            return Ok(true);
+        }
+        let (progress, system, id) = (std::sync::Arc::new(crate::cores::Progress::default()), dirs.system.clone(), core.id);
+        let shared = progress.clone();
+        self.wait(&t!("Downloading {name}", name = t!("{name} system files", name = core.name)), &progress, move || crate::cores::download_support(&system, id, &shared)).transpose().map(|r| r.is_some())
     }
 
     fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String> {
@@ -1489,6 +1537,7 @@ impl Ui for Qt {
         if self.swallow {
             input = Input::default();
         }
+        self.uncover();
         if let Some(video) = &self.video {
             // The mouse belongs to whoever has the keyboard, unless a gamepad does the aiming.
             let port = self.pads.players.iter().find(|p| p.host.id == KEYBOARD).map_or(0, |p| p.port);

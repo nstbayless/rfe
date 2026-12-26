@@ -185,7 +185,7 @@ impl Qt {
                     subtitle.push_str(&categories().iter().find(|k| k.0 == *c).map(|k| format!(": {}", k.1)).unwrap_or_default());
                 } else {
                     text = t!("Some options require restarting the game.");
-                    lines.extend(categories().into_iter().map(|c| Line::new(c.1, "...", "")));
+                    lines.extend(categories().into_iter().map(|c| Line::new(format!("{}...", c.1), "", "")));
                 }
                 let s = options(category.as_deref());
                 lines.extend(s.into_iter().map(|o| {

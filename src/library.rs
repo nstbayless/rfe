@@ -49,6 +49,12 @@ impl Entry {
 /// Files that are the same game, by the one that stands for them
 pub type Copies = HashMap<PathBuf, Vec<Entry>>;
 
+/// The databases do not agree on how titles are written: "Metroid II - Return of Samus", "Metroid II: Return of Samus"
+fn same_title(title: &str) -> String {
+    // That only knows Latin letters.
+    if title.chars().all(|c| c < '\u{250}') { Some(names::key(title)) } else { None }.filter(|k| !k.is_empty()).unwrap_or_else(|| title.to_lowercase())
+}
+
 /// Each game once, and the files of those that there are several of. Hacks go with their original. `picked`: those
 /// that stand for theirs, rather than the first
 pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Copies) {
@@ -64,12 +70,12 @@ pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Co
             groups.push(vec![e]);
             continue;
         }
-        let at = *known.entry((e.system.clone(), e.tags.title.to_lowercase(), e.release.clone(), e.disc)).or_insert(groups.len());
+        let at = *known.entry((e.system.clone(), same_title(&e.tags.title), e.release.clone(), e.disc)).or_insert(groups.len());
         if at == groups.len() { groups.push(vec![e]) } else { groups[at].push(e) }
     }
     for e in hacks {
         // Rather with the release that it is made from: "Japan, USA" for "Japan, USA, Hack"
-        let same = |g: &&mut Vec<Entry>| g[0].system == e.system && g[0].disc == e.disc && g[0].name_of_original().to_lowercase() == e.original.to_lowercase();
+        let same = |g: &&mut Vec<Entry>| g[0].system == e.system && g[0].disc == e.disc && same_title(g[0].name_of_original()) == same_title(&e.original);
         let all = groups.iter_mut().filter(same);
         match all.max_by_key(|g| (e.release.starts_with(&g[0].release) as usize * (g[0].release.len() + 1), std::cmp::Reverse(g[0].path.clone()))) {
             Some(group) => group.push(e),
@@ -1040,7 +1046,7 @@ fn load(store: &Path) -> Known {
         });
         // Earlier versions did not keep what a hack is made from, but its picture is that of the original.
         let based = g.get("original").is_some() || !text(&g["release"]).contains("Hack");
-        let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| *t != e.tags.title).unwrap_or_default(), ..e } });
+        let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| same_title(t) != same_title(&e.tags.title)).unwrap_or_default(), ..e } });
         (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, entry })
     }).collect()
 }
@@ -1250,6 +1256,14 @@ mod tests {
         assert_eq!((copies.len(), file_names(&copies[&games[0].path])), (1, vec!["A (USA).smc".into(), "a/x/A.sfc".into(), "b/x/A.sfc (01234567)".into()]));
         let (games, copies) = merged(all, &["/b/x/A.sfc".into()].into());
         assert!(games[0].path == Path::new("/b/x/A.sfc") && copies[&games[0].path].len() == 3);
+    }
+
+    #[test]
+    fn titles_written_differently() {
+        let entry = |path: &str, title: &str| Entry { path: path.into(), system: "gb".into(), release: "World".into(), tags: Tags { title: title.into(), ..Default::default() }, ..Default::default() };
+        let all = vec![entry("/a", "Metroid II - Return of Samus"), entry("/b", "Metroid II: Return of Samus"), entry("/c", "Metroid"), entry("/d", "ポケモン 赤"), entry("/e", "ポケモン 緑"), entry("/f", "Pokémon Red"), entry("/g", "Mega Man 2"), entry("/h", "Mega Man 3")];
+        let (games, copies) = merged(all, &HashSet::new());
+        assert_eq!((games.len(), copies.len(), copies[Path::new("/a")].len()), (7, 1, 2));
     }
 
     #[test]

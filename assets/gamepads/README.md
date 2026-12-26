@@ -87,7 +87,7 @@ also says what kind of gamepad it is, from when it is next plugged in or rfe sta
 letters or shapes, a copied button is the one in the same *place*: Xbox's `A` is a PS5's `Cross`.
 
 **ui:** rfe's own menus. `confirm`, `cancel`, `finish` (done customizing or
-typing; anywhere else the same as `confirm`), `delete` (optional; without it, `alt` deletes) and `alt` (customize; held with Start for 5 seconds,
+typing; anywhere else the same as `confirm`), `delete` (optional; without it, `alt` deletes; opens the settings on the main screen, where `alt` then searches) and `alt` (customize; held with Start for 5 seconds,
 the pause menu, for which Select goes before the others), and if needed `up`, `down`, `left`, `right`. `scroll up` and `scroll down`, by default the right stick,
 move a text that is beside a list; on gamepads without them, `alt` is held and `up` and `down` do it. The first of each is the one shown.
 

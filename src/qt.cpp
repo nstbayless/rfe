@@ -1274,6 +1274,8 @@ private:
         remove->setToolTip(T("The file on the server is not affected"));
         unkeep->setToolTip(T("May be removed when the cache is full"));
         QJsonArray all;
+        /* Of save data and manuals there may be no other copy. */
+        auto isOwn = [&] { return parts->indexOfTopLevelItem(parts->currentItem()) > 1; };
         auto fill = [&](int part) {
             games->clear();
             QJsonObject o = all[part].toObject();
@@ -1282,10 +1284,14 @@ private:
             for (const QJsonValue &v : o["games"].toArray()) {
                 auto *item = new QTreeWidgetItem(games, {v["name"].toString(), v["about"].toString(), v["size"].toString()});
                 item->setData(0, Qt::UserRole, v["file"].toString());
+                item->setData(0, Qt::UserRole + 1, v["files"].toString());
+                item->setToolTip(0, v["files"].toString());
                 item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
             }
             games->setVisible(lists);
             remove->setVisible(lists);
+            remove->setText(part > 1 ? T("Delete...") : T("Delete Copy"));
+            remove->setToolTip(part > 1 ? "" : T("The file on the server is not affected"));
             unkeep->setVisible(lists && part == 1);
             bar->select(part);
         };
@@ -1314,7 +1320,11 @@ private:
         connect(parts, &QTreeWidget::currentItemChanged, &d, [&](QTreeWidgetItem *now) { if (now) fill(parts->indexOfTopLevelItem(now)); });
         bar->clicked = [&](int part) { parts->setCurrentItem(parts->topLevelItem(part)); };
         auto act = [&](bool keepsNoLonger) {
-            QStringList problems;
+            QStringList problems, files;
+            for (QTreeWidgetItem *item : games->selectedItems())
+                files << item->data(0, Qt::UserRole + 1).toString();
+            if (isOwn() && QMessageBox::question(&d, T("Disk Usage"), QString(T("Delete permanently?")) + "\n\n" + files.join('\n'), QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                return;
             for (QTreeWidgetItem *item : games->selectedItems())
                 if (char *problem = rfe_disk_remove(item->data(0, Qt::UserRole).toString().toLatin1(), keepsNoLonger)) {
                     problems << item->text(0) + ": " + QString::fromUtf8(problem);
@@ -1327,7 +1337,9 @@ private:
         connect(remove, &QPushButton::clicked, &d, [&] { act(false); });
         connect(unkeep, &QPushButton::clicked, &d, [&] { act(true); });
         auto enable = [&] {
-            remove->setEnabled(!games->selectedItems().isEmpty());
+            auto chosen = games->selectedItems();
+            /* Folders of cores hold more than saves. */
+            remove->setEnabled(!chosen.isEmpty() && std::none_of(chosen.begin(), chosen.end(), [](QTreeWidgetItem *i) { return i->data(0, Qt::UserRole).toString().isEmpty(); }));
             unkeep->setEnabled(remove->isEnabled());
         };
         connect(games, &QTreeWidget::itemSelectionChanged, &d, enable);
@@ -1670,7 +1682,8 @@ public:
         unplug->setCurrentIndex(std::max(0, unplug->findData(before["unplug"].toString())));
         unplug->setToolTip(T("Single Player: when no player's gamepad remains"));
         form->addRow(T("On gamepad disconnect:"), unplug);
-        form = tab("RetroAchievements");
+        form = tab(T("Integrations"));
+        form->addRow(new QLabel("<b>RetroAchievements</b>"));
         auto *enabled = check("achievements", T("Achievements"), T("Unlock achievements while playing"));
         auto *account = new QLabel;
         auto *sign = new QPushButton;
@@ -1698,7 +1711,7 @@ public:
             box->setEnabled(enabled->isChecked());
             connect(enabled, &QCheckBox::toggled, box, &QWidget::setEnabled);
         }
-        form = tab(T("Integrations"));
+        form->addRow(new QLabel(QString("<b>%1</b>").arg(T("API keys"))));
         auto secret = [&](const char *key, const char *name, const char *from) {
             auto *edit = new QLineEdit(before[key].toString());
             edit->setMinimumWidth(320);
@@ -1762,10 +1775,13 @@ MainWindow *window;
 
 QString str(const char *s) { return QString::fromUtf8(s); }
 
+bool heldBack = false; /* An older window is still there instead of this one, see cover.rs. */
+
 void showPage(QWidget *page)
 {
     window->pages->setCurrentWidget(page);
-    window->show();
+    if (!heldBack)
+        window->show();
 }
 
 } // namespace
@@ -2093,6 +2109,14 @@ int rfq_answer()
     return a;
 }
 
+void rfq_hold_back() { heldBack = true; }
+
+void rfq_reveal()
+{
+    heldBack = false;
+    window->show();
+}
+
 /* Something else that can be done during a download; empty: nothing. Until the page is left */
 void rfq_offer(const char *what)
 {
@@ -2152,6 +2176,7 @@ bool rfq_view_open(const char *title, float aspect, int api, int major, int mino
         window->resize(int(height * aspect), int(height) + window->menuBar()->sizeHint().height());
     }
     window->setWindowTitle(str(title));
+    heldBack = false;
     showPage(window->container);
     window->container->setFocus();
     /* Contexts can be used once the window is there. */
@@ -2237,7 +2262,8 @@ void rfq_menu_size(uint32_t *width, uint32_t *height)
 {
     if (!window->isVisible())
         showPage(window->menu);
-    QSizeF s = QSizeF(window->menu->size()) * window->menu->devicePixelRatio();
+    /* Nothing is laid out before it is shown, but the menu will be all there is. */
+    QSizeF s = QSizeF(heldBack ? window->size() : window->menu->size()) * window->menu->devicePixelRatio();
     *width = qMax(1, qRound(s.width()));
     *height = qMax(1, qRound(s.height()));
 }

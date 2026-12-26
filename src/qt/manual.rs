@@ -223,6 +223,10 @@ impl Qt {
                         book.zoom();
                         true
                     }
+                    Action::Back if book.is_zoomed() => {
+                        book.zoom();
+                        true
+                    }
                     Action::Back => {
                         over = true;
                         break;
