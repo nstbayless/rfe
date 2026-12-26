@@ -61,6 +61,27 @@ fn scheme(name: &str) -> Option<Scheme> {
     }
 }
 
+/// What the user knows the games folder on a server by that a file is in: its host, or the name of a mounted one, and
+/// as much of its path as it takes to tell it from their other `folders`
+pub fn name_of(folders: &[std::path::PathBuf], file: &Path) -> String {
+    // The most to say is after the least.
+    let names = |folder: &Path| -> Vec<String> {
+        let address = Address::of(folder);
+        let path = address.as_ref().map_or_else(|| folder.to_string_lossy().into_owned(), |a| a.path.clone());
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        match address.filter(|a| a.scheme != Scheme::File) {
+            Some(a) => (0..=parts.len()).map(|n| [&[a.host.as_str()], &parts[..n]].concat().join("/")).collect(),
+            None => (1..=parts.len()).map(|n| parts[parts.len() - n..].join("/")).collect(),
+        }
+    };
+    let own = folders.iter().filter(|f| file.starts_with(f)).max_by_key(|f| f.as_os_str().len());
+    let own = own.map(|f| f.as_path()).or_else(|| file.parent()).unwrap_or(file);
+    let others: Vec<Vec<String>> = folders.iter().filter(|f| *f != own).map(|f| names(f)).collect();
+    let is_clear = |n: usize, name: &String| !others.iter().any(|o| o.get(n).or(o.last()) == Some(name));
+    let all = names(own);
+    all.iter().enumerate().find(|(n, name)| is_clear(*n, name)).map_or_else(|| own.to_string_lossy().into_owned(), |(_, name)| name.clone())
+}
+
 /// Could a server's file have this name here? Nothing may get out of the folder it is put into.
 fn is_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains('/') && !name.chars().any(char::is_control) && name.len() <= 255
@@ -1063,6 +1084,17 @@ pub mod tests {
             sink(data);
             Ok(())
         }
+    }
+
+    #[test]
+    fn names_of_servers() {
+        let folders: Vec<std::path::PathBuf> = ["ftp://a.example/snes", "ftp://b.example/roms/snes", "ftp://b.example/roms/nes", "file:///mnt/one/games", "file:///mnt/two/games", "file:///mnt/disk", "/home/me/roms", "ftp://c.example/x", "sftp://c.example/x"].iter().map(|f| f.into()).collect();
+        let name = |file: &str| name_of(&folders, Path::new(file));
+        assert_eq!(name("ftp://a.example/snes/x/G.sfc"), "a.example");
+        assert_eq!(name("ftp://b.example/roms/nes/G.nes"), "b.example/roms/nes");
+        assert_eq!((name("file:///mnt/two/games/G.nes"), name("file:///mnt/disk/G.nes")), ("two/games".into(), "disk".into()));
+        // Not in one of them, and no telling them apart by that
+        assert_eq!((name("ftp://d.example/y/G.nes"), name("sftp://c.example/x/G.nes")), ("d.example".into(), "sftp://c.example/x".into()));
     }
 
     #[test]

@@ -62,7 +62,7 @@ pkg-config = "0.3"
 
 # Keeps target/ small: crash traces still have rfe's line numbers, but not its libraries'.
 [profile.dev]
-opt-level = 1
+opt-level = 3
 debug = "line-tables-only"
 incremental = false
 

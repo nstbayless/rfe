@@ -41,6 +41,7 @@ mod qt;
 mod remote;
 mod scheme;
 mod sdl;
+mod saves;
 mod secrets;
 mod settings;
 mod setup;
@@ -166,7 +167,7 @@ fn main() -> ExitCode {
             use std::os::unix::process::CommandExt;
             let e = std::env::current_exe().map(|exe| {
                 let mut command = std::process::Command::new(exe);
-                command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM);
+                command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM).env_remove(STATE);
                 command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
                 if library::is_unfinished() {
                     command.env(library::SCANNING, "1");
@@ -180,6 +181,9 @@ fn main() -> ExitCode {
                     Next::Play(rom, from_home, how) => {
                         if !how.is_empty() {
                             command.env(HOW, how);
+                        }
+                        if let Some(state) = saves::LOAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            command.env(STATE, state);
                         }
                         if from_home {
                             command.env(FROM_HOME, "1");
@@ -209,6 +213,8 @@ const PROBLEM: &str = "RFE_PROBLEM";
 /// How a game from a server is to be played: `AS_IS`, or `STREAM` and its system. Otherwise its newest version is
 /// fetched first.
 const HOW: &str = "RFE_HOW";
+/// The save state to start with: a file in the folder of its core
+const STATE: &str = "RFE_STATE";
 pub const AS_IS: &str = "as is";
 pub const STREAM: &str = "stream:";
 
@@ -304,12 +310,16 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
     let mut failed: Vec<&str> = Vec::new();
     let mut problem = String::new();
     let mut choose = false;
+    // It only works with its own core.
+    let mut state = std::env::var_os(STATE).map(PathBuf::from).filter(|s| s.is_file());
+    let its_core = state.as_ref().and_then(|s| known.iter().find(|c| s.parent().is_some_and(|p| p.ends_with(c.id)) && dirs.core_path(c).exists()));
     let settings = settings::Settings::new(dirs.settings.clone());
     let key = settings::game_key(&system.id, rom);
     let file = rom.file_name().unwrap_or_default().to_string_lossy();
     let title = format!("{file}\n{}", system.name);
     'core: loop {
         let installed = cores::for_game(&settings, &system.id, &key, |c| !failed.contains(&c.id) && dirs.core_path(c).exists());
+        let installed = its_core.filter(|_| state.is_some()).or(installed);
         let core = match installed.filter(|_| problem.is_empty() && !std::mem::take(&mut choose)) {
             Some(core) => core,
             None => {
@@ -356,7 +366,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
             }
         }
         stream::settle(dirs, settings.cache_limits());
-        match game::play(ui, core, rom, &system.id, dirs) {
+        match game::play(ui, core, rom, &system.id, dirs, state.take().filter(|_| its_core.is_some_and(|c| c.id == core.id))) {
             Ok(game::Outcome::Quit) => return Ok(None),
             Ok(game::Outcome::Open(path)) => return Ok(Some(path)),
             Err(e) => {

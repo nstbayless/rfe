@@ -36,6 +36,8 @@ mod achievements;
 mod hack_pages;
 #[path = "qt/manual.rs"]
 mod manual;
+#[path = "qt/saves.rs"]
+mod save_pages;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -133,6 +135,7 @@ extern "C" {
         names: *const *const c_char, notes: *const *const c_char, glyphs: *const *const c_char, button: *const c_char,
     );
     fn rfq_open_file(path: *const c_char);
+    fn rfq_text(title: *const c_char, text: *const c_char);
     fn rfq_open_bios_folder();
     fn rfq_mono(on: bool);
     fn rfq_rename(line: *const c_char);
@@ -250,6 +253,10 @@ pub struct Qt {
     /// The games with several files, and which of these the user has picked
     copies: crate::library::Copies,
     picked: HashSet<PathBuf>,
+    /// Its page in big picture mode shows these.
+    picking: bool,
+    /// Alt on a gamepad while it is held, if there is a text to scroll with it, and whether it did
+    alt: Option<(u32, Source, bool)>,
     /// Games to be kept whose download was tried again since the last scan
     retried: HashSet<PathBuf>,
     /// How the game that was chosen is to be played, see main.rs
@@ -354,7 +361,16 @@ fn prompts(model: Model) -> Prompts {
     Prompts {
         accept: prompt(model, 0), back: prompt(model, 1), erase: delete(model), alt: prompt(model, 2), fine: prompt(model, 2), done: Some(button(ui.finish.first().copied().unwrap_or(Source::Button(Button::Start)))),
         shift: shift(model).map(button),
+        scroll: match ui.scroll[1].first() {
+            Some(way) => vec![scroll_stick(model, *way)],
+            None => vec![prompt(model, 2), button(ui.ways[1].first().copied().unwrap_or(Source::Button(Button::DPadDown)))],
+        },
     }
+}
+
+/// As a whole, not only one of its directions
+fn scroll_stick(model: Model, way: Source) -> Glyph {
+    glyphs::host(model, way, "")
 }
 
 impl Qt {
@@ -394,7 +410,7 @@ impl Qt {
         }
         *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
         Ok(Qt {
-            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), picked: HashSet::new(), retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
@@ -439,6 +455,58 @@ impl Qt {
         }
     }
 
+    /// While there is a text to scroll, Alt counts when it is released, unless directions scrolled with it meanwhile.
+    /// True: that is all this does.
+    fn scrolls(&mut self, id: u32, source: Source) -> bool {
+        if !self.menu.as_ref().is_some_and(Menu::has_long_text) {
+            return false;
+        }
+        let Some(ui) = self.pads.host(id).map(|h| mappings::ui(h.model)) else { return false };
+        if ui.alt.contains(&source) {
+            self.alt = Some((id, source, false));
+            return true;
+        }
+        let only = self.menu.as_ref().is_some_and(Menu::is_only_text);
+        (only || self.alt.is_some_and(|a| a.0 == id)) && ui.ways[..2].iter().flatten().any(|s| *s == source)
+    }
+
+    /// Which way a long text is moved by whoever does. Alt, if it was released and nothing else was done with it
+    fn scroll_text(&mut self) -> Option<Action> {
+        if self.mode != Mode::Menu || !self.menu.as_ref().is_some_and(Menu::has_long_text) {
+            self.alt = None;
+            return None;
+        }
+        let mut way = 0.0;
+        let only = self.menu.as_ref().is_some_and(Menu::is_only_text);
+        let down = |pads: &Pads, id: u32, of: &[Source]| of.iter().any(|s| pads.is_down(id, *s)) as i32;
+        for host in self.pads.hosts() {
+            let ui = mappings::ui(host.model);
+            let mut by = down(&self.pads, host.id, &ui.scroll[1]) - down(&self.pads, host.id, &ui.scroll[0]);
+            let ways = down(&self.pads, host.id, &ui.ways[1]) - down(&self.pads, host.id, &ui.ways[0]);
+            let mut alt = self.alt.as_mut().filter(|a| a.0 == host.id);
+            if ways != 0 && (only || alt.is_some()) {
+                (by, self.held) = (ways, None);
+                alt.iter_mut().for_each(|a| a.2 = true);
+            }
+            if by != 0 {
+                way = by as f64;
+            }
+        }
+        if only || unsafe { rfq_menu_alt() } {
+            // Up, then down
+            match unsafe { rfq_menu_held() } {
+                0 => way = -1.0,
+                1 => way = 1.0,
+                _ => {}
+            }
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.hold_text(way);
+        }
+        let (_, _, used) = self.alt.take_if(|a| !self.pads.is_down(a.0, a.1))?;
+        (!used).then_some(Action::Alt)
+    }
+
     /// Lets a direction that is held count again and again.
     fn repeat(&mut self, actions: &mut Vec<Action>) {
         let down = self.held.as_ref().is_some_and(|h| match h.by {
@@ -472,7 +540,17 @@ impl Qt {
         let (mut what, mut x, mut y) = (0, 0, 0);
         let mut actions = pressed;
         let mut typed = false;
+        actions.extend(self.scroll_text());
+        let scrolling = self.menu.as_ref().is_some_and(Menu::has_long_text) && self.mode == Mode::Menu;
         while unsafe { rfq_menu_input(&mut what, &mut x, &mut y) } {
+            // The mouse's wheel, and Alt with an arrow
+            if what == 11 {
+                self.menu.iter_mut().filter(|_| scrolling).for_each(|m| m.move_text(x as f64));
+                continue;
+            }
+            if scrolling && (0..2).contains(&what) && (unsafe { rfq_menu_alt() } || self.menu.as_ref().is_some_and(Menu::is_only_text)) {
+                continue;
+            }
             actions.push([
                 Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
                 Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase, Action::Release,
@@ -1328,6 +1406,9 @@ impl Ui for Qt {
             quit |= event == Event::Quit;
             let Some((id, source)) = self.pads.event(&event) else { continue };
             self.used(id);
+            if self.mode == Mode::Menu && self.scrolls(id, source) {
+                continue;
+            }
             if let Some(way) = self.pads.host(id).and_then(|h| action(h.model, source)).filter(is_way) {
                 self.held = Some(Held::new(Some((id, source)), way));
             }

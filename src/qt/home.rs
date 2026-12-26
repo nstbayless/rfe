@@ -2,7 +2,7 @@
 use crate::disk;
 use crate::look;
 use crate::remote;
-use crate::library::{edited, file_names, merged, Copies};
+use crate::library::{edited, file_names, standing_for, merged, Copies};
 use crate::warm::{Whereabouts, Warm, MIB};
 use super::achievements::Ra;
 use super::game_page::{Done, Download, What};
@@ -287,8 +287,19 @@ impl Qt {
                 said = (status, nothing);
             }
             let e = self.poll();
-            if e.quit || e.open.is_some() {
-                return e.open;
+            if e.quit {
+                return None;
+            }
+            if let Some(path) = e.open {
+                let game = games.iter().find(|g| g.path == path).cloned();
+                if game.is_none_or(|g| self.has_core(dirs, &g)) {
+                    return Some(path);
+                }
+                if self.closing {
+                    return None;
+                }
+                unsafe { rfq_library_show(c("").as_ptr()) };
+                continue;
             }
             if let Some((what, path)) = self.wants_done.take() {
                 let Some(raw) = games.iter().find(|g| g.path == path).cloned() else { continue };
@@ -449,13 +460,20 @@ impl Qt {
             }
             let mut result = None;
             for action in actions {
+                let on_page = self.home.as_ref().is_some_and(Home::is_on_page);
                 let outcome = self.home.as_mut().map_or(Outcome::Nothing, |h| h.handle(action));
                 let Some(menu) = &self.menu else { continue };
                 match outcome {
                     Outcome::Nothing => {}
                     Outcome::Moved => menu.cursor_sound(),
                     Outcome::Opened | Outcome::Updated => menu.confirm_sound(),
-                    Outcome::Closed => menu.cancel_sound(),
+                    Outcome::Closed => {
+                        menu.cancel_sound();
+                        if on_page {
+                            result = Some(outcome);
+                            break;
+                        }
+                    }
                     Outcome::Chosen | Outcome::Line(_) | Outcome::Settings => {
                         menu.confirm_sound();
                         result = Some(outcome);
@@ -465,28 +483,49 @@ impl Qt {
             }
             match result {
                 Some(Outcome::Chosen) => {
-                    let entry = self.home.as_ref().and_then(Home::selected).cloned();
-                    if let Some((entry, copies)) = entry.and_then(|e| Some((e.clone(), self.copies.get(&e.path)?.clone()))) {
+                    self.picking = self.copies_of_selected().is_some();
+                    self.show_game_page(dirs);
+                    self.point_at_copy();
+                }
+                Some(Outcome::Closed) => {
+                    // From a game's page to its files
+                    if !self.picking && self.copies_of_selected().is_some() {
+                        self.picking = true;
+                        self.show_game_page(dirs);
+                        self.point_at_copy();
+                    }
+                }
+                Some(Outcome::Line(n)) if self.picking => {
+                    let Some((entry, copies)) = self.copies_of_selected() else { continue };
+                    let Some(picked) = copies.get(n).map(|c| standing_for(c, &copies)) else { continue };
+                    self.picking = false;
+                    if picked.path != entry.path {
+                        copies.iter().for_each(|c| { self.picked.remove(&c.path); });
+                        self.copies.remove(&entry.path);
+                        self.copies.insert(picked.path.clone(), copies);
+                        self.home.iter_mut().for_each(|h| h.replace(&entry.path, picked.clone()));
+                    }
+                    self.picked.insert(picked.path);
+                    self.show_game_page(dirs);
+                    self.home.iter_mut().for_each(|h| h.point_at_line(0));
+                }
+                Some(Outcome::Line(n)) => {
+                    let Some(entry) = self.home.as_ref().and_then(Home::selected).cloned() else { continue };
+                    let Some(what) = self.game_lines(dirs, &entry).get(n).map(|l| l.0) else { continue };
+                    if matches!(what, What::Launch | What::LaunchOld) && self.core_of(dirs, &entry).is_none() {
                         self.mode = Mode::Menu;
-                        let picked = self.over_home(|qt| qt.pick_copy(&entry, &copies));
+                        let ready = self.over_home(|qt| qt.has_core(dirs, &entry));
                         self.mode = Mode::Home;
                         self.forget_presses();
                         if self.closing {
                             break None;
                         }
                         self.home.iter_mut().for_each(|h| h.show_again());
-                        let Some(picked) = picked else { continue };
-                        copies.iter().for_each(|c| { self.picked.remove(&c.path); });
-                        self.picked.insert(picked.path.clone());
-                        self.copies.remove(&entry.path);
-                        self.copies.insert(picked.path.clone(), copies);
-                        self.home.iter_mut().for_each(|h| h.replace(&entry.path, picked.clone()));
+                        self.show_game_page(dirs);
+                        if !ready {
+                            continue;
+                        }
                     }
-                    self.show_game_page(dirs);
-                }
-                Some(Outcome::Line(n)) => {
-                    let Some(entry) = self.home.as_ref().and_then(Home::selected).cloned() else { continue };
-                    let Some(what) = self.game_lines(dirs, &entry).get(n).map(|l| l.0) else { continue };
                     if what == What::Launch {
                         if Warm::new(dirs, 0).is_here(&entry.path) && !crate::updates::is_outdated(dirs, &entry.path) {
                             break Some(entry.path);
@@ -535,6 +574,9 @@ impl Qt {
                     self.forget_presses();
                     if self.closing {
                         break None;
+                    }
+                    if matches!(result, Ok(Done::Launch)) {
+                        break Some(entry.path);
                     }
                     if let Some(home) = &mut self.home {
                         match &result {
@@ -607,16 +649,31 @@ impl Qt {
     }
 
     /// How far the search is, until it is over, cancelled, or sent to the background. False: rfe should close.
-    /// Which file of a game is meant. None: the user went back.
-    fn pick_copy(&mut self, game: &Entry, copies: &[Entry]) -> Option<Entry> {
-        let title = format!("{}\n{}", game.tags.title, t!("Select a ROM"));
-        let lines: Vec<crate::home::Line> = file_names(copies).into_iter().zip(copies).map(|(name, e)| {
-            let hash = e.sha1.as_ref().map_or(String::new(), |s| format!("\nSHA-1 {s}"));
-            crate::home::Line { name, note: format!("{}{hash}", e.path.display()), ..Default::default() }
-        }).collect();
-        let at = copies.iter().position(|c| c.path == game.path).unwrap_or(0);
-        let (n, _) = self.pick_at(&title, "", "", &lines, at, false)?;
-        copies.get(n).cloned()
+    /// The selected game, and its files if it has several
+    fn copies_of_selected(&self) -> Option<(Entry, Vec<Entry>)> {
+        let entry = self.home.as_ref()?.selected()?;
+        Some((entry.clone(), self.copies.get(&entry.path)?.clone()))
+    }
+
+    fn point_at_copy(&mut self) {
+        let Some((entry, copies)) = self.copies_of_selected().filter(|_| self.picking) else { return };
+        let at = copies.iter().position(|c| c.path == entry.path).unwrap_or(0);
+        self.home.iter_mut().for_each(|h| h.point_at_line(at));
+    }
+
+    /// The first part of the page of a game with several files: which one is meant
+    pub(super) fn copy_lines(&mut self) -> Option<Vec<crate::home::Line>> {
+        if !self.picking {
+            return None;
+        }
+        let copies = self.copies_of_selected().map(|c| c.1);
+        // A search may have left only one.
+        self.picking = copies.is_some();
+        let copies = copies?;
+        Some(file_names(&copies).into_iter().zip(&copies).map(|(name, e)| {
+            let release = if e.release.is_empty() { String::new() } else { format!(" ({})", e.release) };
+            crate::home::Line { name, note: format!("{}\n{}{release}", t!("Select a ROM"), e.tags.title), path: e.path.display().to_string(), ..Default::default() }
+        }).collect())
     }
 
     fn show_scan(&mut self, library: &Library) -> bool {

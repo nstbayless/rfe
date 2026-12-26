@@ -62,7 +62,8 @@ pub trait Game {
     fn core(&self) -> &str;
     /// When each slot was saved, if it was
     fn states(&self) -> Vec<Option<SystemTime>>;
-    fn save_state(&mut self, slot: usize) -> Result<(), String>;
+    /// `picture`: what is seen, as a PNG
+    fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String>;
     fn load_state(&mut self, slot: usize) -> Result<(), String>;
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);

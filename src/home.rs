@@ -54,6 +54,8 @@ const LINES: f64 = 0.68;
 const LINE: f64 = 0.06;
 /// The window around them, above the first and below the last
 const AROUND: f64 = 0.016;
+/// Of more lines than this, those around the selected one are seen.
+const SEEN: usize = 11;
 /// The bar for the download of the game on the page, with what is around it
 const PART: f64 = 0.035;
 /// The bar at the bottom
@@ -167,6 +169,8 @@ pub struct Line {
     pub note: String,
     /// Left and right change the value, as choosing it does.
     pub turns: bool,
+    /// The file that it is about, if that is not the selected game's
+    pub path: String,
 }
 
 struct Job {
@@ -668,6 +672,15 @@ impl Home {
         self.copy = None;
     }
 
+    /// Of the page, in sight
+    fn first_line(&self) -> usize {
+        self.line.saturating_sub(SEEN / 2).min(self.lines.len().saturating_sub(SEEN))
+    }
+
+    pub fn point_at_line(&mut self, line: usize) {
+        self.line = line.min(self.lines.len().saturating_sub(1));
+    }
+
     fn act_on_page(&mut self, action: Action) -> Outcome {
         let count = self.lines.len();
         let under = |x: i32, y: i32, places: &[(f64, f64, f64, f64)]| {
@@ -679,9 +692,10 @@ impl Home {
             Action::Up => self.line = (self.line + count - 1) % count.max(1),
             Action::Down => self.line = (self.line + 1) % count.max(1),
             Action::Accept | Action::Done if count > 0 => return Outcome::Line(self.line),
-            Action::Hover(x, y) => self.line = under(x as i32, y as i32, &self.places).unwrap_or(self.line),
+            Action::Hover(x, y) => self.line = under(x as i32, y as i32, &self.places).map_or(self.line, |n| self.first_line() + n),
             Action::Click(x, y) => {
                 if let Some(line) = under(x as i32, y as i32, &self.places) {
+                    let line = self.first_line() + line;
                     self.line = line;
                     return Outcome::Line(line);
                 }
@@ -1116,12 +1130,12 @@ impl Home {
         self.painter.prefer(&missing);
         if slide > 0.0 {
             let width = wide - LINES - PAGE;
-            let count = self.lines.len() as f64;
+            let (first, count) = (self.first_line(), self.lines.len().min(SEEN) as f64);
             let high = count * LINE + 2.0 * AROUND;
             let (top, left) = (MIDDLE - high / 2.0, LINES + (1.0 - slide) * 0.12);
             let mut html = String::from(r#"<div class="options"><div class="mako-window"><div class="mako-list">"#);
-            for (i, line) in self.lines.iter().enumerate() {
-                let selected = if i == self.line { " data-highlighted" } else { "" };
+            for (i, line) in self.lines.iter().skip(first).take(SEEN).enumerate() {
+                let selected = if first + i == self.line { " data-highlighted" } else { "" };
                 html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span>{}<span class="value">{}</span></div>"#, menu::escape(&line.name), if line.count > 0 { menu::count(line.count) } else { String::new() }, if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
                 self.places.push((left * height, (top + AROUND + i as f64 * LINE) * height, width * height, LINE * height));
             }
@@ -1136,7 +1150,10 @@ impl Home {
                 below += PART;
             }
             fading |= self.put(Key::Note, left * height, below * height, slide);
-            let path = self.selected().map_or(String::new(), |e| menu::escape(&e.path.to_string_lossy()));
+            let path = match self.lines.get(self.line) {
+                Some(line) if !line.path.is_empty() => menu::escape(&line.path),
+                _ => self.selected().map_or(String::new(), |e| menu::escape(&e.path.to_string_lossy())),
+            };
             self.ask_for_words(Key::Path, format!(r#"<div class="path"><div>{path}</div></div>"#), (wide, 0.075));
             fading |= self.put(Key::Path, 0.0, 0.85 * height, slide);
         }

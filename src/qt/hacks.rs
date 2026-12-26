@@ -60,7 +60,7 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// The game's file, if it is on this machine
-fn file_of(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
+pub(super) fn file_of(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
     let warm = Warm::new(dirs, 0);
     if is_remote(path) { warm.places(path).find(|p| warm.is_here(path) && p.is_file()) } else { Some(path.to_path_buf()) }
 }
@@ -258,7 +258,7 @@ impl Qt {
                 wanted.entry(hack.id.clone()).or_insert_with(|| hacks::wanted(hack, there));
             }
             let fits = |h: &Hack| !h.bps || wanted.get(&h.id).copied().flatten().zip(sums.as_ref()).is_none_or(|(w, s)| s.fits(w));
-            text.push(if all.is_empty() { t!("No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)") } else if all.iter().any(|h| h.bps) { t!("Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game.") } else { t!("Applied from top to bottom. Saves are shared with the unpatched game.") }.into());
+            text.push(if all.is_empty() { t!("No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)") } else if all.iter().any(|h| h.bps) { t!("Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Each patch set has its own saves.") } else { t!("Applied from top to bottom. Each patch set has its own saves.") }.into());
             let place = own.display().to_string();
             let known: Vec<String> = all.iter().map(|h| h.id.clone()).collect();
             let settings = self.settings.clone();
@@ -268,7 +268,9 @@ impl Qt {
             };
             let rows = hacks::rows(&all);
             let folder = |of: &str| if folders.len() > 1 { of.to_string() } else { of.split_once('/').map_or(String::new(), |f| f.1.into()) };
+            let server_name = self.server_name(rom);
             let lines = rows.iter().map(|row| match *row {
+                Row::Text(i, n) => (format!("{INDENT}{}", all[i].texts[n]), String::new(), None, false),
                 Row::Pack(i) => {
                     let (place, name) = all[i].pack().and_then(|p| p.rsplit_once('/')).unwrap_or_default();
                     (name.to_string(), folder(place), None, false)
@@ -279,7 +281,7 @@ impl Qt {
                         return (format!("{INDENT}{inside}"), String::new(), Some(h.on), false);
                     }
                     let mut note: Vec<String> = Some(folder(h.folder())).filter(|f| !f.is_empty()).into_iter().collect();
-                    note.extend(h.file.is_none().then(|| t!("on the server").into()));
+                    note.extend(h.file.is_none().then(|| t!("on {server}", server = server_name)));
                     (h.name().to_string(), note.join(" - "), Some(h.on), false)
                 }
             }).collect();
@@ -306,6 +308,19 @@ impl Qt {
                     }
                     Some(Did::Switch(row)) if row < rows.len() => {
                         at = row;
+                        if let Row::Text(i, n) = rows[row] {
+                            problem = match hacks::text(&all[i], n) {
+                                Ok(text) => {
+                                    self.show_text(&format!("{}\n{}", all[i].name(), all[i].texts[n]), &text);
+                                    String::new()
+                                }
+                                Err(e) => e,
+                            };
+                            if self.closing {
+                                return Ok(());
+                            }
+                            break;
+                        }
                         let Row::Hack(n) = rows[row] else { continue };
                         if !all[n].on && !fits(&all[n]) {
                             self.mark(&page, row, false);
@@ -392,7 +407,7 @@ impl Qt {
         };
         let Some(mut connected) = connected else { return Ok(()) };
         let (dirs, hack) = (dirs.clone(), hack.clone());
-        let title = t!("Downloading {name}", name = hack.name());
+        let title = t!("Downloading {name} from {server}", name = hack.name(), server = self.server_name(&game.path));
         let done = self.wait(&title, &Arc::default(), move || {
             let result = hacks::bring(&mut *connected, &dirs, &hack);
             (connected, result)
@@ -493,11 +508,19 @@ impl Qt {
         });
         let Some(loaded) = loaded else { return Ok(None) };
         let (details, fits) = loaded?;
-        let text = about(&details, fits);
+        // The desktop window has another one for all of it.
+        let text = about(&details, fits, if self.menu.is_some() { 30_000 } else { 420 });
         let head = format!("{}\nRomhack Plaza", details.title);
-        let lines = [Line { name: t!("Download").into(), ..Default::default() }];
-        if self.pick_at(&head, &text, "", &lines, 0, false).is_none() {
-            return Ok(None);
+        let mut lines = vec![Line { name: t!("Download").into(), ..Default::default() }];
+        if self.menu.is_none() && details.description.chars().count() > 420 {
+            lines.push(Line { name: t!("Description...").into(), ..Default::default() });
+        }
+        loop {
+            match self.pick_at(&head, &text, "", &lines, 0, false) {
+                None => return Ok(None),
+                Some((0, _)) => break,
+                Some(_) => self.show_text(&head, &details.description),
+            }
         }
         let client = plaza.clone();
         let Some(files) = self.wait(t!("Loading details..."), &Arc::default(), move || client.files(id)) else { return Ok(None) };
@@ -515,9 +538,9 @@ impl Qt {
         };
         let progress = Arc::new(Progress::default());
         let (client, wanted, p) = (plaza.clone(), file.clone(), progress.clone());
-        let Some(data) = self.wait(&t!("Downloading {name}", name = file.name), &progress, move || client.download(&wanted, &p)) else { return Ok(None) };
+        let Some(data) = self.wait(&t!("Downloading {name} from {server}", name = file.name, server = "Romhack Plaza"), &progress, move || client.download(&wanted, &p)) else { return Ok(None) };
         let (system, rom) = (game.system.as_str(), game.path.as_path());
-        let new = hacks::unpack(dirs, rom, &details.title, &file.name, &data?)?;
+        let new = hacks::add(dirs, rom, &details.title, &file.name, &data?)?;
         let one = new.len() == 1;
         if one {
             let mut all = hacks::all(&self.settings, dirs, system, rom, &[]);
@@ -530,6 +553,27 @@ impl Qt {
             hacks::save(&self.settings, system, rom, &all)?;
         }
         Ok(Some(if one { t!("Downloaded and enabled: {name}", name = details.title) } else { t!("Downloaded {n} patches. Enable the one to use.", n = new.len()) }))
+    }
+
+    /// Something to read, until the user goes back
+    fn show_text(&mut self, title: &str, text: &str) {
+        let Some(menu) = &mut self.menu else {
+            unsafe { rfq_text(c(title).as_ptr(), c(text).as_ptr()) };
+            return;
+        };
+        self.answers.clear();
+        // Far more than a readme has
+        let end = text.char_indices().nth(60_000).map_or(text.len(), |i| i.0);
+        let (title, subtitle) = title.split_once('\n').unwrap_or((title, ""));
+        menu.show(&Page { title, subtitle, text: &text[..end], mono: true, ..Default::default() });
+        while !self.poll().quit && !matches!(self.answer(), Some(Answer::Back)) {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// What the server of a game is called for the user
+    pub(super) fn server_name(&self, rom: &Path) -> String {
+        crate::remote::name_of(&self.settings.folders(), rom)
     }
 
     fn show_cheats(&mut self, dirs: &Dirs, game: &Entry, kind: Device) -> Result<(), String> {
@@ -636,8 +680,8 @@ fn short(code: &str) -> String {
 }
 
 /// What there is to know before downloading a hack
-fn about(details: &Details, fits: Option<bool>) -> String {
-    const LONGEST: usize = 420;
+/// `longest`: how much of its description
+fn about(details: &Details, fits: Option<bool>, longest: usize) -> String {
     let mut lines = Vec::new();
     let facts = [details.authors.join(", "), details.version.clone(), details.released.clone(), details.status.clone(), details.languages.join(", ")];
     lines.push(facts.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" - "));
@@ -647,7 +691,7 @@ fn about(details: &Details, fits: Option<bool>) -> String {
         (_, Some(false)) => t!("Checksum: different ROM required ({name})", name = details.hashes[0].0),
         (_, None) => t!("Checksum: not verified").into(),
     });
-    lines.push(match details.description.char_indices().nth(LONGEST) {
+    lines.push(match details.description.char_indices().nth(longest) {
         Some((at, _)) => format!("{}...", details.description[..at].trim_end()),
         None => details.description.clone(),
     });

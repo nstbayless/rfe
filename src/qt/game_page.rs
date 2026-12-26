@@ -28,11 +28,12 @@ pub enum What {
     LaunchOld,
     Hacks,
     Manual,
+    Saves,
 }
 
 impl What {
     pub fn of(number: c_int) -> Option<What> {
-        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks, What::Manual].into_iter().find(|w| *w as c_int == number)
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks, What::Manual, What::Saves].into_iter().find(|w| *w as c_int == number)
     }
 }
 
@@ -82,6 +83,17 @@ fn finish(dirs: &Dirs, settings: &Settings, fetch: fetches::Fetch, end: Result<(
     settings.set_wanted(&game, false)
 }
 
+/// The core that plays a game, for the desktop window's menu. For `rfe_free`; null if none is there
+#[no_mangle]
+extern "C" fn rfe_core_of(game: *const c_char) -> *mut c_char {
+    let path = Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(game) }.to_bytes()));
+    let core = crate::disk::state().and_then(|(dirs, games)| {
+        let game = games.iter().find(|g| g.path == path)?;
+        crate::cores::for_game(&Settings::new(dirs.settings.clone()), &game.system, &game_key(&game.system, path), |c| dirs.core_path(c).exists())
+    });
+    core.map_or(std::ptr::null_mut(), |core| c(core.name).into_raw())
+}
+
 impl Qt {
     /// The game that is about to be played: what is set for it alone counts now.
     pub fn plays(&mut self, key: String) {
@@ -129,9 +141,9 @@ impl Qt {
         if self.settings.achievements() && crate::achievements::covers(&game.system) {
             lines.push(line(What::Achievements, t!("Achievements..."), String::new(), t!("Progress and leaderboards")));
         }
-        let core = self.core_of(dirs, game).map_or(t!("Not set"), |c| c.name);
-        lines.push(line(What::Core, t!("Set Core"), core.into(), t!("Emulator core for this game")));
-        lines.push(line(What::Settings, t!("Settings"), String::new(), t!("Settings for this game only")));
+        let core = self.core_of(dirs, game);
+        lines.push(line(What::Core, if core.is_some() { t!("Core...") } else { t!("Set Core...") }, core.map_or(String::new(), |c| c.name.into()), t!("Emulator core for this game")));
+        lines.push(line(What::Settings, t!("Settings..."), String::new(), t!("Settings for this game only")));
         if crate::hacks::has_any(&game.system) {
             let mut hacks = line(What::Hacks, t!("Cheats, Hacks, & Patches..."), String::new(), t!("Romhacks, Game Genie, Action Replay"));
             let all = crate::hacks::all(&self.settings, dirs, &game.system, &game.path, &[]);
@@ -139,7 +151,10 @@ impl Qt {
             hacks.1.value = crate::hacks::applied(hacks.1.count, all.len());
             lines.push(hacks);
         }
-        lines.push(line(What::Manual, t!("Manual"), manual::count(dirs, &game.path), t!("PDF files and ScreenScraper")));
+        if let Some(saved) = save_pages::summary(crate::saves::count(dirs, &game.path)) {
+            lines.push(line(What::Saves, t!("Saved Data..."), saved, t!("Save data and save states of each patch set")));
+        }
+        lines.push(line(What::Manual, t!("Manual..."), manual::count(dirs, &game.path), t!("PDF files and ScreenScraper")));
         lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
@@ -149,7 +164,7 @@ impl Qt {
 
     pub(super) fn show_game_page(&mut self, dirs: &Dirs) {
         let Some(game) = self.home.as_ref().and_then(|h| h.selected()).cloned() else { return };
-        let lines = self.game_lines(dirs, &game).into_iter().map(|l| l.1).collect();
+        let lines = self.copy_lines().unwrap_or_else(|| self.game_lines(dirs, &game).into_iter().map(|l| l.1).collect());
         let part = self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()).map(|f| f.part());
         if let Some(home) = &mut self.home {
             home.show_lines(lines, part);
@@ -194,9 +209,10 @@ impl Qt {
             }
         };
         let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
+        let server = self.server_name(game);
         self.answers.clear();
         if let Some(menu) = &mut self.menu {
-            menu.show(&Page { title: &t!("Downloading {name}", name), progress: Some(fetch.part() * 100.0), background: Some(t!("download in background")), now, not_now, ..Default::default() });
+            menu.show(&Page { title: &t!("Downloading {name} from {server}", name, server), progress: Some(fetch.part() * 100.0), background: Some(t!("download in background")), now, not_now, ..Default::default() });
         }
         loop {
             if self.poll().quit {
@@ -222,7 +238,7 @@ impl Qt {
                 return finish(dirs, &self.settings, fetch, end).map(|()| Download::Done);
             }
             if let Some(menu) = self.menu.as_mut().filter(|_| fetch.total > 0) {
-                menu.progress(&t!("Downloading {name}: {done} of {total} MiB", name, done = format!("{:.1}", fetch.done as f64 / crate::warm::MIB), total = format!("{:.1}", fetch.total as f64 / crate::warm::MIB)), fetch.part() * 100.0);
+                menu.progress(&t!("Downloading {name} from {server}: {done} of {total} MiB", name, server, done = format!("{:.1}", fetch.done as f64 / crate::warm::MIB), total = format!("{:.1}", fetch.total as f64 / crate::warm::MIB)), fetch.part() * 100.0);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -304,6 +320,7 @@ impl Qt {
             What::Hacks => self.show_hacks(dirs, game).map(|()| Done::Nothing),
             What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
             What::Manual => self.show_manual(dirs, &self.title_of(game), &game.system, &game.path).map(|()| Done::Nothing),
+            What::Saves => self.show_saves(dirs, game),
             What::Edit => self.edit(dirs, game),
             What::Contents => self.show_contents(dirs, game).map(|()| Done::Nothing),
             What::Achievements => self.show_achievements_of(dirs, game).map(|()| Done::Nothing),
@@ -367,6 +384,16 @@ impl Qt {
         }
         self.fetching = fetches::all(dirs).into_iter().filter(|f| f.end.is_none()).collect();
         Ok(())
+    }
+
+    /// Before a game is played: one that has no core yet gets one here, not in the game's own process. False: the
+    /// user went back.
+    pub(super) fn has_core(&mut self, dirs: &Dirs, game: &Entry) -> bool {
+        let known = for_system(&game.system);
+        if known.is_empty() || self.core_of(dirs, game).is_some() {
+            return true;
+        }
+        self.pick_core(dirs, &self.title_of(game), "", String::new(), &known.iter().collect::<Vec<_>>(), "").is_some()
     }
 
     fn set_core(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {

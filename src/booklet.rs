@@ -10,15 +10,12 @@ use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-/// How long a page takes to turn, and when there is another one waiting
-const TURN: Duration = Duration::from_millis(720);
-const HASTE: Duration = Duration::from_millis(330);
-/// How fast the view gets to where it should be, in seconds
+/// How long the camera takes for most of its way, in seconds; so does the corner of a page that is turned
 const GLIDE: f32 = 0.11;
-/// The same while a page turns, to go along with it
-const FOLLOW: f32 = 0.2;
+/// The same for the rest of the page, behind its corner
+const TRAIL: f32 = 0.07;
 /// How much of the window's height a page has
 const FIT: f32 = 0.88;
 const ZOOM: f32 = 2.0;
@@ -170,26 +167,33 @@ struct Camera {
     scale: f32,
 }
 
-/// A page on its way over. Backwards it is the same, from its end to its start.
-#[derive(Clone, Copy)]
+/// A page that is turned. Its lower outer corner is drawn to where it is to lie, and the rest of it goes after the
+/// corner, most of all what is at the other end. Neither ever gets past where it is going.
 struct Turn {
     before: Spread,
     after: Spread,
     forward: bool,
-    start: Instant,
-    length: Duration,
+    /// From 0, among the later pages, to 1, on the early ones
+    corner: f32,
+    rest: f32,
 }
 
 impl Turn {
-    /// How far over it is
-    fn part(&self) -> f32 {
-        let t = (self.start.elapsed().as_secs_f32() / self.length.as_secs_f32()).min(1.0);
-        let t = t * t * (3.0 - 2.0 * t);
-        if self.forward { t } else { 1.0 - t }
+    fn new(before: Spread, after: Spread, forward: bool) -> Turn {
+        let at = if forward { 0.0 } else { 1.0 };
+        Turn { before, after, forward, corner: at, rest: at }
+    }
+
+    fn go_on(&mut self, seconds: f32) {
+        let part = |time: f32| 1.0 - (-seconds / time).exp();
+        let to = if self.forward { 1.0 } else { 0.0 };
+        self.corner += (to - self.corner) * part(GLIDE);
+        self.rest += (self.corner - self.rest) * part(TRAIL);
     }
 
     fn is_over(&self) -> bool {
-        self.start.elapsed() >= self.length
+        let to = if self.forward { 1.0 } else { 0.0 };
+        (self.corner - to).abs().max((self.rest - to).abs()) < 0.01
     }
 }
 
@@ -214,6 +218,7 @@ pub struct Booklet {
     at: usize,
     /// The page that is looked at is the later one of the two.
     late: bool,
+    /// Where two pages are open, both are looked at. This stays until it is changed.
     both: bool,
     zoomed: bool,
     pan: (f32, f32),
@@ -297,7 +302,6 @@ impl Booklet {
         (self.layout, self.spreads) = (layout, spreads(layout, &self.sizes, self.mirrored));
         self.at = self.spreads.iter().position(|s| s.early == Some(page) || s.late == Some(page)).unwrap_or(0);
         self.late = self.spreads[self.at].late == Some(page);
-        self.both &= self.spreads[self.at].is_pair();
         (self.turn, self.camera, self.pan, self.dirty) = (None, None, (0.0, 0.0), true);
     }
 
@@ -362,8 +366,8 @@ impl Booklet {
 
     fn leaf(&mut self, forward: bool) -> bool {
         let now = self.spreads[self.at];
-        if now.is_pair() && (self.both || self.late != forward) {
-            (self.both, self.late) = (false, forward);
+        if now.is_pair() && !self.both && self.late != forward {
+            self.late = forward;
             return true;
         }
         let next = if forward { self.at + 1 } else { self.at.wrapping_sub(1) };
@@ -372,9 +376,12 @@ impl Booklet {
         }
         let then = self.spreads[next];
         let (before, after) = if forward { (now, then) } else { (then, now) };
-        let length = if self.turn.is_some() { HASTE } else { TURN };
-        // Without anything on it, there is no page to turn.
-        self.turn = before.late.map(|_| Turn { before, after, forward, start: Instant::now(), length });
+        match &mut self.turn {
+            // The other way again, from where it is
+            Some(turn) if (turn.before, turn.after) == (before, after) => turn.forward = forward,
+            // Without anything on it, there is no page to turn.
+            turn => *turn = before.late.map(|_| Turn::new(before, after, forward)),
+        }
         self.at = next;
         self.late = if forward { then.early.is_none() } else { then.late.is_some() };
         self.dirty = true;
@@ -446,12 +453,13 @@ impl Booklet {
         let target = self.target();
         let mut new = std::mem::take(&mut self.dirty);
         let now = self.camera.unwrap_or(target);
-        let part = 1.0 - (-seconds / if self.turn.is_some() { FOLLOW } else { GLIDE }).exp();
+        let part = 1.0 - (-seconds / GLIDE).exp();
         let near = (now.x - target.x).abs() * target.scale < 0.4 && (now.y - target.y).abs() * target.scale < 0.4 && (now.scale - target.scale).abs() < 0.6;
         let next = if near { target } else { Camera { x: now.x + (target.x - now.x) * part, y: now.y + (target.y - now.y) * part, scale: now.scale + (target.scale - now.scale) * part } };
         new |= self.camera != Some(next);
         self.camera = Some(next);
-        if self.turn.is_some() {
+        if let Some(turn) = &mut self.turn {
+            turn.go_on(seconds);
             new = true;
             self.turn.take_if(|t| t.is_over());
         }
@@ -510,13 +518,13 @@ impl Booklet {
         let (early, late, leaf) = match &self.turn {
             None => (now.early, now.late, None),
             Some(t) => {
-                let part = t.part();
+                let part = (t.corner + t.rest) / 2.0;
                 let (front, back) = (self.sheet(t.before.late), self.sheet(t.after.early));
                 let (a, b) = (front.as_ref().map_or(0.0, |s| s.wide), back.as_ref().map(|s| s.wide));
                 let wide = b.map_or(a, |b| a + (b - a) * part);
                 // With nothing on its back it has nowhere to lie.
                 let solid = if back.is_some() { 1.0 } else { 1.0 - ((part - 0.5) / 0.4).clamp(0.0, 1.0) };
-                (t.before.early, t.after.late, Some(Leaf { front, back, wide, part, solid }))
+                (t.before.early, t.after.late, Some(Leaf { front, back, wide, part, corner: t.corner, rest: t.rest, solid }))
             }
         };
         let pairs = self.spreads.iter().any(|s| s.is_pair());
@@ -528,10 +536,11 @@ impl Booklet {
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
         let rows = height.div_ceil(threads);
+        let glow = &glow();
         std::thread::scope(|s| {
             for (i, (out, desk)) in out.chunks_mut(rows * width * 4).zip(desk.chunks(rows * width * 4)).enumerate() {
                 let view = &view;
-                s.spawn(move || view.paint(i * rows, desk, out));
+                s.spawn(move || view.paint(i * rows, desk, glow, out));
             }
         });
     }
@@ -543,22 +552,75 @@ struct Sheet<'a> {
     wide: f32,
 }
 
-impl Sheet<'_> {
-    /// The colour at a place, both from 0 to 1
-    fn at(&self, u: f32, v: f32) -> [f32; 3] {
-        let Some(image) = self.image else { return PAPER.map(f32::from) };
-        let place = |at: f32, count: usize| {
-            let at = ((at * count as f32 - 0.5).clamp(0.0, (count - 1) as f32) * 256.0) as usize;
-            (at >> 8, ((at >> 8) + 1).min(count - 1), (at & 255) as u32)
+/// A pixel's channels are worked on two at once: this has room for each to be multiplied by up to 256.
+const HALF: u32 = 0x00ff_00ff;
+
+/// `part`: of 256, how much of `b` it is
+fn between(a: u32, b: u32, part: u32) -> u32 {
+    let mix = |a: u32, b: u32| ((a & HALF) * (256 - part) + (b & HALF) * part) >> 8 & HALF;
+    mix(a, b) | mix(a >> 8, b >> 8) << 8
+}
+
+/// `light`: of 256; beyond that it gets brighter
+fn lit(colour: u32, light: u32) -> u32 {
+    if light <= 256 {
+        return ((colour & HALF) * light >> 8 & HALF) | ((colour >> 8 & HALF) * light & !HALF);
+    }
+    let channel = |shift: u32| ((colour >> shift & 255) * light >> 8).min(255) << shift;
+    channel(0) | channel(8) | channel(16)
+}
+
+fn load(pixels: &[u8], at: usize) -> u32 {
+    pixels.get(at * 4..at * 4 + 4).map_or(0, |p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+}
+
+/// `cover`: of 256, how much of what is there it hides
+fn put(out: &mut [u8], colour: u32, light: u32, cover: u32) {
+    let mut colour = lit(colour, light);
+    if cover < 256 {
+        colour = between(u32::from_le_bytes([out[0], out[1], out[2], out[3]]), colour, cover);
+    }
+    out[..4].copy_from_slice(&(colour | 0xff00_0000).to_le_bytes());
+}
+
+fn of_256(part: f32) -> u32 {
+    (part * 256.0) as u32
+}
+
+/// Two rows of a picture, and how much of the second one it is
+struct Row<'a> {
+    rows: Option<(&'a [u8], &'a [u8], u32)>,
+    /// How far along the last pixel is, in 256ths
+    most: f32,
+    count: f32,
+}
+
+impl Row<'_> {
+    /// `u`: from 0 to 1
+    fn at(&self, u: f32) -> u32 {
+        let Some((above, below, part)) = self.rows else { return u32::from_le_bytes([PAPER[0], PAPER[1], PAPER[2], 255]) };
+        let at = ((u * self.count - 0.5) * 256.0).max(0.0).min(self.most) as usize;
+        let (x, along) = (at >> 8, at as u32 & 255);
+        // The last one has none after it, but then none of that is wanted.
+        let two = |row: &[u8]| match row.get(x * 4..x * 4 + 8) {
+            Some(p) => between(u32::from_le_bytes([p[0], p[1], p[2], p[3]]), u32::from_le_bytes([p[4], p[5], p[6], p[7]]), along),
+            None => load(row, x),
         };
-        let ((x0, x1, fx), (y0, y1, fy)) = (place(u, image.width), place(v, image.height));
-        let pixel = |x: usize, y: usize| &image.pixels[(y * image.width + x) * 4..][..3];
-        let (a, b, c, d) = (pixel(x0, y0), pixel(x1, y0), pixel(x0, y1), pixel(x1, y1));
-        [0, 1, 2].map(|i| {
-            let above = a[i] as u32 * (256 - fx) + b[i] as u32 * fx;
-            let below = c[i] as u32 * (256 - fx) + d[i] as u32 * fx;
-            (above * (256 - fy) + below * fy) as f32 / 65536.0
-        })
+        between(two(above), two(below), part)
+    }
+}
+
+impl Sheet<'_> {
+    /// `v`: from 0 to 1
+    fn row(&self, v: f32) -> Row<'_> {
+        let Some(image) = self.image else { return Row { rows: None, most: 0.0, count: 0.0 } };
+        let at = ((v * image.height as f32 - 0.5) * 256.0).max(0.0).min((image.height - 1) as f32 * 256.0) as usize;
+        let row = |y: usize| &image.pixels[y * image.width * 4..][..image.width * 4];
+        Row {
+            rows: Some((row(at >> 8), row(((at >> 8) + 1).min(image.height - 1)), at as u32 & 255)),
+            most: (image.width - 1) as f32 * 256.0,
+            count: image.width as f32,
+        }
     }
 }
 
@@ -568,14 +630,16 @@ struct Leaf<'a> {
     wide: f32,
     /// From 0, where it lies among the later pages, to 1, where it lies on the early ones
     part: f32,
+    /// The same of its lower outer corner, and of the other end
+    corner: f32,
+    rest: f32,
     solid: f32,
 }
 
 /// How far the eye is from the desk, in page heights
 const EYE: f32 = 2.7;
-/// How much later the paper near the spine follows its edge, and the upper corner the lower one
-const LAG: f32 = 0.62;
-const CORNER: f32 = 0.22;
+/// How much of the way from a page's lower outer corner to its other end is upwards; the rest is towards the spine.
+const UPWARDS: f32 = 0.26;
 
 struct View<'a> {
     width: usize,
@@ -591,6 +655,23 @@ struct View<'a> {
 }
 
 /// What of the leaf is seen in a column of the window
+/// How light the front and the back of a page are, by how far it is turned there: from 0 to half a turn
+type Glow = [[f32; SHADES]; 2];
+const SHADES: usize = 256;
+
+/// The light comes from the early side, and glossy paper shines where it is bent towards it.
+fn glow() -> Glow {
+    let gleam = |angle: f32, at: f32| (-((angle - at) / 0.24).powi(2)).exp();
+    let angle = |i: usize| i as f32 * PI / (SHADES - 1) as f32;
+    [
+        std::array::from_fn(|i| 1.0 - 0.3 * (1.0 - angle(i).cos()) + 0.16 * gleam(angle(i), 0.6)),
+        std::array::from_fn(|i| {
+            let angle = PI - angle(i);
+            1.0 - 0.5 * (1.0 - angle.cos()) + 0.07 * gleam(angle, 0.5)
+        }),
+    ]
+}
+
 #[derive(Clone, Copy)]
 struct Hit {
     height: f32,
@@ -602,28 +683,25 @@ struct Hit {
 
 const NOTHING: Hit = Hit { height: -1.0, along: 0.0, angle: 0.0, back: false };
 
-fn blend(out: &mut [u8], colour: [f32; 3], light: f32, part: f32) {
-    for i in 0..3 {
-        out[i] = (out[i] as f32 * (1.0 - part) + (colour[i] * light).clamp(0.0, 255.0) * part) as u8;
-    }
-}
-
 impl View<'_> {
-    fn paint(&self, first: usize, desk: &[u8], out: &mut [u8]) {
+    fn paint(&self, first: usize, desk: &[u8], glow: &Glow, out: &mut [u8]) {
         let (mut hits, mut shadow, mut sums) = (vec![NOTHING; self.width], vec![0.0f32; self.width], vec![0.0f32; self.width + 1]);
         for (i, (out, desk)) in out.chunks_exact_mut(self.width * 4).zip(desk.chunks_exact(self.width * 4)).enumerate() {
             out.copy_from_slice(desk);
             let y = ((first + i) as f32 + 0.5 - self.height as f32 / 2.0) / self.camera.scale + self.camera.y;
             self.shade_desk(y, out);
             let bent = self.leaf.as_ref().filter(|_| y.abs() < 0.75).is_some_and(|leaf| {
-                self.bend(leaf, y, &mut hits, &mut shadow, &mut sums);
+                // The next row is hardly different.
+                if i % 2 == 0 {
+                    self.bend(leaf, y, &mut hits, &mut shadow, &mut sums);
+                }
                 true
             });
             if y.abs() < 0.5 + 1.0 / self.camera.scale {
                 self.paint_flat(y, out, bent.then_some(&shadow[..]));
             }
             if let Some(leaf) = self.leaf.as_ref().filter(|_| bent) {
-                self.paint_leaf(leaf, y, &hits, out);
+                self.paint_leaf(leaf, y, &hits, glow, out);
             }
         }
     }
@@ -641,11 +719,7 @@ impl View<'_> {
 
     fn pixel<'p>(&self, out: &'p mut [u8], column: usize) -> &'p mut [u8] {
         let column = if self.mirrored { self.width - 1 - column } else { column };
-        &mut out[column * 4..][..3]
-    }
-
-    fn colour(&self, sheet: &Sheet, u: f32, v: f32) -> [f32; 3] {
-        sheet.at(if self.mirrored { 1.0 - u } else { u }, v)
+        &mut out[column * 4..][..4]
     }
 
     /// Where the pages begin and end
@@ -669,13 +743,24 @@ impl View<'_> {
         if down >= REACH || to <= from {
             return;
         }
-        for (column, x) in self.columns(from - REACH, to + REACH) {
-            let aside = (from - x).max(x - to).max(0.0);
-            let near = 1.0 - (aside * aside + down * down).sqrt() / REACH;
-            if near > 0.0 {
-                let light = 1.0 - 0.6 * near * near;
-                self.pixel(out, column).iter_mut().for_each(|c| *c = (*c as f32 * light) as u8);
+        let mut shade = |from: f32, to: f32, light: &dyn Fn(f32) -> f32| {
+            for (column, x) in self.columns(from, to) {
+                let light = of_256(light(x));
+                let out = self.pixel(out, column);
+                let colour = load(out, 0);
+                put(out, colour, light, 256);
             }
+        };
+        let light = |aside: f32| {
+            let near = (1.0 - (aside * aside + down * down).sqrt() / REACH).max(0.0);
+            1.0 - 0.6 * near * near
+        };
+        shade(from - REACH, from, &|x| light((from - x).max(0.0)));
+        shade(to, to + REACH, &|x| light((x - to).max(0.0)));
+        // Pages that lie there hide it.
+        if self.leaf.is_some() || y.abs() + 1.0 / self.camera.scale > 0.5 {
+            let light = light(0.0);
+            shade(from, to, &|_| light);
         }
     }
 
@@ -683,7 +768,9 @@ impl View<'_> {
         let scale = self.camera.scale;
         let v = y + 0.5;
         let cover = (v.min(1.0 - v) * scale + 0.5).clamp(0.0, 1.0);
+        let covered = of_256(cover);
         let dark = |column: usize| 1.0 - shadow.map_or(0.0, |s| s[column]);
+        let paper = u32::from_le_bytes([PAPER[0], PAPER[1], PAPER[2], 255]);
         for (sheet, early, stack) in [(&self.early, true, self.stacks.0), (&self.late, false, self.stacks.1)] {
             let Some(sheet) = sheet else { continue };
             let (from, to) = if early { (-sheet.wide, 0.0) } else { (0.0, sheet.wide) };
@@ -693,16 +780,19 @@ impl View<'_> {
                 for (column, x) in self.columns(edge.0, edge.1) {
                     let depth = (x - if early { from } else { to }).abs();
                     let line = if (depth * scale / 1.5) as i32 % 2 == 0 { 0.62 } else { 0.86 };
-                    blend(self.pixel(out, column), PAPER.map(f32::from), line * (1.0 - 9.0 * depth) * dark(column), cover);
+                    put(self.pixel(out, column), paper, of_256(line * (1.0 - 9.0 * depth) * dark(column)), covered);
                 }
             }
+            let row = sheet.row(v);
+            let along = 1.0 / sheet.wide;
             for (column, x) in self.columns(from, to) {
-                let u = (x - from) / sheet.wide;
-                let outside = if early { u } else { 1.0 - u } * sheet.wide * scale;
+                let u = ((x - from) * along).max(0.0).min(1.0);
+                let outside = if early { x - from } else { to - x } * scale;
+                let covered = if outside < 0.5 { of_256(cover * (outside + 0.5).max(0.0)) } else { covered };
                 // Pages go down towards the spine.
                 let deep = if self.pairs { (1.0 - x.abs() / 0.07).max(0.0) } else { 0.0 };
                 let light = (1.0 - 0.3 * deep * deep) * dark(column);
-                blend(self.pixel(out, column), self.colour(sheet, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)), light, cover * (outside + 0.5).clamp(0.0, 1.0));
+                put(self.pixel(out, column), row.at(if self.mirrored { 1.0 - u } else { u }), of_256(light), covered);
             }
         }
     }
@@ -712,15 +802,17 @@ impl View<'_> {
         hits.fill(NOTHING);
         shadow.fill(0.0);
         let v = (y + 0.5).clamp(0.0, 1.0);
-        let part = (leaf.part * (1.0 + CORNER) - CORNER * (1.0 - v)).clamp(0.0, 1.0);
-        let steps = (leaf.wide * self.camera.scale / 3.0).ceil().clamp(8.0, 2000.0);
+        // From the corner to the other end
+        let far = |along: f32| (1.0 - UPWARDS) * (1.0 - along / leaf.wide) + UPWARDS * (1.0 - v);
+        let steps = (leaf.wide * self.camera.scale / 6.0).ceil().clamp(8.0, 200.0);
         let step = leaf.wide / steps;
         let dim = 0.55 * (PI * leaf.part).sin().max(0.0).sqrt() * leaf.solid;
         let (mut x, mut z) = (0.0f32, 0.0f32);
         let mut last: Option<(f32, f32, f32)> = None;
+        let (mut first, mut end_of_all) = (self.width, 0);
         for i in 0..=steps as usize {
             let along = i as f32 * step;
-            let turned = (part * (1.0 + LAG) - LAG * (1.0 - along / leaf.wide)).clamp(0.0, 1.0);
+            let turned = leaf.corner + (leaf.rest - leaf.corner) * far(along);
             let angle = PI * turned * turned * (3.0 - 2.0 * turned);
             if i > 0 {
                 x += angle.cos() * step;
@@ -745,46 +837,42 @@ impl View<'_> {
                 let start = (from - 0.5).ceil().clamp(0.0, self.width as f32) as usize;
                 let end = (to + 0.5).ceil().clamp(0.0, self.width as f32) as usize;
                 let deep = dim * (1.0 - 0.55 * (z / leaf.wide).min(1.0));
+                (first, end_of_all) = (first.min(start.min(end)), end_of_all.max(end));
                 shadow[start.min(end)..end].iter_mut().for_each(|s| *s = s.max(deep));
             }
             last = Some((column, z, shade));
         }
         // Soft
         let reach = ((0.035 * self.camera.scale) as usize).max(1);
+        let (from, to) = (first.saturating_sub(2 * reach + 1), (end_of_all + 2 * reach + 1).min(self.width));
         for _ in 0..2 {
-            for i in 0..self.width {
+            sums[from] = 0.0;
+            for i in from..to {
                 sums[i + 1] = sums[i] + shadow[i];
             }
-            for (i, s) in shadow.iter_mut().enumerate() {
-                let (from, to) = (i.saturating_sub(reach), (i + reach + 1).min(self.width));
-                *s = (sums[to] - sums[from]) / (to - from) as f32;
+            for i in from..to {
+                let (start, end) = (i.saturating_sub(reach).max(from), (i + reach + 1).min(to));
+                shadow[i] = (sums[end] - sums[start]) / (end - start) as f32;
             }
         }
     }
 
-    fn paint_leaf(&self, leaf: &Leaf, y: f32, hits: &[Hit], out: &mut [u8]) {
+    fn paint_leaf(&self, leaf: &Leaf, y: f32, hits: &[Hit], glow: &Glow, out: &mut [u8]) {
         let blank = Sheet { image: None, wide: leaf.wide };
+        let along = 1.0 / leaf.wide;
         for (column, hit) in hits.iter().enumerate().filter(|(_, h)| h.height > NOTHING.height) {
             let near = EYE / (EYE - hit.height);
             let v = (y - self.camera.y) / near + self.camera.y + 0.5;
-            let scale = self.camera.scale * near;
-            let cover = (v.min(1.0 - v) * scale + 0.5).clamp(0.0, 1.0) * leaf.solid;
+            let cover = (v.min(1.0 - v) * self.camera.scale * near + 0.5).max(0.0).min(1.0) * leaf.solid;
             if cover <= 0.0 {
                 continue;
             }
-            let u = hit.along / leaf.wide;
+            let u = (hit.along * along).max(0.0).min(1.0);
             let (sheet, u) = if hit.back { (&leaf.back, 1.0 - u) } else { (&leaf.front, u) };
             let sheet = sheet.as_ref().unwrap_or(&blank);
-            // The light comes from the early side, and glossy paper shines where it is bent towards it.
-            let gleam = |angle: f32, at: f32| (-((angle - at) / 0.24).powi(2)).exp();
-            let light = if hit.back {
-                let angle = PI - hit.angle;
-                1.0 - 0.5 * (1.0 - angle.cos()) + 0.07 * gleam(angle, 0.5)
-            } else {
-                1.0 - 0.3 * (1.0 - hit.angle.cos()) + 0.16 * gleam(hit.angle, 0.6)
-            };
+            let light = glow[hit.back as usize][(hit.angle * (SHADES - 1) as f32 / PI) as usize % SHADES];
             let deep = if self.pairs { (1.0 - hit.along / 0.07).max(0.0) } else { 0.0 };
-            blend(self.pixel(out, column), self.colour(sheet, u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)), light * (1.0 - 0.3 * deep * deep), cover);
+            put(self.pixel(out, column), sheet.row(v).at(if self.mirrored { 1.0 - u } else { u }), of_256(light * (1.0 - 0.3 * deep * deep)), of_256(cover));
         }
     }
 }
@@ -792,6 +880,7 @@ impl View<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const UPRIGHT: (f32, f32) = (300.0, 400.0);
     const WIDE: (f32, f32) = (600.0, 400.0);
@@ -837,15 +926,79 @@ mod tests {
         // Both, and to one of them again
         assert!(b.look_at_both());
         assert_eq!((b.label().as_str(), b.pair()), ("2-3 / 6", Some(true)));
-        assert!(b.go(Way::Left) && b.turn.is_none());
-        assert_eq!((b.label().as_str(), b.pair()), ("2 / 6", Some(false)));
-        assert!(b.look_at_both() && b.go(Way::Right) && b.label() == "3 / 6");
-        assert!(b.go(Way::Right) && b.turn.is_some_and(|t| t.forward) && b.label() == "4 / 6");
-        assert!(b.go(Way::Left) && b.turn.is_some_and(|t| !t.forward && t.length == HASTE) && b.label() == "3 / 6");
+        // That stays so, also where only one is open.
+        assert!(b.go(Way::Left) && b.turn.is_some());
+        assert_eq!((b.label().as_str(), b.pair(), b.look_at_both()), ("1 / 6", None, false));
+        assert!(b.go(Way::Right) && b.label() == "2-3 / 6" && b.go(Way::Right) && b.label() == "4-5 / 6" && b.go(Way::Left));
+        assert!(b.look_at_both() && b.label() == "3 / 6");
+        assert!(b.go(Way::Right) && b.turn.as_ref().is_some_and(|t| t.forward) && b.label() == "4 / 6");
+        assert!(b.go(Way::Left) && b.turn.as_ref().is_some_and(|t| !t.forward) && b.label() == "3 / 6");
         for _ in 0..3 {
             b.go(Way::Right);
         }
         assert_eq!((b.label().as_str(), b.go(Way::Right)), ("6 / 6", false));
+    }
+
+    /// How long a picture takes while a page turns: `cargo test speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn speed() {
+        for (width, height) in [(1280u32, 800u32), (1920, 1080), (3840, 2160)] {
+            let mut b = book(6, None, false);
+            b.go_on((width, height));
+            let tall = b.usual_height();
+            let wide = (tall as f32 * b.wide(0)).round() as usize;
+            for i in 0..6 {
+                b.usual.insert(i, (tall, Image { width: wide, height: tall as usize, pixels: vec![120; wide * tall as usize * 4] }));
+            }
+            let desk = vec![9u8; (width * height * 4) as usize];
+            let mut out = desk.clone();
+            assert!(b.go(Way::Right));
+            b.turn.iter_mut().for_each(|t| (t.corner, t.rest) = (0.65, 0.35));
+            b.camera = Some(Camera { x: 0.013, ..b.target() });
+            for (name, both, turning) in [("turning", false, true), ("turning, both", true, true), ("moving", false, false)] {
+                b.both = both;
+                if !turning {
+                    b.turn = None;
+                }
+                b.camera = Some(Camera { x: 0.013, ..b.target() });
+                let since = Instant::now();
+                (0..20).for_each(|_| b.paint(&desk, &mut out));
+                println!("{width}x{height} {name}: {:.1} ms", since.elapsed().as_secs_f64() * 50.0);
+            }
+        }
+    }
+
+    #[test]
+    fn to_and_fro() {
+        let mut b = book(6, None, false);
+        assert!(b.go(Way::Right));
+        let places = |b: &Booklet| b.turn.as_ref().map(|t| (t.corner, t.rest)).unwrap();
+        assert_eq!(places(&b), (0.0, 0.0));
+        let mut way = Way::Left;
+        for step in 1..200 {
+            let before = places(&b);
+            // Another way does not move it by itself.
+            if step % 7 == 0 {
+                assert!(b.go(way) && places(&b) == before);
+                way = if way == Way::Left { Way::Right } else { Way::Left };
+            }
+            let turn = b.turn.as_mut().unwrap();
+            turn.go_on(if step % 5 == 0 { 9.0 } else { 0.016 });
+            let (corner, rest) = places(&b);
+            assert!([corner, rest].iter().all(|p| (0.0..=1.0).contains(p)) && (corner - before.0 >= 0.0) == b.turn.as_ref().unwrap().forward || corner == before.0);
+        }
+        // The corner is ahead, whichever way it goes. It is over in well under a second.
+        for forward in [true, false] {
+            let mut turn = Turn::new(Spread::default(), Spread::default(), forward);
+            let mut steps = 0;
+            while !turn.is_over() {
+                turn.go_on(0.01);
+                steps += 1;
+                assert!(if forward { turn.corner >= turn.rest } else { turn.corner <= turn.rest });
+            }
+            assert!((30..80).contains(&steps), "{steps}");
+        }
     }
 
     #[test]
@@ -859,7 +1012,7 @@ mod tests {
             assert!(b.go(forward) && b.look_at_both() && b.label() == "2-3 / 6");
             b.lay_out(other);
             assert_eq!((b.label().as_str(), b.pair(), b.chosen()), ("1-2 / 6", Some(true), Some(other)));
-            assert!(b.go(forward) && b.label() == "2 / 6" && b.go(forward) && b.label() == "3 / 6");
+            assert!(b.go(forward) && b.label() == "3-4 / 6");
             b.lay_out(Layout::Single);
             assert_eq!((b.label().as_str(), b.pair()), ("3 / 6", None));
             // All of them, and back again
@@ -909,7 +1062,7 @@ mod tests {
             assert_eq!((at(&out, 640, 368), at(&out, 40, 40)), (COLOURS[0], [9; 3]));
             // Turned half way, there is the old page, its back and the new one below.
             assert!(b.go(forward));
-            b.turn.as_mut().unwrap().start = Instant::now() - TURN / 2;
+            b.turn.iter_mut().for_each(|t| (t.corner, t.rest) = (0.65, 0.35));
             b.camera = Some(Camera { x: 0.0, ..b.target() });
             let since = Instant::now();
             b.paint(&desk, &mut out);
@@ -917,7 +1070,7 @@ mod tests {
             let row: Vec<usize> = (0..1280).map(|x| at(&out, x, 500)).filter_map(|p| COLOURS.iter().position(|c| (0..3).all(|i| (c[i] == 0) == (p[i] == 0)))).collect();
             assert!([1, 2].iter().all(|c| row.contains(c)), "{mirrored}");
             // Just before it is over, it lies there as a whole.
-            b.turn.as_mut().unwrap().start = Instant::now() - TURN;
+            b.turn.iter_mut().for_each(|t| (t.corner, t.rest) = (1.0, 1.0));
             b.paint(&desk, &mut out);
             assert!([20, 300, 700].iter().all(|y| at(&out, 500, *y) == COLOURS[1]), "{mirrored}");
             // Both open

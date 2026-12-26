@@ -223,6 +223,8 @@ pub struct Page<'a> {
     pub beside: bool,
     /// There is a picture before each line.
     pub pictures: bool,
+    /// Beside the list is a larger one of the selected line, with its text `Item::aside`.
+    pub aside: bool,
     /// Above the list, how large each of its lines is in relation to the others: a bar in their `colour`s
     pub shares: Vec<f64>,
     /// The lines can be put in another order, with the mouse or by picking one up with Alt: `Answer::Moved`
@@ -234,6 +236,12 @@ pub struct Page<'a> {
 impl Page<'_> {
     /// How many lines a list has room for
     fn visible(&self) -> usize {
+        let headings = self.items.iter().filter(|i| !i.heading.is_empty()).count();
+        if headings > 0 {
+            // Each line may have a heading.
+            let (rows, some) = if self.pictures { (11, 5) } else { (15, 7) };
+            return if self.items.len() + headings <= rows { self.items.len() } else { some };
+        }
         if self.mono { VISIBLE_SMALL } else if self.pictures { VISIBLE_PICTURES } else { VISIBLE }
     }
 }
@@ -254,6 +262,14 @@ pub struct Item<'a> {
     pub fixed: bool,
     /// It does not work here, and is shown so.
     pub grey: bool,
+    /// Above it: what this and the next ones belong to
+    pub heading: String,
+    /// In a green bubble after the name
+    pub tag: &'a str,
+    /// Another hand stays at it.
+    pub held: bool,
+    /// About it, below its picture, on a page with `aside`
+    pub aside: String,
     /// One of `look::COLOURS`, shown before the value
     pub swatch: Option<usize>,
     /// The colour of its part of the bar
@@ -378,6 +394,10 @@ pub struct Menu {
     shares: Vec<NodeId>,
     bar: Bar,
     selected: usize,
+    /// With the lines that each is for: from, to
+    headings: Vec<(NodeId, (usize, usize))>,
+    /// On a page with `aside`: the picture beside the list for each line, and the text
+    asides: Vec<(Option<PathBuf>, String)>,
     keyboard: Option<Keyboard>,
     /// How many of the lines are above the list
     actions: usize,
@@ -411,6 +431,8 @@ pub struct Menu {
     /// How far the players' mappings in it are scrolled, by their gamepads
     rolls: HashMap<u32, Roll>,
     rolled: Instant,
+    /// The page's text, if there is more than fits
+    text: Option<Roll>,
     prompts: Prompts,
     /// Where the next letter goes is seen, and since when it blinks
     caret: bool,
@@ -494,21 +516,24 @@ pub struct Prompts {
     pub done: Option<Glyph>,
     /// To hold for capital letters, on gamepads that have something for it
     pub shift: Option<Glyph>,
+    /// What scrolls a long text: one after the other is held and used with it
+    pub scroll: Vec<Glyph>,
 }
 
 impl Default for Prompts {
     fn default() -> Prompts {
         let key = |name: &str| Glyph::Framed(name.into());
-        Prompts { accept: key("Enter"), back: key("Esc"), erase: key("Backspace"), alt: key("S"), fine: key("Alt"), done: None, shift: None }
+        Prompts { accept: key("Enter"), back: key("Esc"), erase: key("Backspace"), alt: key("S"), fine: key("Alt"), done: None, shift: None, scroll: vec![key("Alt"), key("\u{2195}")] }
     }
 }
 
 impl Prompts {
     /// By their ids on a page
-    fn all(&self) -> [(&'static str, Option<&Glyph>); 7] {
+    fn all(&self) -> [(&'static str, Option<&Glyph>); 9] {
         [
             ("accept", Some(&self.accept)), ("back", Some(&self.back)), ("erase", Some(&self.erase)), ("alt", Some(&self.alt)), ("fine", Some(&self.fine)),
             ("done-button", self.done.as_ref()), ("shift", self.shift.as_ref()),
+            ("scroll", self.scroll.first()), ("scroll-with", self.scroll.get(1)),
         ]
     }
 }
@@ -541,7 +566,7 @@ fn markup(p: &Page) -> String {
     } else {
         out += &format!(r#"<div class="mako-window"><div>{title}</div><div class="mako-label--regular">{subtitle}</div>"#);
         if !text.is_empty() {
-            out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div>{text}</div>"#);
+            out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div class="rows" id="text-box"><div class="roll" id="text">{text}</div><div class="bar" id="text-bar" style="display: none"></div><div class="thumb" id="text-thumb" style="display: none"></div></div>"#);
         }
         out += "</div>";
     }
@@ -573,6 +598,9 @@ fn markup(p: &Page) -> String {
         }
         // Only the part that scrolls has a bar beside it.
         let scrolls = p.columns < 2 && p.items.len() > p.visible();
+        if p.aside {
+            out += r#"<div class="two"><div class="left">"#;
+        }
         let start = if scrolls { r#"<div class="rows scrolls"><div class="mako-list">"# } else { r#"<div class="mako-list">"# };
         out += &match p.columns {
             0 | 1 if p.actions > 0 => r#"<div class="mako-window"><div class="mako-list actions">"#.to_string(),
@@ -584,6 +612,9 @@ fn markup(p: &Page) -> String {
                 out += r#"</div><div class="mako-separator" data-orientation="horizontal"></div>"#;
                 out += start;
             }
+            if !item.heading.is_empty() {
+                out += &format!(r#"<div class="group">{}</div>"#, escape(&item.heading));
+            }
             let before = item.colour.map(|c| format!(r#"<span class="key" style="background: {c}"></span>"#)).unwrap_or_default();
             let picture = if p.pictures { format!(r#"<img id="picture{i}" src="{}">"#, item.picture.as_deref().map(picture_address).unwrap_or_default()) } else { String::new() };
             let before = before + &picture + &item.glyphs.0.as_ref().map(glyph).unwrap_or_default();
@@ -592,6 +623,9 @@ fn markup(p: &Page) -> String {
             if item.count > 0 {
                 mark += &count(item.count);
             }
+            if !item.tag.is_empty() {
+                mark += &format!(r#"<span class="tag">{}</span>"#, escape(item.tag));
+            }
             let swatch = item.swatch.map(|c| format!(r#"<span class="swatch" style="background: {}"></span>"#, look::gradient(c))).unwrap_or_default();
             let slider = item.level.map(|l| format!(r#"<span class="slider"><span class="level" style="width: {}%"></span></span>"#, l.min(100))).unwrap_or_default();
             let value = match item.value.as_str() {
@@ -599,7 +633,7 @@ fn markup(p: &Page) -> String {
                 value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
-            let grey = if item.grey { " data-disabled" } else { "" };
+            let grey = if item.grey { " data-disabled" } else { "" }.to_string() + if item.held { " data-selected" } else { "" };
             out += &format!(r#"<div class="mako-list-item"{grey}>{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
         }
         out += "</div>";
@@ -607,6 +641,9 @@ fn markup(p: &Page) -> String {
             out += r#"<div class="bar"></div><div class="thumb" id="thumb"></div></div>"#;
         }
         out += "</div>";
+        if p.aside {
+            out += r#"</div><div class="right"><div class="mako-window"><img id="aside" src=""><div id="aside-text">-</div></div></div></div>"#;
+        }
         if p.items.iter().any(|i| !i.note.is_empty()) {
             out += r#"<div class="mako-window mako-window--compact" id="note">-</div>"#;
         }
@@ -617,6 +654,7 @@ fn markup(p: &Page) -> String {
     } else {
         let (alt, back) = match p.background {
             Some(what) => (badge(&["alt"], t!("cancel")), what),
+            None if p.progress.is_none() => (String::new(), t!("back")),
             None => (String::new(), t!("cancel")),
         };
         if p.log {
@@ -625,6 +663,9 @@ fn markup(p: &Page) -> String {
         let not_now = p.not_now.map(|why| format!(r#"<span class="not-now">{}</span>"#, escape(why))).unwrap_or_default();
         let now = p.now.map_or(not_now, |what| badge(&["accept"], what));
         out += &format!("<footer>{now}{alt}{}</footer>", badge(&["back"], back));
+    }
+    if !text.is_empty() {
+        out = out.replace("<footer>", &format!(r#"<footer><span id="scrolls" style="display: none"><span class="mako-badge"><span id="scroll" class="framed">-</span><span id="scroll-with-badge"> <span id="scroll-with" class="framed">-</span></span> {}</span></span>"#, t!("scroll")));
     }
     let class = if p.beside { "beside" } else if p.mono { "mono" } else if p.pictures { "pictures" } else { "" };
     document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent")
@@ -679,11 +720,13 @@ struct Roll {
     /// Held upwards (-1), downwards (1) or not at all, and since when
     way: f64,
     since: Instant,
+    /// How fast it goes while it is held
+    speed: f64,
 }
 
 impl Roll {
     fn new() -> Roll {
-        Roll { at: 0.0, to: 0.0, most: 0.0, seen: 1.0, way: 0.0, since: Instant::now() }
+        Roll { at: 0.0, to: 0.0, most: 0.0, seen: 1.0, way: 0.0, since: Instant::now(), speed: ROLL_SPEED }
     }
 
     fn hold(&mut self, way: f64, now: Instant) {
@@ -705,7 +748,7 @@ impl Roll {
     /// Has it moved?
     fn go_on(&mut self, seconds: f64, now: Instant) -> bool {
         if self.way != 0.0 && now - self.since > ROLL_AFTER {
-            self.to += self.way * ROLL_SPEED * seconds;
+            self.to += self.way * self.speed * seconds;
         }
         self.to = self.to.clamp(0.0, self.most);
         let before = self.at;
@@ -979,7 +1022,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1039,6 +1082,16 @@ impl Menu {
     fn go_on_rolling(&mut self) {
         let now = Instant::now();
         let seconds = (now - std::mem::replace(&mut self.rolled, now)).as_secs_f64().min(0.05);
+        if let Some(roll) = self.text.as_mut().filter(|_| self.pads.is_none()) {
+            if roll.go_on(seconds, now) {
+                if let (Some(rows), Some(thumb)) = (self.doc.get_element_by_id("text"), self.doc.get_element_by_id("text-thumb")) {
+                    let mut change = self.doc.mutate();
+                    change.set_style_property(rows, "top", &format!("{:.1}px", -roll.at));
+                    change.set_style_property(thumb, "top", &format!("{:.1}px", roll.at * roll.seen / (roll.seen + roll.most)));
+                    self.drawn = None;
+                }
+            }
+        }
         if self.pads.is_none() {
             return;
         }
@@ -1118,6 +1171,11 @@ impl Menu {
         self.doc = open(&markup(page), &self.fonts, self.size);
         let lines = self.doc.query_selector_all(".mako-list-item").unwrap_or_default();
         self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
+        let headings = self.doc.query_selector_all(".group").unwrap_or_default();
+        let starts: Vec<usize> = page.items.iter().enumerate().filter(|(_, i)| !i.heading.is_empty()).map(|(n, _)| n).collect();
+        let ends = starts.iter().skip(1).copied().chain([page.items.len()]);
+        self.headings = headings.into_iter().zip(starts.iter().copied().zip(ends)).collect();
+        self.asides = if page.aside { page.items.iter().map(|i| (i.picture.clone(), i.aside.clone())).collect() } else { Vec::new() };
         let mut notes = page.items.iter().map(|i| i.note.clone());
         self.lines = lines.into_iter().map(|node| (node, notes.next().unwrap_or_default())).collect();
         self.keyboard = page.keyboard.then(|| Keyboard { text: page.typed.unwrap_or_default().into(), ..Default::default() });
@@ -1126,8 +1184,66 @@ impl Menu {
         self.update_prompts();
         self.selected = 0;
         self.select(0);
+        self.text = None;
+        if !page.text.is_empty() {
+            self.fit_text();
+        }
         if !page.problem.is_empty() {
             self.play(Sound::Error);
+        }
+    }
+
+    /// A text that is too long for the page gets what the rest leaves of it, and a scroll bar.
+    fn fit_text(&mut self) {
+        /// It has at least this much, in the style sheet's pixels.
+        const LEAST: f64 = 150.0;
+        let height = |menu: &Menu, id: &str| -> Option<f64> { Some(menu.doc.get_node(menu.doc.get_element_by_id(id)?)?.final_layout().size.height as f64) };
+        self.doc.resolve(0.0);
+        let main = self.doc.query_selector("main").ok().flatten().and_then(|n| self.doc.get_node(n)).map_or(0.0, |n| n.final_layout().size.height as f64);
+        let Some(whole) = height(self, "text") else { return };
+        let seen = (whole - (main - self.size.1 as f64 / viewport(self.size).scale_f64())).max(LEAST).floor();
+        if seen >= whole {
+            return;
+        }
+        let set = |menu: &mut Menu, id: &str, all: &[(&str, &str)]| {
+            if let Some(node) = menu.doc.get_element_by_id(id) {
+                let mut change = menu.doc.mutate();
+                all.iter().for_each(|(name, value)| change.set_style_property(node, name, value));
+            }
+        };
+        set(self, "text-box", &[("height", &format!("{seen}px")), ("overflow", "hidden"), ("padding-right", "24px")]);
+        set(self, "text-bar", &[("display", "block")]);
+        set(self, "scrolls", &[("display", "inline")]);
+        self.doc.resolve(0.0);
+        // It is narrower now.
+        let whole = height(self, "text").unwrap_or(whole);
+        set(self, "text-thumb", &[("display", "block"), ("top", "0px"), ("height", &format!("{:.1}px", seen * seen / whole))]);
+        if self.is_only_text() && self.prompts.scroll.len() > 1 {
+            set(self, "scroll", &[("display", "none")]);
+        }
+        self.text = Some(Roll { seen, most: (whole - seen).max(0.0), speed: 3.0 * ROLL_SPEED, ..Roll::new() });
+        self.drawn = None;
+    }
+
+    /// Without a list, all directions are for the text.
+    pub fn is_only_text(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn has_long_text(&self) -> bool {
+        self.text.is_some() && self.pads.is_none()
+    }
+
+    /// The text is moved up (-1), down (1), or not at all.
+    pub fn hold_text(&mut self, way: f64) {
+        if let Some(roll) = &mut self.text {
+            roll.hold(way, Instant::now());
+        }
+    }
+
+    pub fn move_text(&mut self, by: f64) {
+        if let Some(roll) = &mut self.text {
+            roll.to += by;
         }
     }
 
@@ -1229,6 +1345,19 @@ impl Menu {
             let can = !self.is_fixed(line);
             self.doc.mutate().set_style_property(choose, "display", if can { "inline" } else { "none" });
         }
+        if let Some((picture, text)) = self.asides.get(line).cloned() {
+            if let Some(node) = self.doc.get_element_by_id("aside") {
+                let mut change = self.doc.mutate();
+                match picture {
+                    Some(file) => {
+                        change.set_attribute(node, qual_name!("src"), &picture_address(&file));
+                        change.remove_style_property(node, "display");
+                    }
+                    None => change.set_style_property(node, "display", "none"),
+                }
+            }
+            self.set_text("aside-text", &text);
+        }
         self.set_text("note", if note.is_empty() { "\u{a0}" } else { &note });
         self.selected = line;
         self.scroll();
@@ -1251,6 +1380,13 @@ impl Menu {
         let mut change = self.doc.mutate();
         for (i, (node, _)) in self.lines.iter().enumerate() {
             if i < above || (first..first + room).contains(&i) {
+                change.remove_style_property(*node, "display");
+            } else {
+                change.set_style_property(*node, "display", "none");
+            }
+        }
+        for (node, (start, end)) in &self.headings {
+            if *start < first + room && *end > first {
                 change.remove_style_property(*node, "display");
             } else {
                 change.set_style_property(*node, "display", "none");
@@ -1494,7 +1630,7 @@ impl Menu {
 
     /// The prompts for leafing through a booklet, and what it lies on
     pub fn open_book(&mut self) {
-        let prompts = [badge(&["accept"], t!("zoom")), badge(&["alt"], "-"), badge(&["erase"], "-"), badge(&["back"], t!("back"))].concat();
+        let prompts = [badge(&["accept"], t!("zoom")), badge(&["back"], t!("back")), badge(&["erase"], "-"), badge(&["alt"], "-")].concat();
         let page = format!(r#"<main class="book"><footer>{prompts}<span class="mako-badge" id="leaf">-</span></footer></main>"#);
         self.show(&Page::default());
         self.doc = open(&document(&page, "background: transparent"), &self.fonts, self.size);
@@ -1544,6 +1680,7 @@ impl Menu {
             });
             let under = picture.unwrap_or_else(|| self.ground.paint(size, false));
             self.desk = under.iter().map(|c| (*c as f64 * PAGE_LIGHT) as u8).collect();
+            self.desk.chunks_exact_mut(4).for_each(|p| p[3] = 255);
             self.drawn = None;
         }
         let fresh = self.drawn.is_none();
@@ -1565,7 +1702,6 @@ impl Menu {
             let through = 255 - over[3] as u32;
             (0..3).for_each(|i| under[i] = (over[i] as u32 + under[i] as u32 * through / 255).min(255) as u8);
         }
-        self.pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         Some(&self.pixels)
     }
 

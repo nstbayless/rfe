@@ -20,53 +20,72 @@ fn line(name: &str, note: &str) -> Line {
     Line { name: name.into(), note: note.into(), ..Default::default() }
 }
 
+/// Where to look for other manuals
+enum Look {
+    Server,
+    ScreenScraper,
+}
+
 impl Qt {
-    /// Opens the only one, or lets the user choose. If there is none, it can be downloaded.
+    /// Lists those that there are, and offers to look for others. Its server is only asked at once if there is none.
     pub(super) fn show_manual(&mut self, dirs: &Dirs, title: &str, system: &str, rom: &Path) -> Result<(), String> {
         let title = format!("{title}\n{}", t!("Manual"));
         let mut problem = String::new();
         let mut server: Option<Box<dyn Server>> = None;
+        let mut far = Vec::new();
+        let is_far = Address::of(rom).is_some();
+        if is_far && manuals::all(dirs, rom, &[]).is_empty() {
+            far = self.far_manuals(rom).unwrap_or_else(|e| {
+                problem = e;
+                Vec::new()
+            });
+        }
+        let mut said = String::new();
         let mut at = 0;
-        let far = self.far_manuals(rom).unwrap_or_else(|e| {
-            problem = e;
-            Vec::new()
-        });
         loop {
             if self.closing {
                 return Ok(());
             }
             let all = manuals::all(dirs, rom, &far);
-            match all.as_slice() {
-                [] => {
-                    let mut text = t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display());
-                    let key = self.secrets.get(SCREENSCRAPER);
-                    let mut lines = Vec::new();
-                    if !manuals::has_system(system) {
-                    } else if key.is_empty() {
-                        text = format!("{text}\n{}", t!("ScreenScraper requires an API key."));
-                        lines.push(line(t!("Enter API key"), t!("Developer ID and password. Format: id:password")));
-                    } else {
-                        lines.push(line(t!("Search ScreenScraper"), t!("Manuals for this ROM and for games with similar names")));
-                    }
-                    if self.pick_at(&title, &text, &std::mem::take(&mut problem), &lines, 0, false).is_none() {
-                        return Ok(());
-                    }
-                    let result = if key.is_empty() { self.enter_scraper_key() } else { self.scrape_manual(dirs, &title, system, rom, key) };
-                    problem = result.err().unwrap_or_default();
-                }
-                [one] => return self.open_manual(dirs, rom, one, &mut server),
-                all => {
-                    let lines: Vec<Line> = all.iter().map(|m| line(&m.id, if m.file.is_some() { "" } else { t!("On the server") })).collect();
-                    let Some((n, _)) = self.pick_at(&title, "", &std::mem::take(&mut problem), &lines, at, false) else { return Ok(()) };
-                    at = n;
-                    let Some(manual) = all.get(n) else { continue };
-                    match self.open_manual(dirs, rom, manual, &mut server) {
-                        Err(e) => problem = e,
-                        Ok(()) if self.menu.is_none() => return Ok(()),
-                        Ok(()) => {}
-                    }
-                }
+            let key = self.secrets.get(SCREENSCRAPER);
+            let name = self.server_name(rom);
+            let there = t!("on {server}", server = name);
+            let mut lines: Vec<Line> = all.iter().map(|m| line(&m.id, if m.file.is_some() { "" } else { &there })).collect();
+            let mut more = Vec::new();
+            if is_far {
+                more.push(Look::Server);
+                lines.push(line(t!("Scan Server for Manuals..."), &name));
             }
+            if manuals::has_system(system) {
+                more.push(Look::ScreenScraper);
+                lines.push(match key.is_empty() {
+                    true => line(t!("Enter ScreenScraper API Key..."), t!("Developer ID and password. Format: id:password")),
+                    false => line(t!("Search ScreenScraper..."), t!("Manuals for this ROM and for games with similar names")),
+                });
+            }
+            let text = match std::mem::take(&mut said) {
+                said if !said.is_empty() => said,
+                _ if all.is_empty() => t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display()),
+                _ => String::new(),
+            };
+            let Some((n, _)) = self.pick_at(&title, &text, &std::mem::take(&mut problem), &lines, at, false) else { return Ok(()) };
+            at = n;
+            let result = match (all.get(n), n.checked_sub(all.len()).and_then(|i| more.get(i))) {
+                (Some(manual), _) => match self.open_manual(dirs, rom, manual, &mut server) {
+                    Ok(()) if self.menu.is_none() => return Ok(()),
+                    result => result,
+                },
+                (_, Some(Look::Server)) => self.far_manuals(rom).map(|found| {
+                    far = found;
+                    let new = manuals::all(dirs, rom, &far).iter().filter(|m| !all.iter().any(|a| a.id == m.id)).count();
+                    said = if new == 0 { t!("No other manuals on {server}", server = name) } else { tn!("{n} manual found", "{n} manuals found", new as u64) };
+                    at = if new == 0 { n } else { 0 };
+                }),
+                (_, Some(Look::ScreenScraper)) if key.is_empty() => self.enter_scraper_key(),
+                (_, Some(Look::ScreenScraper)) => self.scrape_manual(dirs, &title, system, rom, key),
+                _ => Ok(()),
+            };
+            problem = result.err().unwrap_or_default();
         }
     }
 
@@ -124,7 +143,7 @@ impl Qt {
             };
             let progress: Arc<Progress> = Arc::default();
             let (offer, dest, shared) = (offer.clone(), manuals::dest(dirs, rom), progress.clone());
-            match self.wait(t!("Downloading manual..."), &progress, move || manuals::download(&offer, &dest, &shared)) {
+            match self.wait(&t!("Downloading {name} from {server}", name = game.name, server = "ScreenScraper"), &progress, move || manuals::download(&offer, &dest, &shared)) {
                 Some(Ok(())) => return Ok(()),
                 Some(Err(e)) => problem = e,
                 None => {}
@@ -146,7 +165,8 @@ impl Qt {
                 let Some(mut connected) = connected else { return Ok(()) };
                 let progress: Arc<Progress> = Arc::default();
                 let (dirs, manual, shared) = (dirs.clone(), manual.clone(), progress.clone());
-                let done = self.wait(t!("Downloading manual..."), &progress, move || {
+                let title = t!("Downloading {name} from {server}", name = manual.id, server = self.server_name(rom));
+                let done = self.wait(&title, &progress, move || {
                     let result = manuals::bring(&mut *connected, &dirs, &manual, &shared);
                     (connected, result)
                 });

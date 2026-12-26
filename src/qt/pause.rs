@@ -13,11 +13,11 @@ const MAIN: [(&str, &str); 11] = [
     (mark!("Save State"), mark!("Save to a slot")),
     (mark!("Load State"), mark!("Load from a slot")),
     (mark!("Achievements"), mark!("RetroAchievements")),
-    (mark!("Manual"), ""),
+    (mark!("Manual..."), ""),
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Shader"), mark!("Display filters")),
-    (mark!("Settings"), ""),
+    (mark!("Settings..."), ""),
     (mark!("Reset"), mark!("Restart the console")),
     (mark!("Exit Game"), ""),
 ];
@@ -111,6 +111,36 @@ impl Qt {
         }
     }
 
+    /// The game as it is, small, as a PNG
+    fn thumbnail(&mut self) -> Result<Vec<u8>, String> {
+        const HEIGHT: u32 = 240;
+        let video = self.video.as_mut().ok_or("no picture")?;
+        let s = state();
+        let picture = Picture::of(&s, &s.frame, false);
+        let square = picture.width as f32 / picture.height.max(1) as f32;
+        let aspect = if picture.aspect > 0.0 { picture.aspect } else { square }.clamp(0.25, 4.0);
+        let aspect = if picture.rotation % 2 == 1 { 1.0 / aspect } else { aspect };
+        let size = ((HEIGHT as f32 * aspect).round() as u32, HEIGHT);
+        // Without the shader, if the game's own picture is here
+        let own = image::RgbaImage::from_raw(picture.width, picture.height, s.frame.rgba.clone()).filter(|_| !s.frame.hw && picture.width > 0 && picture.height > 0);
+        let whole = match own {
+            Some(own) => match picture.rotation % 4 {
+                0 => own,
+                1 => image::imageops::rotate270(&own),
+                2 => image::imageops::rotate180(&own),
+                _ => image::imageops::rotate90(&own),
+            },
+            None => {
+                let large = (size.0 * 2, size.1 * 2);
+                image::RgbaImage::from_raw(large.0, large.1, video.snapshot(&picture, large, true)?).ok_or("no picture")?
+            }
+        };
+        let small = image::imageops::resize(&whole, size.0, size.1, image::imageops::FilterType::Triangle);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::from(small).to_rgb8().write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        Ok(png.into_inner())
+    }
+
     /// The game as it is, for behind the menu
     fn backdrop(&mut self, moving: bool) {
         let (Some(menu), Some(video)) = (&mut self.menu, &mut self.video) else { return };
@@ -138,7 +168,7 @@ impl Qt {
                 let value = |name| match name {
                     "Shader" => shader.as_str(),
                     "Achievements" => &status,
-                    "Manual" => &manual,
+                    "Manual..." => &manual,
                     _ => "",
                 };
                 self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), crate::text::of(note))).collect()
@@ -219,7 +249,7 @@ impl Qt {
     /// The desktop window has its settings in a window of their own.
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let (desktop, achieving) = (self.menu.is_none(), self.achieving);
-        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings" || !achieving && l.0 == "Achievements"))
+        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings..." || !achieving && l.0 == "Achievements"))
     }
 
     /// `name`: as in `secrets`
@@ -243,21 +273,22 @@ impl Qt {
                     Step::Show(Place::Load, (0..states.len()).max_by_key(|i| (states[*i], std::cmp::Reverse(*i))).unwrap_or(0))
                 }
                 "Achievements" => Step::Show(Place::Achievements, line),
-                "Manual" => Step::Show(Place::Manual, line),
+                "Manual..." => Step::Show(Place::Manual, line),
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Shader" => {
                     let now = self.settings.shader(&system);
                     Step::Show(Place::Shaders, self.shaders.list(&system).iter().position(|e| now.as_ref() == Some(&e.id)).map_or(0, |i| i + 1))
                 }
-                "Settings" => Step::Show(Place::Settings, 0),
+                "Settings..." => Step::Show(Place::Settings, 0),
                 "Reset" => Step::Show(Place::Reset, 0),
                 "Exit Game" => Step::Show(Place::Exit, 0),
                 _ => Step::Leave(After::Resume),
             },
             Place::Save => {
+                let picture = self.thumbnail().map_err(|e| eprintln!("{e}")).ok();
                 self.screen().enter_core()?;
-                game.save_state(line)?;
+                game.save_state(line, picture)?;
                 if let Some(menu) = &self.menu {
                     menu.saved();
                 }
@@ -359,10 +390,10 @@ impl Qt {
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
             Place::Shaders => Step::Show(Place::Main, at("Shader")),
             Place::Achievements => Step::Show(Place::Main, at("Achievements")),
-            Place::Manual => Step::Show(Place::Main, at("Manual")),
+            Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
-            Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings")),
+            Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
         }
     }
 
@@ -392,7 +423,7 @@ impl Qt {
                     return Choice::Picked(After::Resume);
                 }
                 (place, start) = (Place::Main, if start == Place::Manual { Place::Main } else { start });
-                let line = self.main_lines().position(|l| l.0 == "Manual").unwrap_or(0);
+                let line = self.main_lines().position(|l| l.0 == "Manual...").unwrap_or(0);
                 self.show_place(game, &place, line, &result.err().unwrap_or_default());
             }
             let events = self.passed_on.take().unwrap_or_else(|| self.poll());

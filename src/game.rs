@@ -6,6 +6,7 @@ use crate::core::{state, Core};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
 use crate::menu::Sounds;
 use crate::pacing::Pacer;
+use crate::saves;
 use crate::secrets::Secrets;
 use crate::settings::{game_key, Settings};
 use crate::lobby::Plugged;
@@ -55,9 +56,6 @@ impl SaveFile {
     }
 }
 
-/// How many states of a game can be kept
-const SLOTS: usize = 5;
-
 /// The running game, for the pause menu
 struct Running<'a> {
     core: &'a Core,
@@ -66,23 +64,22 @@ struct Running<'a> {
     rom: &'a Path,
     dirs: &'a Dirs,
     /// The files of its states, without the number
-    states: PathBuf,
+    states: &'a Path,
+    /// The slot of the save data
+    slot: usize,
     achievements: &'a mut Option<Session>,
 }
 
-/// Beside a state: what counted for achievements then
-fn progress_file(state: &Path) -> PathBuf {
-    let mut path = state.as_os_str().to_owned();
-    path.push(".progress");
-    path.into()
-}
-
-impl Running<'_> {
-    fn slot(&self, slot: usize) -> PathBuf {
-        let mut path = self.states.clone().into_os_string();
-        path.push(format!(".state{}", slot + 1));
-        path.into()
+fn load_state(core: &Core, achievements: &mut Option<Session>, path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(session) = achievements {
+        session.may_load_state()?;
     }
+    core.restore(&data)?;
+    if let Some(session) = achievements {
+        session.set_progress(std::fs::read(saves::progress_of(path)).ok());
+    }
+    Ok(())
 }
 
 impl Game for Running<'_> {
@@ -103,29 +100,17 @@ impl Game for Running<'_> {
     }
 
     fn states(&self) -> Vec<Option<SystemTime>> {
-        (0..SLOTS).map(|slot| std::fs::metadata(self.slot(slot)).and_then(|m| m.modified()).ok()).collect()
+        (0..saves::STATES).map(|slot| std::fs::metadata(saves::state(self.states, slot)).and_then(|m| m.modified()).ok()).collect()
     }
 
-    fn save_state(&mut self, slot: usize) -> Result<(), String> {
-        let (path, data) = (self.slot(slot), self.core.save_state()?);
-        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| write_atomic(&path, &data)).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (beside, progress) = (progress_file(&path), self.achievements.as_ref().map(Session::progress).unwrap_or_default());
-        // That of the state that was there before must not stay.
-        let done = if progress.is_empty() { std::fs::remove_file(&beside) } else { write_atomic(&beside, &progress) };
-        done.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(format!("{}: {e}", beside.display())) })
+    fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String> {
+        let data = self.core.save_state()?;
+        let progress = self.achievements.as_ref().map(Session::progress).unwrap_or_default();
+        saves::store_state(&saves::state(self.states, slot), &data, &progress, self.slot, picture.as_deref())
     }
 
     fn load_state(&mut self, slot: usize) -> Result<(), String> {
-        let path = self.slot(slot);
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Some(session) = &mut self.achievements {
-            session.may_load_state()?;
-        }
-        self.core.restore(&data)?;
-        if let Some(session) = &mut self.achievements {
-            session.set_progress(std::fs::read(progress_file(&path)).ok());
-        }
-        Ok(())
+        load_state(self.core, self.achievements, &saves::state(self.states, slot))
     }
 
     fn refresh_options(&mut self) {
@@ -137,17 +122,23 @@ impl Game for Running<'_> {
     }
 }
 
-/// Err if the game could not be started.
-pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &Dirs) -> Result<Outcome, String> {
+/// Err if the game could not be started. `load`: the state to start with
+pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &Dirs, load: Option<PathBuf>) -> Result<Outcome, String> {
     crate::crash::running(&format!("{} | {system} | {}", info.id, rom.display()));
     let mut core = Core::open(&dirs.core_path(info), dirs, Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id))?;
     let hacks = crate::hacks::active(&Settings::new(dirs.settings.clone()), dirs, system, rom);
     let mut content = content::prepare(rom, &core, &dirs.cache, !hacks.is_empty())?;
+    let mut patched = None;
     if !hacks.is_empty() {
         if crate::stream::is_active() {
             return Err(t!("Games with hacks cannot be streamed.").into());
         }
-        content = crate::hacks::patch(content, system, rom, &hacks, &dirs.cache)?;
+        let made;
+        (content, made) = crate::hacks::patch(content, system, rom, &hacks, &dirs.cache)?;
+        patched = Some(made.result);
+        if let Err(e) = saves::record(dirs, &game_key(system, rom), &made) {
+            eprintln!("{e}");
+        }
     }
     // Achievements are of the game that is played.
     let played = if hacks.is_empty() { rom.to_path_buf() } else { content.path.clone() };
@@ -159,7 +150,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         }
     }
     let mut screen_open = false;
-    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open);
+    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load));
     // The game goes before its files do, and while its OpenGL context still exists.
     if screen_open {
         let _ = ui.screen().enter_core();
@@ -249,6 +240,7 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 #[allow(clippy::too_many_arguments)]
 fn play_loaded(
     ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, [rom, played]: [&Path; 2], system: &str, dirs: &Dirs, screen_open: &mut bool,
+    (patched, mut load): (Option<u32>, Option<PathBuf>),
 ) -> Result<Outcome, String> {
     if crate::stream::is_active() {
         let name = rom.file_name().unwrap_or_default().to_string_lossy();
@@ -261,7 +253,9 @@ fn play_loaded(
         core.load_game(content)?;
     }
     let stem = rom.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let mut save = SaveFile::load(core, dirs.saves.join(format!("{stem}.srm")))?;
+    let slot = saves::slot_to_play(dirs, system, rom, patched);
+    let mut save = SaveFile::load(core, saves::file(dirs, rom, patched, slot))?;
+    let states = saves::states(dirs, rom, patched, info.id);
     let settings = Settings::new(dirs.settings.clone());
     let paddles = if system == "a2600" { paddles_of(core) } else { Vec::new() };
     let mut setup = {
@@ -351,7 +345,7 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, rom, dirs, states: dirs.states.join(info.id).join(&stem), achievements: &mut achievements };
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements };
             match ui.pause(&mut game, place) {
                 Choice::Picked(After::Resume) => {}
                 Choice::Picked(After::Reset) => events.reset = true,
@@ -448,6 +442,16 @@ fn play_loaded(
         }
 
         video.enter_core()?;
+        // Some cores have to have begun.
+        if frames == 3 {
+            if let Some(Err(e)) = load.take().map(|file| load_state(core, &mut achievements, &file)) {
+                eprintln!("{e}");
+                match &mut achievements {
+                    Some(session) => session.say(t!("Load State"), &e),
+                    None => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: t!("Load State").into(), about: e, ..Default::default() }),
+                }
+            }
+        }
         // Hardcore mode is without them.
         let allowed = !cheats.is_empty() && !achievements.as_ref().is_some_and(Session::is_hardcore);
         if std::mem::replace(&mut cheating, allowed) != allowed {
