@@ -5333,6 +5333,16 @@ msgstr "Old TV: interference, rolling lines, ghosting"
 
 #: src/shader.rs
 #, fuzzy
+msgid "CRT Royale: shadow mask, soft bloom"
+msgstr "CRT Royale: shadow mask, soft bloom"
+
+#: src/shader.rs
+#, fuzzy
+msgid "CRT Royale: fine aperture grille, bright"
+msgstr "CRT Royale: fine aperture grille, bright"
+
+#: src/shader.rs
+#, fuzzy
 msgid "Curved CRT with scanlines"
 msgstr "Curved CRT with scanlines"
 

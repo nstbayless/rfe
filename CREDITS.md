@@ -33,7 +33,7 @@ The same goes for the badges of series on [RetroAchievements](https://retroachie
 ## Shaders
 
 From [libretro/glsl-shaders](https://github.com/libretro/glsl-shaders); each file names its author and licence. `newpixie-crt` is by Mattias Gustavsson,
-adapted by hunterk. In `assets/shaders`.
+adapted by hunterk. `crt-royale` is by TroggleMonkey (GPL), with presets from Bayless CDi. In `assets/shaders`.
 
 ## Data
 

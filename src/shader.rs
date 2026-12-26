@@ -10,6 +10,8 @@ include!(concat!(env!("OUT_DIR"), "/shaders.rs")); // BUILT_IN: &[(&str, &[u8])]
 /// Of shaders: those that come with rfe, their names, and what they look like
 const NAMES: &[(&str, &str, &str)] = &[
     ("crt/newpixie-crt", "NewPixie CRT", mark!("Old TV: interference, rolling lines, ghosting")),
+    ("crt/bayless-crt", "Bayless CRT", mark!("CRT Royale: shadow mask, soft bloom")),
+    ("crt/bayless-crt-seattle", "Bayless CRT Seattle", mark!("CRT Royale: fine aperture grille, bright")),
     ("crt/crt-geom", "CRT Geom", mark!("Curved CRT with scanlines")),
     ("crt/crt-lottes", "CRT Lottes", mark!("Arcade CRT with mask and glow")),
     ("crt/crt-hyllian", "CRT Hyllian", mark!("Sharp, flat professional monitor")),
