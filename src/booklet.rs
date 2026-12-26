@@ -88,7 +88,12 @@ impl Layout {
 }
 
 fn spreads(layout: Layout, sizes: &[(f32, f32)], mirrored: bool) -> Vec<Spread> {
-    let upright = |i: usize| sizes[i].1 > sizes[i].0;
+    // Handheld games have manuals that are wider than high. A page that is two already is much wider than the others.
+    let shape = |i: usize| sizes[i].0 / sizes[i].1;
+    let mut shapes: Vec<f32> = (0..sizes.len()).map(shape).collect();
+    shapes.sort_by(f32::total_cmp);
+    let usual = shapes.get(sizes.len() / 2).copied().unwrap_or(1.0);
+    let single = |i: usize| shape(i) < usual * 1.5;
     let (pairs, cover) = (layout != Layout::Single, (layout == Layout::OddRight) != mirrored);
     let alone = |i| Spread { early: None, late: Some(i) };
     if !pairs {
@@ -101,12 +106,11 @@ fn spreads(layout: Layout, sizes: &[(f32, f32)], mirrored: bool) -> Vec<Spread> 
         i = 1;
     }
     while i < sizes.len() {
-        // A wide one is two already.
-        if !upright(i) {
+        if !single(i) {
             all.push(alone(i));
             i += 1;
         } else {
-            let late = Some(i + 1).filter(|n| *n < sizes.len() && upright(*n));
+            let late = Some(i + 1).filter(|n| *n < sizes.len() && single(*n));
             all.push(Spread { early: Some(i), late });
             i += 1 + late.is_some() as usize;
         }
@@ -811,6 +815,12 @@ mod tests {
         assert_eq!(pages(&spreads(None, &[UPRIGHT; 5])), [(0, 1), (2, 3), (4, 5)]);
         assert_eq!(pages(&spreads(None, &[WIDE; 2])), [(0, 1), (0, 2)]);
         assert_eq!(pages(&spreads(None, &[UPRIGHT, UPRIGHT, WIDE, UPRIGHT, UPRIGHT])), [(0, 1), (2, 0), (0, 3), (4, 5)]);
+        // Booklets of handheld games, and a square one
+        for size in [(480.0, 360.0), (400.0, 400.0)] {
+            assert_eq!(pages(&spreads(Some("TwoPageRight"), &[size; 4])), [(0, 1), (2, 3), (4, 0)]);
+            assert_eq!(pages(&spreads(None, &[size; 3])), [(0, 1), (0, 2), (0, 3)]);
+        }
+        assert_eq!(pages(&super::spreads(Layout::OddRight, &[(480.0, 360.0); 3], false)), [(0, 1), (2, 3)]);
     }
 
     #[test]
