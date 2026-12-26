@@ -56,7 +56,7 @@ const LINE: f64 = 0.06;
 /// The window around them, above the first and below the last
 const AROUND: f64 = 0.016;
 /// Of more lines than this, those around the selected one are seen.
-const SEEN: usize = 11;
+const SEEN: usize = 7;
 /// The bar for the download of the game on the page, with what is around it
 const PART: f64 = 0.035;
 /// The bar at the bottom
