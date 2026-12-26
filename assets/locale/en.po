@@ -2192,7 +2192,7 @@ msgstr "Emulated"
 msgid "Physical"
 msgstr "Physical"
 
-#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs
+#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "Restore defaults"
 msgstr "Restore defaults"
@@ -2367,7 +2367,7 @@ msgstr "Unlocked"
 msgid "Not supported"
 msgstr "Not supported"
 
-#: src/qt/achievements.rs src/qt/pause.rs
+#: src/qt/achievements.rs src/qt/shading.rs
 #, fuzzy
 msgid "Active"
 msgstr "Active"
@@ -2414,7 +2414,7 @@ msgstr "Unavailable"
 msgid "Connecting..."
 msgstr "Connecting..."
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "None"
 msgstr "None"
@@ -3073,7 +3073,7 @@ msgstr "Add Code..."
 msgid "{device} code, e.g. {example}. Join several with +"
 msgstr "{device} code, e.g. {example}. Join several with +"
 
-#: src/qt/hacks.rs src/qt.cpp
+#: src/qt/hacks.rs src/qt/shading.rs src/qt.cpp
 #, fuzzy
 msgid "Name"
 msgstr "Name"
@@ -3488,7 +3488,7 @@ msgstr "Single Player: when no player's gamepad remains"
 msgid "Achievements, account"
 msgstr "Achievements, account"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/shading.rs
 #, fuzzy
 msgid "Not set"
 msgstr "Not set"
@@ -3883,7 +3883,7 @@ msgstr "Core Options"
 msgid "Emulator settings"
 msgstr "Emulator settings"
 
-#: src/qt/pause.rs
+#: src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "Shader"
 msgstr "Shader"
@@ -3963,21 +3963,6 @@ msgstr "Some options require restarting the game."
 #, fuzzy
 msgid "No options"
 msgstr "No options"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Unfiltered"
-msgstr "Unfiltered"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Adjust..."
-msgstr "Adjust..."
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Parameters of the active shader"
-msgstr "Parameters of the active shader"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -4342,6 +4327,211 @@ msgstr "Add a server"
 #, fuzzy
 msgid "Loading {name}"
 msgstr "Loading {name}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Preset..."
+msgstr "Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Predefined shader combinations"
+msgstr "Predefined shader combinations"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Parameters..."
+msgstr "Parameters..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Parameters of the active shader"
+msgstr "Parameters of the active shader"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes..."
+msgstr "Passes..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader files, filtering, scale"
+msgstr "Shader files, filtering, scale"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Save Preset As..."
+msgstr "Save Preset As..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes and parameters, to the shaders folder"
+msgstr "Passes and parameters, to the shaders folder"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Apply To..."
+msgstr "Apply To..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Game, system, or all systems"
+msgstr "Game, system, or all systems"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Unfiltered"
+msgstr "Unfiltered"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Preset"
+msgstr "Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Append Preset"
+msgstr "Append Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Prepend Preset"
+msgstr "Prepend Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Default: {value}"
+msgstr "Default: {value}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Pass {n}..."
+msgstr "Pass {n}..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Add Pass..."
+msgstr "Add Pass..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Append Preset..."
+msgstr "Append Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Insert its passes after these"
+msgstr "Insert its passes after these"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Prepend Preset..."
+msgstr "Prepend Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Insert its passes before these"
+msgstr "Insert its passes before these"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes"
+msgstr "Passes"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Unspecified"
+msgstr "Unspecified"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Linear"
+msgstr "Linear"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Nearest"
+msgstr "Nearest"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Pass {n}"
+msgstr "Pass {n}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader File..."
+msgstr "Shader File..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Filter"
+msgstr "Filter"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Filtering of the input"
+msgstr "Filtering of the input"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Scale"
+msgstr "Scale"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Output size relative to the input"
+msgstr "Output size relative to the input"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Remove Pass"
+msgstr "Remove Pass"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader File"
+msgstr "Shader File"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "This Game"
+msgstr "This Game"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "All Systems"
+msgstr "All Systems"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Use the active shader here. Games take precedence over systems."
+msgstr "Use the active shader here. Games take precedence over systems."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Reset: {what}"
+msgstr "Reset: {what}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Apply To"
+msgstr "Apply To"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Save Preset As"
+msgstr "Save Preset As"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Invalid name."
+msgstr "Invalid name."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "A preset with this name already exists."
+msgstr "A preset with this name already exists."
 
 #: src/qt.cpp
 #, fuzzy
@@ -5230,6 +5420,16 @@ msgstr "Dot matrix"
 #, fuzzy
 msgid "Round, glowing dots"
 msgstr "Round, glowing dots"
+
+#: src/shader.rs
+#, fuzzy
+msgid "Custom: {name}"
+msgstr "Custom: {name}"
+
+#: src/shader.rs
+#, fuzzy
+msgid "Edited passes"
+msgstr "Edited passes"
 
 #: src/shader.rs
 #, fuzzy

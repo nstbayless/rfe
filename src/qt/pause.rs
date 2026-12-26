@@ -2,7 +2,7 @@
 //! lists in the desktop window.
 use super::*;
 use crate::core::{state, CoreOption};
-use crate::shader::Entry;
+use crate::ui::Shading;
 use std::time::SystemTime;
 
 /// While a shader is chosen or adjusted, it moves in the background this often.
@@ -42,20 +42,20 @@ fn turned(option: &CoreOption, now: &str, up: bool) -> String {
 
 /// A line of a page, before it is shown
 #[derive(Default)]
-struct Line {
-    name: String,
-    value: String,
-    note: String,
+pub(super) struct Line {
+    pub name: String,
+    pub value: String,
+    pub note: String,
 }
 
 impl Line {
-    fn new(name: impl Into<String>, value: impl Into<String>, note: impl Into<String>) -> Line {
+    pub fn new(name: impl Into<String>, value: impl Into<String>, note: impl Into<String>) -> Line {
         Line { name: name.into(), value: value.into(), note: note.into() }
     }
 }
 
 /// What comes of an answer
-enum Step {
+pub(super) enum Step {
     /// Show this page, with the hand at this line.
     Show(Place, usize),
     Leave(After),
@@ -82,12 +82,12 @@ fn options(category: Option<&str>) -> Vec<CoreOption> {
 
 impl Qt {
     /// What a shader is called
-    fn shader_name(&self, id: &str, system: &str) -> String {
+    pub(super) fn shader_name(&self, id: &str, system: &str) -> String {
         self.shaders.list(system).into_iter().find(|e| e.id == id).map_or(id.into(), |e| e.name)
     }
 
     /// Puts a shader to use, as the user has adjusted it.
-    fn use_shader(&mut self, id: Option<&str>) -> Result<(), String> {
+    pub(super) fn use_shader(&mut self, id: Option<&str>) -> Result<(), String> {
         let preset = id.map(|id| {
             let mut preset = self.shaders.load(id)?;
             let mine = self.settings.parameters(id);
@@ -200,22 +200,9 @@ impl Qt {
                 }
                 lines
             }
-            Place::Shaders => {
-                (subtitle, beside) = (t!("Shader").into(), true);
-                let now = self.settings.shader(&system);
-                let used = |yes: bool| if yes { t!("Active") } else { "" };
-                let can_adjust = now.is_some() && self.video.as_mut().is_some_and(|v| !v.parameters().is_empty());
-                let mut lines = vec![Line::new(t!("None"), used(now.is_none()), t!("Unfiltered"))];
-                lines.extend(self.shaders.list(&system).into_iter().map(|e: Entry| Line::new(e.name, used(now.as_deref() == Some(&e.id)), e.about)));
-                if can_adjust {
-                    lines.push(Line::new(t!("Adjust..."), "", t!("Parameters of the active shader")));
-                }
-                lines
-            }
-            Place::Shader => {
-                (subtitle, turns, beside) = (self.settings.shader(&system).map_or(String::new(), |id| self.shader_name(&id, &system)), true, true);
-                let mut lines: Vec<Line> = self.video.as_mut().map(|v| v.parameters().iter().filter(|p| !p.is_label()).map(|p| Line::new(&p.name, p.shown(), "")).collect()).unwrap_or_default();
-                lines.push(Line::new(crate::text::of(USUAL), "", ""));
+            Place::Shaders(page) => {
+                let lines;
+                ((subtitle, turns, lines), beside) = (self.shading_lines(&system, page), true);
                 lines
             }
             Place::Settings => {
@@ -235,7 +222,7 @@ impl Qt {
             // The desktop window has the value next to the name.
             let names: Vec<String> = lines.iter().map(|l| if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) }).collect();
             let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
-            let button = if *place == Place::Shaders { t!("Use") } else if turns { t!("Next Value") } else { t!("Choose") };
+            let button = if matches!(place, Place::Shaders(Shading::Presets(_) | Shading::Files(_))) { t!("Use") } else if turns { t!("Next Value") } else { t!("Choose") };
             self.show(&format!("{}\n{subtitle}", self.title), text, problem, items, Some(button));
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
@@ -276,10 +263,7 @@ impl Qt {
                 "Manual..." => Step::Show(Place::Manual, line),
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
-                "Shader" => {
-                    let now = self.settings.shader(&system);
-                    Step::Show(Place::Shaders, self.shaders.list(&system).iter().position(|e| now.as_ref() == Some(&e.id)).map_or(0, |i| i + 1))
-                }
+                "Shader" => Step::Show(Place::Shaders(Shading::Main), 0),
                 "Settings..." => Step::Show(Place::Settings, 0),
                 "Reset" => Step::Show(Place::Reset, 0),
                 "Exit Game" => Step::Show(Place::Exit, 0),
@@ -329,41 +313,9 @@ impl Qt {
                 game.refresh_options();
                 Step::Show(place.clone(), line)
             }
-            Place::Shaders => {
-                let all = self.shaders.list(&system);
-                if line > all.len() {
-                    return Ok(Step::Show(Place::Shader, 0));
-                }
-                let id = line.checked_sub(1).map(|i| all[i].id.clone());
-                if let Err(e) = self.use_shader(id.as_deref()) {
-                    // A driver's log can be very long.
-                    let short: String = e.lines().take(4).collect::<Vec<_>>().join("\n");
-                    eprintln!("{}: {e}", id.unwrap_or_default());
-                    self.start_with_shader(&system);
-                    return Err(short);
-                }
-                self.settings.set_shader(&system, id.as_deref())?;
-                Step::Show(Place::Shaders, line)
-            }
-            Place::Shader => {
-                let Some(id) = self.settings.shader(&system) else { return Ok(Step::Show(Place::Shaders, 0)) };
-                let settings = self.settings.clone();
-                let parameters = self.screen().parameters();
-                match parameters.iter_mut().filter(|p| !p.is_label()).nth(line) {
-                    Some(p) => {
-                        // Choosing goes round the end; turning stops there.
-                        if turn.is_none() && p.value >= p.most { p.value = p.least } else { p.turn(turn.unwrap_or(true)) }
-                        settings.set_parameter(&id, &p.id, Some(p.value))?;
-                    }
-                    None if turn.is_none() => {
-                        for p in parameters {
-                            p.value = p.usual;
-                            settings.set_parameter(&id, &p.id, None)?;
-                        }
-                    }
-                    None => {}
-                }
-                Step::Show(Place::Shader, line)
+            Place::Shaders(page) => {
+                let name = game.rom().file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
                 if let Some(what) = self.ra_lines().get(line).map(|l| l.what).filter(|w| turn.is_none() || w.turns()) {
@@ -374,21 +326,25 @@ impl Qt {
             Place::Achievements | Place::Manual => Step::Show(Place::Main, 0),
             Place::Reset if line == 1 => Step::Leave(After::Reset),
             Place::Exit if line == 1 => Step::Quit,
-            Place::Reset | Place::Exit => self.back(place, &Place::Main),
+            Place::Reset | Place::Exit => self.back(&system, place, &Place::Main),
         })
     }
 
     /// Where the button for going back leads. `start`: where the menu was opened
-    fn back(&self, place: &Place, start: &Place) -> Step {
+    fn back(&mut self, system: &str, place: &Place, start: &Place) -> Step {
+        if let Place::Shaders(page) = place {
+            if let Some((page, at)) = self.shading_back(system, page) {
+                return Step::Show(Place::Shaders(page), at);
+            }
+        }
         let at = |name: &str| self.main_lines().position(|l| l.0 == name).unwrap_or(0);
         match place {
             Place::Options(Some(c)) => Step::Show(Place::Options(None), categories().iter().position(|k| k.0 == *c).unwrap_or(0)),
-            Place::Shader => Step::Show(Place::Shaders, usize::MAX),
             place if place == start || *place == Place::Main => Step::Leave(After::Resume),
             Place::Save => Step::Show(Place::Main, at("Save State")),
             Place::Load => Step::Show(Place::Main, at("Load State")),
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
-            Place::Shaders => Step::Show(Place::Main, at("Shader")),
+            Place::Shaders(_) => Step::Show(Place::Main, at("Shader")),
             Place::Achievements => Step::Show(Place::Main, at("Achievements")),
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
@@ -447,7 +403,7 @@ impl Qt {
             if std::mem::take(&mut self.guide) {
                 return Choice::Picked(After::Resume);
             }
-            if matches!(place, Place::Shaders | Place::Shader) && self.menu.is_some() && previewed.elapsed() > PREVIEW {
+            if matches!(place, Place::Shaders(_)) && self.menu.is_some() && previewed.elapsed() > PREVIEW {
                 self.backdrop(true);
                 previewed = Instant::now();
             }
@@ -456,13 +412,13 @@ impl Qt {
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }
-                Some(Answer::Back) => (Ok(self.back(&place, &start)), 0),
+                Some(Answer::Back) => (Ok(self.back(&game.system().to_string(), &place, &start)), 0),
                 Some(Answer::Line(n)) => (self.choose(game, &place, n, None), n),
                 Some(Answer::Turn(n, up)) => (self.choose(game, &place, n, Some(up)), n),
             };
             match step {
                 Ok(Step::Show(next, line)) => {
-                    let was_beside = matches!(place, Place::Shaders | Place::Shader);
+                    let was_beside = matches!(place, Place::Shaders(_));
                     place = next;
                     if was_beside && place == Place::Main {
                         self.backdrop(false);

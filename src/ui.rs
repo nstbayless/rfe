@@ -25,6 +25,37 @@ pub struct Events {
     pub input: Input,
 }
 
+/// A page about shaders, in the pause menu
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shading {
+    Main,
+    Presets(Preset),
+    Parameters,
+    Passes,
+    /// By its number
+    Pass(usize),
+    /// Which file a pass is to be. None: a new pass
+    Files(Option<usize>),
+    /// For which games it is
+    Apply,
+}
+
+/// What a preset is chosen for
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preset {
+    Use,
+    Append,
+    Prepend,
+}
+
+/// Where a shader is used
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    Game,
+    System,
+    All,
+}
+
 /// A page of the pause menu
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
@@ -33,9 +64,7 @@ pub enum Place {
     Load,
     /// Of a category, by its key. None: those outside of any, and the categories
     Options(Option<String>),
-    Shaders,
-    /// What can be changed about the one in use
-    Shader,
+    Shaders(Shading),
     Settings,
     Achievements,
     Manual,

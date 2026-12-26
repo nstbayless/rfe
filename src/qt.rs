@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 #[path = "qt/pause.rs"]
 mod pause;
+mod shading;
 #[path = "qt/home.rs"]
 mod home_screen;
 #[path = "qt/game_page.rs"]
@@ -1521,7 +1522,7 @@ impl Ui for Qt {
             2 => Some(Place::Save),
             3 => Some(Place::Load),
             4 => Some(Place::Options(None)),
-            5 => Some(Place::Shaders),
+            5 => Some(Place::Shaders(ui::Shading::Main)),
             6 => Some(Place::Achievements),
             7 => Some(Place::Manual),
             _ => None,
