@@ -3,6 +3,7 @@
 use crate::cores::{agent, receive, write_atomic, Dirs, Progress};
 use crate::hacks;
 use crate::remote::{Address, Failure, Server};
+use gamechecker::readers;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -167,27 +168,83 @@ pub fn dest(dirs: &Dirs, rom: &Path) -> PathBuf {
     folder(dirs, rom).join(name)
 }
 
-/// The site's short names of regions, the best first
+/// The site's short names of regions, and what they are called here
+const REGIONS: [(&str, &str); 18] = [
+    ("USA", "us"), ("World", "wor"), ("Europe", "eu"), ("United Kingdom", "uk"), ("Australia", "au"), ("Japan", "jp"), ("Germany", "de"), ("France", "fr"), ("Spain", "sp"),
+    ("Italy", "it"), ("Korea", "kr"), ("Brazil", "br"), ("Netherlands", "nl"), ("Canada", "ca"), ("Portugal", "pt"), ("Asia", "asi"), ("China", "cn"), ("Taiwan", "tw"),
+];
+
+/// The best first
 fn regions(release: &str) -> Vec<&'static str> {
-    let known = [("USA", "us"), ("World", "wor"), ("Europe", "eu"), ("United Kingdom", "uk"), ("Australia", "au"), ("Japan", "jp"), ("Germany", "de"), ("France", "fr"), ("Spain", "sp"), ("Italy", "it"), ("Korea", "kr"), ("Brazil", "br")];
-    let mut all: Vec<&str> = known.iter().filter(|k| release.split(", ").any(|r| r == k.0)).map(|k| k.1).collect();
+    let mut all: Vec<&str> = REGIONS.iter().filter(|k| release.split(", ").any(|r| r == k.0)).map(|k| k.1).collect();
     all.extend(["us", "wor", "eu", "uk", "jp"]);
     all
 }
 
-#[derive(Debug, PartialEq)]
-struct Offer {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub region: String,
     link: String,
     sha1: String,
 }
 
-/// The manual that suits the release best, of what is known of a game
-fn best(answer: &Value, release: &str) -> Option<Offer> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().trim().to_string();
-    let medias = answer["response"]["jeu"]["medias"].as_array()?;
-    let all: Vec<&Value> = medias.iter().filter(|m| m["type"] == "manuel" && !text(&m["url"]).is_empty()).collect();
-    let found = regions(release).into_iter().find_map(|r| all.iter().find(|m| m["region"] == r)).or(all.first())?;
-    Some(Offer { link: text(&found["url"]), sha1: text(&found["sha1"]).to_lowercase() })
+/// A game that the site has manuals for, those that suit the release best first
+#[derive(Clone, Debug, PartialEq)]
+pub struct Game {
+    pub title: String,
+    /// It was found by the ROM itself.
+    pub exact: bool,
+    pub offers: Vec<Offer>,
+    id: String,
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().map(|s| s.trim().to_string()).or(v.as_u64().map(|n| n.to_string())).unwrap_or_default()
+}
+
+/// `game`: what the site says about it. None: it is none, or has no manual.
+fn game(game: &Value, release: &str, exact: bool) -> Option<Game> {
+    let wanted = regions(release);
+    let rank = |region: &str| wanted.iter().position(|r| *r == region).unwrap_or(wanted.len());
+    let mut all: Vec<(usize, Offer)> = Vec::new();
+    for m in game["medias"].as_array()?.iter().filter(|m| m["type"] == "manuel") {
+        let (region, link, sha1) = (text(&m["region"]), text(&m["url"]), text(&m["sha1"]).to_lowercase());
+        // One file may be there for several regions, or twice.
+        if !link.is_empty() && !all.iter().any(|a| a.1.link == link || a.1.region == region && a.1.sha1 == sha1) {
+            let name = REGIONS.iter().find(|r| r.1 == region).map_or(region.to_uppercase(), |r| r.0.into());
+            all.push((rank(&region), Offer { region, link, sha1 }));
+            all.last_mut().expect("just added").1.region = name;
+        }
+    }
+    all.sort_by_key(|a| a.0);
+    let names = game["noms"].as_array().into_iter().flatten();
+    let title = names.map(|n| (rank(&text(&n["region"])), text(&n["text"]))).filter(|n| !n.1.is_empty()).min_by_key(|n| n.0)?.1;
+    Some(Game { title: title.replace(" : ", ": "), exact, offers: all.into_iter().map(|a| a.1).collect(), id: text(&game["id"]) }).filter(|g| !g.offers.is_empty())
+}
+
+/// Only what tells titles apart
+fn plain(title: &str) -> String {
+    title.to_lowercase().replace(", the", "").replace("the ", "").chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// What to look for, one after the other. The site finds only titles that have it in them as it is, and none
+/// if there are other characters between the words.
+fn names(title: &str) -> Vec<String> {
+    let title = title.replace(", The", "").replace(", A", "");
+    let mut all = vec![title.clone()];
+    if let Some((first, second)) = title.split_once(" - ").or(title.split_once(": ")) {
+        // The longer one says more.
+        let (long, short) = if second.len() >= first.len() { (second, first) } else { (first, second) };
+        all.extend([long.to_string(), short.to_string()]);
+    }
+    // "Super Mario Bros. 3" is not found, but "Super Mario Bros" is.
+    let bare = title.trim_end_matches(|c: char| c.is_numeric() || c.is_whitespace() || c == '.');
+    all.push(bare.into());
+    all.retain(|t| t.chars().count() >= 3);
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|t| seen.insert(t.clone()));
+    all.truncate(3);
+    all
 }
 
 /// The addresses have the key in them, and must not be in any message.
@@ -219,28 +276,83 @@ fn is_theirs(link: &str) -> bool {
 pub struct Wanted {
     pub system: String,
     pub rom: PathBuf,
-    /// Empty if not known
-    pub sha1: String,
+    /// Where it is on this machine, if it is
+    pub file: Option<PathBuf>,
     pub release: String,
 }
 
-/// `key`: the developer's id and password, with a colon between them
-pub fn download(key: &str, wanted: &Wanted, dest: &Path, progress: &Progress) -> Result<(), String> {
+/// Larger ones are not read for this.
+const LARGEST: u64 = 256 << 20;
+
+/// The SHA-1 and size of a ROM. The site wants both with every lookup of one.
+fn identify(system: &str, file: &Path) -> Option<(String, u64)> {
+    use sha1::{Digest, Sha1};
+    let ext = readers::ext_of(&file.to_string_lossy());
+    // A sheet says nothing about its disc.
+    if matches!(ext.as_str(), "cue" | "m3u" | "gdi" | "ccd") || file.metadata().ok()?.len() > LARGEST {
+        return None;
+    }
+    let data = if matches!(ext.as_str(), "zip" | "7z") {
+        let all = readers::archive_entries(file)?;
+        let [one] = all.as_slice() else { return None };
+        if one.size > LARGEST {
+            return None;
+        }
+        let mut data = Vec::new();
+        one.stream(&mut |b| data.extend_from_slice(b)).ok()?;
+        data
+    } else {
+        std::fs::read(file).ok()?
+    };
+    // What a copier has put before it
+    let rom = if system == "snes" && data.len() % 1024 == 512 { &data[512..] } else { &data[..] };
+    Some((Sha1::digest(rom).iter().map(|b| format!("{b:02x}")).collect(), rom.len() as u64))
+}
+
+/// None: there is nothing.
+fn ask(what: &str, key: &str, query: &[(&str, String)]) -> Result<Option<Value>, String> {
     let (id, password) = key.trim().split_once(':').ok_or(t!("ScreenScraper: invalid API key. Format: id:password"))?;
-    let system = system_id(&wanted.system, &wanted.rom).ok_or(t!("ScreenScraper: system not supported"))?;
-    let name = wanted.rom.file_name().unwrap_or_default().to_string_lossy();
-    let mut request = agent().get(format!("{}/api2/jeuInfos.php", site()))
-        .query("devid", id).query("devpassword", password).query("softname", concat!("rfe-", env!("CARGO_PKG_VERSION"))).query("output", "json")
-        .query("systemeid", system.to_string()).query("romtype", "rom").query("romnom", &*name);
-    if !wanted.sha1.is_empty() {
-        request = request.query("sha1", &wanted.sha1);
+    let mut request = agent().get(format!("{}/api2/{what}.php", site()))
+        .query("devid", id).query("devpassword", password).query("softname", concat!("rfe-", env!("CARGO_PKG_VERSION"))).query("output", "json");
+    for (name, value) in query {
+        request = request.query(name, value);
     }
-    let answer = receive(request.config().timeout_recv_response(Some(PATIENCE)).build().call().map_err(explain)?, &Progress::default(), 32 << 20)?;
-    let answer: Value = serde_json::from_slice(&answer).map_err(|_| t!("ScreenScraper: invalid response"))?;
-    let manual = best(&answer, &wanted.release).ok_or(t!("ScreenScraper: no manual for this game"))?;
-    if progress.cancel.load(Relaxed) {
-        return Err(t!("cancelled").into());
+    let answer = match request.config().timeout_recv_response(Some(PATIENCE)).build().call() {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        answer => receive(answer.map_err(explain)?, &Progress::default(), 32 << 20)?,
+    };
+    serde_json::from_slice(&answer).map(Some).map_err(|_| t!("ScreenScraper: invalid response").into())
+}
+
+/// The game with this ROM, then those with a similar name. `key`: the developer's id and password, with a colon between them
+pub fn search(key: &str, wanted: &Wanted, progress: &Progress) -> Result<Vec<Game>, String> {
+    let system = system_id(&wanted.system, &wanted.rom).ok_or(t!("ScreenScraper: system not supported"))?.to_string();
+    let mut all: Vec<Game> = Vec::new();
+    if let Some((sha1, size)) = wanted.file.as_ref().and_then(|f| identify(&wanted.system, f)) {
+        let name = wanted.rom.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let answer = ask("jeuInfos", key, &[("systemeid", system.clone()), ("romtype", "rom".into()), ("romnom", name), ("romtaille", size.to_string()), ("sha1", sha1)])?;
+        all.extend(answer.and_then(|a| game(&a["response"]["jeu"], &wanted.release, true)));
     }
+    let base = hacks::base_of(&wanted.rom);
+    for name in names(&base) {
+        if progress.cancel.load(Relaxed) {
+            return Err(t!("cancelled").into());
+        }
+        let answer = ask("jeuRecherche", key, &[("systemeid", system.clone()), ("recherche", name)])?.unwrap_or_default();
+        let mut found: Vec<Game> = answer["response"]["jeux"].as_array().into_iter().flatten().filter_map(|g| game(g, &wanted.release, false)).collect();
+        found.retain(|g| !all.iter().any(|a| a.id == g.id));
+        // The site's order, but the same title first
+        found.sort_by_key(|g| plain(&g.title) != plain(&base));
+        all.extend(found);
+        // Once there is something, it is not asked again.
+        if !all.is_empty() {
+            break;
+        }
+    }
+    if all.is_empty() { Err(t!("ScreenScraper: no manual for this game").into()) } else { Ok(all) }
+}
+
+pub fn download(manual: &Offer, dest: &Path, progress: &Progress) -> Result<(), String> {
     if !is_theirs(&manual.link) {
         return Err(t!("ScreenScraper: unexpected download address").into());
     }
@@ -269,13 +381,38 @@ mod tests {
     #[test]
     fn choosing_a_manual() {
         let media = |kind: &str, region: &str| serde_json::json!({ "type": kind, "region": region, "url": format!("{kind}-{region}"), "sha1": "AB" });
-        let answer = serde_json::json!({ "response": { "jeu": { "medias": [media("box-2D", "us"), media("manuel", "jp"), media("manuel", "eu"), media("manuel", "us")] } } });
-        let link = |release| best(&answer, release).map(|m| m.link);
-        assert_eq!([link("Japan, USA"), link("Europe"), link("Japan"), link("")], ["us", "eu", "jp", "us"].map(|r| Some(format!("manuel-{r}"))));
-        assert_eq!(best(&answer, "USA").unwrap().sha1, "ab");
-        let only = serde_json::json!({ "response": { "jeu": { "medias": [media("box-2D", "us"), media("manuel", "kr")] } } });
-        assert_eq!(best(&only, "USA").map(|m| m.link).as_deref(), Some("manuel-kr"));
-        assert_eq!(best(&serde_json::json!({ "response": { "jeu": {} } }), "USA"), None);
+        let mut about = serde_json::json!({ "id": "7", "noms": [{ "region": "ss", "text": "Game The" }, { "region": "us", "text": "The Game : Two" }, { "region": "jp", "text": "Gemu" }],
+            "medias": [media("box-2D", "us"), media("manuel", "xx"), media("manuel", "jp"), media("manuel", "eu"), media("manuel", "us"), media("manuel", "us")] });
+        let of = |release| game(&about, release, true).map(|g| (g.title, g.offers.into_iter().map(|o| o.region).collect::<Vec<_>>().join(" "))).unwrap();
+        assert_eq!(of("Japan, USA"), ("The Game: Two".into(), "USA Japan Europe XX".into()));
+        assert_eq!((of("Europe").1.as_str(), of("Japan")), ("Europe USA Japan XX", ("Gemu".into(), "Japan USA Europe XX".into())));
+        assert_eq!(game(&about, "", false).unwrap().offers[0], Offer { region: "USA".into(), link: "manuel-us".into(), sha1: "ab".into() });
+        about["medias"] = serde_json::json!([media("box-2D", "us")]);
+        assert_eq!((game(&about, "", true), game(&serde_json::json!({}), "", true)), (None, None));
+    }
+
+    #[test]
+    fn what_is_looked_for() {
+        assert_eq!(names("Legend of Zelda, The - A Link to the Past"), ["Legend of Zelda - A Link to the Past", "A Link to the Past", "Legend of Zelda"]);
+        assert_eq!(names("Super Mario Bros. 3"), ["Super Mario Bros. 3", "Super Mario Bros"]);
+        assert_eq!((names("Tetris"), names("1942"), names("F1")), (vec!["Tetris".to_string()], vec!["1942".to_string()], vec![]));
+        assert!(plain("Legend of Zelda, The - A Link to the Past") == plain("The Legend of Zelda: A Link to the Past") && plain("A 2") != plain("A 3"));
+    }
+
+    #[test]
+    fn identifying() {
+        let root = std::env::temp_dir().join(format!("rfe-identify-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sum = |system: &str, name: &str, data: &[u8]| {
+            std::fs::write(root.join(name), data).unwrap();
+            identify(system, &root.join(name))
+        };
+        let plain = sum("snes", "a.sfc", &[7; 2048]).unwrap();
+        assert_eq!((plain.1, plain.0.len()), (2048, 40));
+        let headed: Vec<u8> = [vec![0; 512], vec![7; 2048]].concat();
+        assert!(sum("snes", "b.smc", &headed) == Some(plain.clone()) && sum("nes", "b.nes", &headed) != Some(plain));
+        assert!(sum("psx", "a.cue", b"FILE").is_none() && identify("nes", &root.join("none.nes")).is_none() && sum("nes", "a.zip", b"no").is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

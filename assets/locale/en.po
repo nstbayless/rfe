@@ -1944,13 +1944,13 @@ msgstr "ScreenScraper: invalid API key. Format: id:password"
 
 #: src/manuals.rs
 #, fuzzy
-msgid "ScreenScraper: system not supported"
-msgstr "ScreenScraper: system not supported"
+msgid "ScreenScraper: invalid response"
+msgstr "ScreenScraper: invalid response"
 
 #: src/manuals.rs
 #, fuzzy
-msgid "ScreenScraper: invalid response"
-msgstr "ScreenScraper: invalid response"
+msgid "ScreenScraper: system not supported"
+msgstr "ScreenScraper: system not supported"
 
 #: src/manuals.rs
 #, fuzzy
@@ -3686,13 +3686,28 @@ msgstr "Search ScreenScraper"
 
 #: src/qt/manual.rs
 #, fuzzy
-msgid "Download the manual, if available"
-msgstr "Download the manual, if available"
+msgid "Manuals for this ROM and for games with similar names"
+msgstr "Manuals for this ROM and for games with similar names"
 
 #: src/qt/manual.rs
 #, fuzzy
 msgid "On the server"
 msgstr "On the server"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Searching ScreenScraper..."
+msgstr "Searching ScreenScraper..."
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Exact match"
+msgstr "Exact match"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Similar name"
+msgstr "Similar name"
 
 #: src/qt/manual.rs
 #, fuzzy

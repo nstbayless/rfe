@@ -3,8 +3,9 @@ use super::*;
 use crate::booklet::{Booklet, Layout, Way};
 use crate::cores::Progress;
 use crate::home::Line;
-use crate::manuals::{self, Manual, Wanted};
+use crate::manuals::{self, Manual, Offer, Wanted};
 use crate::remote::{Address, Server};
+use crate::warm::Warm;
 use std::sync::Arc;
 
 /// Those that are here
@@ -45,12 +46,12 @@ impl Qt {
                         text = format!("{text}\n{}", t!("ScreenScraper requires an API key."));
                         lines.push(line(t!("Enter API key"), t!("Developer ID and password. Format: id:password")));
                     } else {
-                        lines.push(line(t!("Search ScreenScraper"), t!("Download the manual, if available")));
+                        lines.push(line(t!("Search ScreenScraper"), t!("Manuals for this ROM and for games with similar names")));
                     }
                     if self.pick_at(&title, &text, &std::mem::take(&mut problem), &lines, 0, false).is_none() {
                         return Ok(());
                     }
-                    let result = if key.is_empty() { self.enter_scraper_key() } else { self.scrape_manual(dirs, system, rom, key) };
+                    let result = if key.is_empty() { self.enter_scraper_key() } else { self.scrape_manual(dirs, &title, system, rom, key) };
                     problem = result.err().unwrap_or_default();
                 }
                 [one] => return self.open_manual(dirs, rom, one, &mut server),
@@ -84,12 +85,52 @@ impl Qt {
         typed.filter(|k| !k.trim().is_empty()).map_or(Ok(()), |key| self.save_key(SCREENSCRAPER, &key))
     }
 
-    fn scrape_manual(&mut self, dirs: &Dirs, system: &str, rom: &Path, key: String) -> Result<(), String> {
-        let known = crate::library::entry_of(dirs, rom).unwrap_or_default();
-        let wanted = Wanted { system: system.into(), rom: rom.into(), sha1: known.sha1.unwrap_or_default(), release: known.release };
+    /// Lists what the site has, first for this very ROM, and downloads what is chosen.
+    fn scrape_manual(&mut self, dirs: &Dirs, title: &str, system: &str, rom: &Path, key: String) -> Result<(), String> {
+        let release = crate::library::entry_of(dirs, rom).unwrap_or_default().release;
+        let file = match Address::of(rom) {
+            Some(_) => Warm::new(dirs, self.settings.cache_limits()).as_it_is(rom),
+            None => Some(rom.to_path_buf()),
+        };
+        let wanted = Wanted { system: system.into(), rom: rom.into(), file, release };
         let progress: Arc<Progress> = Arc::default();
-        let (dest, shared) = (manuals::dest(dirs, rom), progress.clone());
-        self.wait(t!("Downloading manual..."), &progress, move || manuals::download(&key, &wanted, &dest, &shared)).unwrap_or(Ok(()))
+        let shared = progress.clone();
+        let Some(found) = self.wait(t!("Searching ScreenScraper..."), &progress, move || manuals::search(&key, &wanted, &shared)) else { return Ok(()) };
+        // Those for this ROM one by one, of the others one line for each game
+        let mut rows: Vec<(Line, Vec<Offer>)> = Vec::new();
+        for game in found? {
+            if game.exact {
+                rows.extend(game.offers.iter().map(|o| (Line { value: o.region.clone(), ..line(&game.title, t!("Exact match")) }, vec![o.clone()])));
+            } else {
+                let value = match game.offers.as_slice() {
+                    [one] => one.region.clone(),
+                    all => tn!("{n} PDF", "{n} PDFs", all.len() as u64),
+                };
+                rows.push((Line { value, ..line(&game.title, t!("Similar name")) }, game.offers));
+            }
+        }
+        let lines: Vec<Line> = rows.iter().map(|r| r.0.clone()).collect();
+        let (mut at, mut problem) = (0, String::new());
+        while let Some((n, _)) = self.pick_at(title, "", &std::mem::take(&mut problem), &lines, at, false) {
+            at = n;
+            let Some((game, offers)) = rows.get(n) else { continue };
+            let offer = match offers.as_slice() {
+                [one] => one,
+                all => {
+                    let regions: Vec<Line> = all.iter().map(|o| line(&o.region, "")).collect();
+                    let Some((n, _)) = self.pick_at(&format!("{}\n{}", game.name, t!("Manual")), "", "", &regions, 0, false) else { continue };
+                    &all[n.min(all.len() - 1)]
+                }
+            };
+            let progress: Arc<Progress> = Arc::default();
+            let (offer, dest, shared) = (offer.clone(), manuals::dest(dirs, rom), progress.clone());
+            match self.wait(t!("Downloading manual..."), &progress, move || manuals::download(&offer, &dest, &shared)) {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(e)) => problem = e,
+                None => {}
+            }
+        }
+        Ok(())
     }
 
     /// The desktop window leaves it to the system's PDF viewer.

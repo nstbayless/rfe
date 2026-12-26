@@ -167,7 +167,7 @@ pub fn usage() -> Usage {
     }
     let config = dirs.settings.parent().unwrap_or(&dirs.system);
     // The user may have made one folder a link to another.
-    let all = size_of(config) + size_of(&dirs.cache) + size_of(&dirs.manuals);
+    let all = size_of(config) + size_of(&dirs.cache) + size_of(&dirs.manuals) + size_of(&dirs.hacks);
     let cached = size_of(&dirs.cache.join("remote"));
     let sizes = [
         usage.sizes[0], usage.sizes[1], counted.iter().map(|p| size_of(p)).sum(), size_of(&dirs.saves) + size_of(&dirs.states),

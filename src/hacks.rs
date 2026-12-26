@@ -725,6 +725,7 @@ mod tests {
         let rom = address.to_path();
         let settings = Settings::new(dirs.settings.clone());
         let mut server = remote::connect(&address, &crate::secrets::Secrets { path: dirs.secrets.clone() }, &settings, None).ok().unwrap();
+        let warm = crate::warm::Warm::new(&dirs, 0);
         let found = there(&mut *server, &address).unwrap();
         let hacks = all(&settings, &dirs, "snes", &rom, &found);
         assert_eq!(hacks.iter().map(|h| (h.id.as_str(), h.file.is_some())).collect::<Vec<_>>(), [("g.ips", false), ("g/in/h.ips", false), ("g/p.zip", false), ("g/q.zip", false)]);
@@ -738,6 +739,16 @@ mod tests {
         save(&settings, "snes", &rom, &hacks).unwrap();
         // What is played is its copy, which has the same name.
         assert_eq!(active(&settings, &dirs, "snes", &root.join("cache/g.sfc")).len(), 1);
+        // It stays, whatever becomes of the copies of games.
+        let copy = warm.place(&address);
+        create_dir_all(copy.parent().unwrap()).unwrap();
+        write(&copy, b"0").unwrap();
+        create_dir_all(dirs.manuals.join("g")).unwrap();
+        write(dirs.manuals.join("g/m.pdf"), b"%PDF-").unwrap();
+        warm.forget(&rom).unwrap();
+        warm.clean();
+        assert!(!copy.exists() && dirs.manuals.join("g/m.pdf").is_file());
+        assert_eq!(active(&settings, &dirs, "snes", &rom), [("g/in/h.ips".to_string(), dirs.hacks.join("g/in/h.ips"))]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
