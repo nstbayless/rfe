@@ -358,6 +358,11 @@ impl Qt {
         dirs.cache.join("place.json")
     }
 
+    /// For `Home::last`
+    fn last_file(dirs: &Dirs) -> PathBuf {
+        dirs.cache.join("last-games.json")
+    }
+
     /// Lets the user choose a game. `problem`: what became of the last one. `back`: they come from it, and
     /// its page is to be open. None: they want to leave.
     pub fn choose_at_home(&mut self, dirs: &Dirs, problem: &str, back: bool) -> Option<PathBuf> {
@@ -366,8 +371,11 @@ impl Qt {
         let mut back = place.last().filter(|_| back).and_then(|id| Some(PathBuf::from(id.rsplit_once('\u{1f}')?.1)));
         // The file that was played last still stands for its game.
         self.picked = place.iter().filter_map(|id| Some(PathBuf::from(id.rsplit_once('\u{1f}')?.1))).collect();
+        let last: HashMap<String, String> = std::fs::read(Self::last_file(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        self.picked.extend(last.values().map(PathBuf::from));
         self.home = Some(Home::new(Boxes::new(dirs, self.settings.boxes()), Warm::new(dirs, 0), place));
         if let Some(home) = &mut self.home {
+            home.last = last;
             let (dirs, settings) = (dirs.clone(), self.settings.clone());
             home.needs = Box::new(move |game| {
                 let of = |there: &dyn Fn(&CoreInfo) -> bool| crate::cores::for_game(&settings, &game.system, &crate::settings::game_key(&game.system, &game.path), there);
@@ -677,9 +685,11 @@ impl Qt {
         };
         self.mode = Mode::Menu;
         if let Some(home) = self.home.take().filter(|h| !h.is_empty()) {
-            let place = serde_json::to_vec(&home.place()).unwrap_or_default();
-            if let Err(e) = crate::cores::write_atomic(&Self::place_file(dirs), &place) {
-                eprintln!("rfe: {e}");
+            let (place, last) = (serde_json::to_vec(&home.place()).unwrap_or_default(), serde_json::to_vec(&home.last).unwrap_or_default());
+            for (file, what) in [(Self::place_file(dirs), place), (Self::last_file(dirs), last)] {
+                if let Err(e) = crate::cores::write_atomic(&file, &what) {
+                    eprintln!("rfe: {e}");
+                }
             }
         }
         chosen

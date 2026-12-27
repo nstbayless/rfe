@@ -1,6 +1,8 @@
 //! How the main screen sorts the games: by series and licence, and what is left by console.
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use unicode_normalization::UnicodeNormalization;
 
 /// What the tree needs to know of a game
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,18 +131,42 @@ fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
     nodes
 }
 
-/// Games by name, whatever its capitals: those with at least `least`, and who is in none of them
+/// For comparisons: without accents, capitals, spaces and punctuation
+pub fn plain(text: &str) -> String {
+    text.nfkd().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// What the spellings of a category's name have in common. The databases differ: "Pokémon" and "Pokemon",
+/// "The Legend of Zelda" and "Legend of Zelda", "Tom & Jerry" and "Tom and Jerry".
+fn key(name: &str) -> String {
+    let name = name.trim().to_lowercase().replace('&', " and ");
+    // ".hack//" is not "Hack".
+    let dot = if name.starts_with('.') { "." } else { "" };
+    let key = plain(name.strip_prefix("the ").unwrap_or(&name));
+    if key.is_empty() { name } else { format!("{dot}{key}") }
+}
+
+/// Do both mean the same category?
+pub fn same(a: &str, b: &str) -> bool {
+    key(a) == key(b)
+}
+
+/// Games by name, however it is spelled: those with at least `least`, and who is in none of them. They get
+/// the spelling that most of their games have.
 fn groups<'a>(games: &[usize], least: usize, names: impl Fn(usize) -> Vec<&'a str>) -> (Vec<(&'a str, Vec<usize>)>, Vec<usize>) {
-    let mut all: BTreeMap<String, (&str, Vec<usize>)> = BTreeMap::new();
+    let mut all: BTreeMap<String, (HashMap<&str, usize>, Vec<usize>)> = BTreeMap::new();
     for &i in games {
         for name in names(i) {
-            let group = &mut all.entry(name.to_lowercase()).or_insert((name, Vec::new())).1;
+            let (spellings, group) = all.entry(key(name)).or_default();
+            *spellings.entry(name).or_default() += 1;
             if group.last() != Some(&i) {
                 group.push(i);
             }
         }
     }
-    let groups: Vec<_> = all.into_values().filter(|g| g.1.len() >= least).collect();
+    // The longer one of two: it has the accents and the article.
+    let name = |spellings: HashMap<&'a str, usize>| spellings.into_iter().max_by_key(|(name, count)| (*count, name.len(), *name)).map_or("", |s| s.0);
+    let groups: Vec<_> = all.into_values().filter(|g| g.1.len() >= least).map(|(spellings, group)| (name(spellings), group)).collect();
     let rest = games.iter().copied().filter(|i| !groups.iter().any(|g| g.1.contains(i))).collect();
     (groups, rest)
 }
@@ -153,7 +179,7 @@ fn level(categories: Vec<Node>, rest: &[usize], games: &[Tags]) -> Vec<Node> {
 }
 
 fn series(name: &str, members: &[usize], games: &[Tags]) -> Node {
-    let (subseries, rest) = groups(members, 2, |i| games[i].subseries.iter().filter(|s| s.0.eq_ignore_ascii_case(name)).map(|s| s.1.as_str()).collect());
+    let (subseries, rest) = groups(members, 2, |i| games[i].subseries.iter().filter(|s| same(&s.0, name)).map(|s| s.1.as_str()).collect());
     let subseries = subseries.into_iter().map(|(name, members)| Node::category(Kind::Subseries, name, level(Vec::new(), &members, games))).collect();
     Node::category(Kind::Series, name, level(sorted(subseries), &rest, games))
 }
@@ -267,6 +293,33 @@ const REGIONAL: &[(&str, &str, &str)] = &[
     ("FCI | Pony Canyon", "FCI", "Pony Canyon"),
 ];
 
+/// Series that libretro's index calls something else than RetroAchievements does
+const ALIASES: &[(&str, &str)] = &[
+    ("Advance Wars", "Wars (Nintendo)"),
+    ("Chrono Trigger", "Chrono"),
+    ("Dragon Ball GT", "Dragon Ball"),
+    ("Dragon Ball Z", "Dragon Ball"),
+    ("FIFA Soccer", "FIFA"),
+    ("Ganbare Goemon", "Goemon"),
+    ("Ghost'n Goblins", "Ghosts 'n Goblins | Makaimura"),
+    ("James Bond 007", "James Bond"),
+    ("Mario Bros", "Mario"),
+    ("Medarot", "Medabots"),
+    ("Mobile Suit Gundam", "Gundam"),
+    ("NHL Hockey", "NHL"),
+    ("Nobunaga's Ambition (Nobunaga no Yabou)", "Nobunaga's Ambition"),
+    ("PGA Tour Golf", "PGA Tour"),
+    ("Pro Evolution", "Pro Evolution Soccer | Winning Eleven"),
+    ("Shining Force", "Shining"),
+    ("Smash Bros.", "Super Smash Bros."),
+    ("Sonic", "Sonic the Hedgehog"),
+    ("Spyro", "Spyro the Dragon"),
+    ("Super Mario", "Mario"),
+    ("Super Mario Bros", "Mario"),
+    ("The Secret of Monkey Island", "Monkey Island"),
+    ("Tony Hawk Skateboarding", "Tony Hawk"),
+];
+
 const ASIA: &[&str] = &[
     "AE", "AF", "AM", "AZ", "BD", "BH", "BN", "BT", "CN", "GE", "HK", "ID", "IL", "IN", "IQ", "IR", "JO", "JP", "KG", "KH", "KP", "KR", "KW", "KZ", "LA", "LB", "LK", "MM",
     "MN", "MO", "MV", "MY", "NP", "OM", "PH", "PK", "PS", "QA", "SA", "SG", "SY", "TH", "TJ", "TL", "TM", "TW", "UZ", "VN", "YE",
@@ -285,13 +338,20 @@ fn regional(name: &str, asian: bool) -> String {
     }.into()
 }
 
+/// The same for a series, which may have only one of its names, or another one
+fn series_name(name: &str, asian: bool) -> String {
+    let name = ALIASES.iter().find(|a| same(a.0, name)).map_or(name, |a| a.1);
+    let whole = if name.contains(" | ") { None } else { REGIONAL.iter().find(|r| r.0.split(" | ").any(|part| same(part, name))) };
+    regional(whole.map_or(name, |r| r.0), asian)
+}
+
 fn in_asia() -> bool {
     is_asian(&crate::text::locale())
 }
 
 /// The name that a series has where the user is
 pub fn local(series: &str) -> String {
-    regional(series, in_asia())
+    series_name(series, in_asia())
 }
 
 impl Tags {
@@ -301,8 +361,8 @@ impl Tags {
     }
 
     fn named(&self, asian: bool) -> Tags {
-        let name = |s: &String| regional(s, asian);
-        Tags { series: self.series.iter().map(name).collect(), subseries: self.subseries.iter().map(|(a, b)| (name(a), name(b))).collect(), publisher: self.publisher.as_ref().map(name), ..self.clone() }
+        let name = |s: &String| series_name(s, asian);
+        Tags { series: self.series.iter().map(name).collect(), subseries: self.subseries.iter().map(|(a, b)| (name(a), name(b))).collect(), publisher: self.publisher.as_ref().map(|p| regional(p, asian)), ..self.clone() }
     }
 }
 
@@ -325,6 +385,24 @@ pub mod tests {
 
     fn child<'a>(node: &'a Node, name: &str) -> &'a Node {
         node.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", names(&node.children)))
+    }
+
+    #[test]
+    fn spellings_of_a_series() {
+        assert!(same("Pokémon", "Pokemon") && same("The Legend of Zelda", "Legend of Zelda") && same("Tom & Jerry", "Tom and Jerry") && same("Densha de Go!", "DENSHA DE GO"));
+        assert!(!same(".hack//", "Hack") && !same("Mega Man", "Mega Man X") && !same("!", "?") && !same("ゼルダ", "マリオ"));
+        for (name, here, asia) in [("Mega Man", "Mega Man", "Rockman"), ("Sonic", "Sonic the Hedgehog", "Sonic the Hedgehog"), ("Super Mario Bros.", "Mario", "Mario"), ("Mega Man Legends", "Mega Man Legends", "Rockman DASH"), ("Hexen", "Heretic / Hexen", "Heretic / Hexen")] {
+            assert_eq!((series_name(name, false).as_str(), series_name(name, true).as_str()), (here, asia));
+        }
+        // One series of all of them, called what most are; the order does not matter.
+        let mut games: Vec<Tags> = ["Pokemon", "Pokémon", "Pokemon", "Pokémon", "Pokémon"].iter().enumerate().map(|(i, s)| of(&format!("P{i}"), &[*s], &[], &[])).collect();
+        games.extend((0..6).map(|i| game(&format!("G{i}"), "NES")));
+        for _ in 0..2 {
+            let tree = build(&games);
+            assert_eq!(child(&tree, "Pokémon").games().len(), 5);
+            assert!(!names(&tree.children).contains(&"Pokemon"));
+            games.reverse();
+        }
     }
 
     #[test]

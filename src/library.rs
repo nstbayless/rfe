@@ -59,8 +59,10 @@ fn same_title(title: &str) -> String {
 /// that stand for theirs, rather than the first
 pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Copies) {
     let mut groups: Vec<Vec<Entry>> = Vec::new();
-    let mut known: HashMap<(String, String, String, Option<u32>), usize> = HashMap::new();
+    let mut known: HashMap<(String, String, String, u32), usize> = HashMap::new();
     let mut hacks = Vec::new();
+    // A single file or a playlist starts with the first disc.
+    let start = |e: &Entry| e.disc.unwrap_or(1);
     for e in entries {
         if !e.original.is_empty() {
             hacks.push(e);
@@ -70,12 +72,12 @@ pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Co
             groups.push(vec![e]);
             continue;
         }
-        let at = *known.entry((e.system.clone(), same_title(&e.tags.title), e.release.clone(), e.disc)).or_insert(groups.len());
+        let at = *known.entry((e.system.clone(), same_title(&e.tags.title), e.release.clone(), start(&e))).or_insert(groups.len());
         if at == groups.len() { groups.push(vec![e]) } else { groups[at].push(e) }
     }
     for e in hacks {
         // Rather with the release that it is made from: "Japan, USA" for "Japan, USA, Hack"
-        let same = |g: &&mut Vec<Entry>| g[0].system == e.system && g[0].disc == e.disc && same_title(g[0].name_of_original()) == same_title(&e.original);
+        let same = |g: &&mut Vec<Entry>| g[0].system == e.system && start(&g[0]) == start(&e) && same_title(g[0].name_of_original()) == same_title(&e.original);
         let all = groups.iter_mut().filter(same);
         match all.max_by_key(|g| (e.release.starts_with(&g[0].release) as usize * (g[0].release.len() + 1), std::cmp::Reverse(g[0].path.clone()))) {
             Some(group) => group.push(e),
@@ -84,7 +86,9 @@ pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Co
     }
     let mut copies = Copies::new();
     let games = groups.into_iter().map(|mut group| {
-        group.sort_by(|a, b| (!a.original.is_empty(), &a.path).cmp(&(!b.original.is_empty(), &b.path)));
+        // Playlists first: with them the discs can be changed.
+        let order = |e: &Entry| (!e.original.is_empty(), readers::ext_of(&e.path.to_string_lossy()) != "m3u");
+        group.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.path.cmp(&b.path)));
         let one = group.iter().find(|e| picked.contains(&e.path)).unwrap_or(&group[0]);
         let one = standing_for(one, &group);
         if group.len() > 1 {
@@ -989,15 +993,41 @@ fn short(console: &str) -> &str {
     console.split(" / ").next().unwrap_or(console).split(" (").next().unwrap_or(console)
 }
 
-/// Only the first disc of a game: the others are not where it starts.
-fn tidy(entries: Vec<Entry>) -> Vec<Entry> {
-    let key = |e: &Entry| (e.system.clone(), e.tags.title.clone(), e.release.clone(), e.path.parent().map(PathBuf::from));
+/// "FinalFantasyVII_SCUS_94163_2.cue": what comes before the number at the end of a disc's name, and that
+fn numbered(path: &Path) -> Option<(String, u32)> {
+    if !readers::DISC_EXTS.contains(&readers::ext_of(&path.to_string_lossy()).as_str()) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_string_lossy().to_lowercase();
+    let before = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = stem[before.len()..].parse().ok().filter(|n| (1..=9).contains(n))?;
+    before.ends_with(|c: char| !c.is_alphanumeric()).then(|| (before.to_string(), number)).or_else(|| ["cd", "disc", "disk"].iter().any(|d| before.ends_with(d)).then(|| (before.to_string(), number)))
+}
+
+/// Only the first disc of a game: the others are not where it starts. No downloadable content either,
+/// if its game is there.
+fn tidy(mut entries: Vec<Entry>) -> Vec<Entry> {
+    let key = |e: &Entry| (e.system.clone(), same_title(&e.tags.title), e.release.clone(), e.path.parent().map(PathBuf::from));
+    // Files of one game that only differ in a number are its discs. What the databases say of them may be
+    // wrong: some have the serial number of the first disc on all.
+    let mut sets: HashMap<_, HashMap<u32, usize>> = HashMap::new();
+    for (i, e) in entries.iter().enumerate().filter(|(_, e)| !e.tags.title.is_empty()) {
+        if let Some((before, number)) = numbered(&e.path) {
+            sets.entry((key(e), before)).or_default().insert(number, i);
+        }
+    }
+    for (number, i) in sets.into_values().filter(|s| s.len() > 1).flatten() {
+        entries[i].disc = Some(number);
+    }
     let mut first: HashMap<_, u32> = HashMap::new();
     for e in &entries {
         if let Some(disc) = e.disc {
             first.entry(key(e)).and_modify(|d| *d = disc.min(*d)).or_insert(disc);
         }
     }
+    let is_extra = |e: &Entry| e.release.split(", ").any(|p| p == "DLC");
+    let games: HashSet<_> = entries.iter().filter(|e| !is_extra(e)).map(|e| (e.system.clone(), same_title(&e.tags.title))).collect();
+    entries.retain(|e| !is_extra(e) || !games.contains(&(e.system.clone(), same_title(&e.tags.title))));
     entries.into_iter().filter(|e| e.disc.is_none_or(|d| first[&key(e)] == d)).collect()
 }
 
@@ -1409,6 +1439,17 @@ mod tests {
         let entry = |name: &str, disc| Entry { path: format!("/g/{name}").into(), disc, tags: Tags { title: "FF7".into(), ..Default::default() }, ..Default::default() };
         let all = tidy(vec![entry("1", Some(1)), entry("2", Some(2)), entry("other", None)]);
         assert_eq!(all.iter().map(|e| e.path.to_str().unwrap()).collect::<Vec<_>>(), ["/g/1", "/g/other"]);
+        // As they are on a server: the serial number of the first disc is on all of the second set.
+        let game = |name: &str, disc, title: &str, release: &str| Entry { release: release.into(), tags: Tags { title: title.into(), ..Default::default() }, ..entry(name, disc) };
+        let all = tidy(vec![
+            game("A_SCUS_94163_1.cue", Some(3), "FF7", "USA"), game("A_SCUS_94163_2.cue", None, "FF7", "USA"), game("A_SCUS_94163_3.cue", None, "FF7", "USA"), game("FF7.m3u", Some(1), "FF7", "USA"),
+            game("Tekken 2.cue", None, "Tekken 2", "USA"), game("Tekken 3.cue", None, "Tekken 3", "USA"),
+            game("Mega Man 9.wad", None, "Mega Man 9", "USA, WiiWare"), game("Mega Man 9 (DLC).wad", None, "Mega Man 9", "USA, WiiWare, DLC"), game("Alone (DLC).wad", None, "Alone", "DLC"),
+        ]);
+        let names = |all: &[Entry]| all.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&all), ["A_SCUS_94163_1.cue", "FF7.m3u", "Tekken 2.cue", "Tekken 3.cue", "Mega Man 9.wad", "Alone (DLC).wad"]);
+        let (games, copies) = merged(all, &HashSet::new());
+        assert_eq!((names(&games), copies.len()), (["FF7.m3u", "Tekken 2.cue", "Tekken 3.cue", "Mega Man 9.wad", "Alone (DLC).wad"].map(String::from).to_vec(), 1));
     }
 
     #[test]

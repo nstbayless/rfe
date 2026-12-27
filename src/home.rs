@@ -3,7 +3,6 @@
 //!
 //! Everything with words on it is drawn once, by materia-ui's style sheet in a thread of its own
 //! (`Painter`); what moves is only where these sprites go.
-use unicode_normalization::UnicodeNormalization;
 use crate::artwork::{self, Picture};
 use crate::glyphs::Glyph;
 use crate::library::{Boxes, Entry};
@@ -392,6 +391,8 @@ pub struct Home {
     places: Vec<(f64, f64, f64, f64)>,
     /// Where the player was the last time, until those games are found again
     wanted: Option<Vec<String>>,
+    /// What was selected last in each category, by the category's id: a game's path, or a category's name
+    pub last: HashMap<String, String>,
     pub boxes: Boxes,
     /// Copies of games from servers
     warm: Warm,
@@ -444,11 +445,6 @@ fn searched(id: &str) -> Option<&str> {
     id.strip_prefix(SEARCH).map(|rest| rest.split('\u{1f}').next().unwrap_or(rest))
 }
 
-/// For comparisons: without accents, capitals, spaces and punctuation
-fn plain(text: &str) -> String {
-    text.nfkd().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
 fn items(entries: &[Entry]) -> Vec<Item> {
     let tags: Vec<Tags> = entries.iter().map(|e| e.tags.local()).collect();
     let mut all = Vec::new();
@@ -498,7 +494,7 @@ fn round_the_ends(place: f64, cursor: f64, count: f64) -> (f64, f64) {
 impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
-            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), boxes, warm, copy: None, needs: Box::new(|_| None),
+            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None),
             pending: None, also: HashMap::new(), fold: 0.0, settings: None, find: None, back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
@@ -526,7 +522,7 @@ impl Home {
                 let Some(found) = self.find(term) else { break };
                 self.levels.push(Level::new(found, 0));
             } else if !self.items[child].children.is_empty() {
-                self.levels.push(Level::new(child, 0));
+                self.levels.push(Level::new(child, self.last_in(child)));
             }
         }
         (self.leaving, self.stale) = (Vec::new(), true);
@@ -536,6 +532,24 @@ impl Home {
             if self.selected().map(|e| &e.path) != now.as_ref() && !now.is_some_and(|p| self.go_to(&p)) {
                 (self.open, self.slide) = (false, 0.0);
             }
+        }
+    }
+
+    /// Where the player was in a category the last time; its start if that is not there any more
+    fn last_in(&self, category: usize) -> usize {
+        let Item { id, children, .. } = &self.items[category];
+        let Some(last) = self.last.get(id) else { return 0 };
+        children.iter().position(|c| self.items[*c].id.strip_prefix(id.as_str()).and_then(|n| n.strip_prefix('\u{1f}')) == Some(last)).unwrap_or(0)
+    }
+
+    /// Keeps what is selected at this depth for the next time.
+    fn remember(&mut self, depth: usize) {
+        let Some(level) = self.levels.get(depth) else { return };
+        let Item { id, children, .. } = &self.items[level.item];
+        let name = children.get(level.selected).and_then(|c| self.items[*c].id.strip_prefix(id.as_str())?.strip_prefix('\u{1f}'));
+        // Searches are not categories.
+        if let Some(name) = name.filter(|_| level.item != 0 && searched(id).is_none()) {
+            self.last.insert(id.clone(), name.into());
         }
     }
 
@@ -557,6 +571,7 @@ impl Home {
             item = self.items[item].children[at];
         }
         (self.levels, self.leaving, self.stale) = (levels, Vec::new(), true);
+        self.remember(self.levels.len() - 1);
         true
     }
 
@@ -587,14 +602,14 @@ impl Home {
 
     /// The games with all these words in their title or in that of one of their hacks
     fn matching(&self, term: &str, entries: &[Entry]) -> Vec<usize> {
-        let words: Vec<String> = term.split_whitespace().map(plain).filter(|w| !w.is_empty()).collect();
-        let is_in = |title: &str| { let title = plain(title); words.iter().all(|w| title.contains(w)) };
+        let words: Vec<String> = term.split_whitespace().map(tree::plain).filter(|w| !w.is_empty()).collect();
+        let is_in = |title: &str| { let title = tree::plain(title); words.iter().all(|w| title.contains(w)) };
         let mut all: Vec<usize> = (0..entries.len()).filter(|i| !words.is_empty() && (is_in(&entries[*i].tags.title) || self.also.get(&entries[*i].path).is_some_and(|a| a.iter().any(|t| is_in(t))))).collect();
         // Those that begin with it come first.
         let start = words.concat();
         all.sort_by(|a, b| {
             let [a, b] = [a, b].map(|i| &entries[*i].tags.title);
-            let is_later = |title: &str| !plain(title).starts_with(&start);
+            let is_later = |title: &str| !tree::plain(title).starts_with(&start);
             is_later(a).cmp(&is_later(b)).then_with(|| tree::order(a, b))
         });
         all
@@ -704,6 +719,8 @@ impl Home {
                 item.id = format!("{parent}\u{1f}{}", by.path.display());
             }
         }
+        let (old, new) = (game.to_string_lossy(), by.path.to_string_lossy());
+        self.last.values_mut().filter(|l| **l == old).for_each(|l| *l = new.to_string());
         if let Some(also) = self.also.remove(game) {
             self.also.insert(by.path.clone(), also);
         }
@@ -799,6 +816,11 @@ impl Home {
             // From here on the player decides.
             (self.wanted, self.stale) = (None, true);
         }
+        match outcome {
+            Outcome::Moved | Outcome::Chosen => self.remember(self.levels.len() - 1),
+            Outcome::Opened => self.remember(self.levels.len() - 2),
+            _ => {}
+        }
         outcome
     }
 
@@ -834,7 +856,7 @@ impl Home {
                         // Back to where they were in it, if it has not gone yet
                         let depth = self.levels.len();
                         let back = self.leaving.iter().position(|l| l.0 == depth && l.1.item == child).map(|i| self.leaving.remove(i).1);
-                        let mut level = back.unwrap_or_else(|| Level { rise: Rise { to: 0.0, ..Rise::START }, ..Level::new(child, 0) });
+                        let mut level = back.unwrap_or_else(|| Level { rise: Rise { to: 0.0, ..Rise::START }, ..Level::new(child, self.last_in(child)) });
                         level.rise.turn(1.0);
                         self.levels.push(level);
                         (self.opened, self.ready) = (Instant::now(), false);
@@ -958,7 +980,7 @@ impl Home {
             // The series may have nothing else, and is not shown then.
             if item.kind == Kind::Subseries {
                 let tags = self.entries[item.games[0]].tags.local();
-                names.extend(tags.subseries.into_iter().filter(|s| s.1 == item.name).map(|s| (s.0, item.games.clone())));
+                names.extend(tags.subseries.into_iter().filter(|s| tree::same(&s.1, &item.name)).map(|s| (s.0, item.games.clone())));
             }
         }
         for (name, games) in names {
@@ -975,7 +997,7 @@ impl Home {
 
     /// The badge of a series or licence that these games are in, if it is there
     fn badge(&mut self, name: &str, games: &[usize]) -> Option<PathBuf> {
-        let url = games.iter().flat_map(|g| &self.entries[*g].badges).find(|b| tree::local(&b.0).eq_ignore_ascii_case(name))?.1.clone();
+        let url = games.iter().flat_map(|g| &self.entries[*g].badges).find(|b| tree::same(&tree::local(&b.0), name))?.1.clone();
         self.boxes.picture(&[url])
     }
 
@@ -1279,7 +1301,9 @@ impl Home {
         let Some(child) = child.filter(|c| self.ready && level.cursor == level.selected as f64 && !self.items[*c].children.is_empty()) else { return };
         let children = self.items[child].children.clone();
         let categories = children.iter().any(|c| !self.items[*c].children.is_empty());
-        for next in children.into_iter().take((wide / STEP).ceil() as usize + 1).rev() {
+        // Those that will be in sight
+        let first = (self.target(&Level::new(child, self.last_in(child)), wide) / STEP).max(0.0) as usize;
+        for next in children.into_iter().skip(first).take((wide / STEP).ceil() as usize + 1).rev() {
             self.soon.push(self.items[next].id.clone());
             self.ask_for_tile(next, categories);
         }
@@ -1412,6 +1436,47 @@ mod tests {
         assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Search));
         h.show_lines(vec![Line::default()], None);
         assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Nothing));
+    }
+
+    #[test]
+    fn each_category_keeps_its_game() {
+        use Action::{Accept, Back, Down, Right};
+        let at = |h: &Home| h.selected().map(|e| e.path.display().to_string()).unwrap_or_default();
+        let mut h = home();
+        // Mario 2, then NES in Misc: N3
+        [Down, Right, Back, Right, Down, Down, Right, Right].into_iter().for_each(|a| { h.handle(a); });
+        assert_eq!(at(&h), "/games/N3");
+        [Back, Right, Down].into_iter().for_each(|a| { h.handle(a); });
+        assert_eq!(at(&h), "/games/S1");
+        // Not only until the rows are gone. (Without games it is as at the start; each `Home` has threads.)
+        let restart = |h: &mut Home, games: Vec<Entry>| {
+            h.set_games(Vec::new());
+            h.set_games(games);
+            assert_eq!((h.levels.len(), h.levels[0].selected), (1, 0));
+            h.handle(Down);
+        };
+        restart(&mut h, entries());
+        assert_eq!(at(&h), "/games/Mario 2");
+        // SNES was open last in Misc.
+        [Back, Right, Down, Down].into_iter().for_each(|a| { h.handle(a); });
+        assert_eq!(at(&h), "/games/S1");
+        [Back, Action::Left, Down].into_iter().for_each(|a| { h.handle(a); });
+        assert_eq!(at(&h), "/games/N3");
+        // By path: another place in the row does not matter, another file of the game takes over, and
+        // one that is missing for a while is not forgotten.
+        let mut more = entries();
+        more.insert(0, Entry { path: "/games/A".into(), tags: game("A", "NES"), ..Default::default() });
+        let japan = std::path::Path::new("/games/Mario 2 (Japan)");
+        h.replace(std::path::Path::new("/games/Mario 2"), Entry { path: japan.into(), ..entries()[1].clone() });
+        more.iter_mut().find(|e| e.path.ends_with("Mario 2")).unwrap().path = japan.into();
+        restart(&mut h, more.clone());
+        assert_eq!(at(&h), "/games/Mario 2 (Japan)");
+        [Back, Right, Down, Down].into_iter().for_each(|a| { h.handle(a); });
+        assert_eq!(at(&h), "/games/N3");
+        restart(&mut h, more.iter().filter(|e| e.path != japan).cloned().collect());
+        assert_eq!(at(&h), "/games/Mario 1");
+        restart(&mut h, more);
+        assert_eq!((at(&h).as_str(), h.handle(Accept)), ("/games/Mario 2 (Japan)", Outcome::Chosen));
     }
 
     #[test]

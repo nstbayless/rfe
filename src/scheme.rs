@@ -50,7 +50,7 @@ pub fn settled(scheme: Scheme) -> Scheme {
 }
 
 pub fn own(series: &str) -> Option<Scheme> {
-    OWN.iter().find(|s| s.0.eq_ignore_ascii_case(series)).map(|s| settled(s.1))
+    OWN.iter().find(|s| crate::tree::same(s.0, series)).map(|s| settled(s.1))
 }
 
 /// The two colours that a picture has the most of, bright ones before dull ones
