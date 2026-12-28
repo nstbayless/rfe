@@ -1,0 +1,5 @@
+# The Android app's library (android/README.md). SDL's JNI_OnLoad is renamed, as a Rust cdylib only
+# exports what Rust defines: src/android.rs exports one that calls it.
+[env]
+CFLAGS_aarch64_linux_android = "-DJNI_OnLoad=rfe_sdl_JNI_OnLoad"
+CFLAGS_x86_64_linux_android = "-DJNI_OnLoad=rfe_sdl_JNI_OnLoad"

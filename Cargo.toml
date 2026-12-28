@@ -11,16 +11,19 @@ description = "ReallyFriendlyEmulator: play a game with `rfe <rom>`. Finds the s
 [features]
 # Gamepads from a file instead of real ones, for trying things: src/fakepads.rs
 fake-pads = []
+# Only for the Android app's library, the example below: android/README.md
+android = []
+
+# The Android app's library: rfe as a whole, loaded by SDL's Java activity (android/).
+[[example]]
+name = "rfe_android"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+required-features = ["android"]
 
 [dependencies]
 # Its databases' downloads too (src/databases.rs)
 gamechecker = { path = "misc/gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
-# Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro
-# gamepads apart; the window is Qt's, so SDL needs none of its own.
-sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
-    "build-from-source-static", "sdl-unix-console-build", "no-sdl-video", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor",
-    "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
-] }
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "aiff", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
 encoding_rs = "0.8"
 # Big picture mode's menus. Blitz is young and its parts have to match, hence the exact versions.
@@ -42,10 +45,6 @@ glow = "0.18"
 libloading = "0.9"
 libc = "0.2"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
-# FTP and FTPS (src/remote.rs), built from its source: not every system's has them. It resumes the
-# TLS session for each file, which strict servers insist on.
-curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "protocol-ftp"] }
-curl-sys = "0.4"
 # GameCube and Wii discs in their many formats, for RetroAchievements; gamechecker has it already.
 nod = { version = "1.4", default-features = false, features = ["compress-zlib", "compress-zstd", "compress-lzma"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -55,6 +54,42 @@ liblzma = "0.3"
 memmap2 = "0.9"
 sha1 = "0.10"
 serde_json = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro
+# gamepads apart; the window is Qt's, so SDL needs none of its own.
+sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
+    "build-from-source-static", "sdl-unix-console-build", "no-sdl-video", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor",
+    "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
+] }
+# FTP and FTPS (src/remote.rs), built from its source: not every system's has them. It resumes the
+# TLS session for each file, which strict servers insist on.
+curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "protocol-ftp"] }
+curl-sys = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# On Android SDL also has the window, its Java activity being the app's (android/).
+sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
+    "build-from-source-static", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor", "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
+] }
+curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "static-ssl", "protocol-ftp"] }
+curl-sys = "0.4"
+# There is no system OpenSSL to link to.
+openssl = { version = "0.10", features = ["vendored"] }
+# SFTP without an ssh program: only its channel is used, for the same requests as with ssh (src/remote.rs).
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
+# Host keys shown as ssh shows them (SHA256:…)
+ssh-key = { version = "0.6", default-features = false, features = ["std"] }
+jni = "0.21"
+# libretro's signatures of Android cores (src/coresig.rs)
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+ssh2 = "0.9"
+ssh-key = { version = "0.6", default-features = false, features = ["std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
 
 [build-dependencies]
 cc = "1"

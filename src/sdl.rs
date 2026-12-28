@@ -54,7 +54,7 @@ impl Sdl {
         crate::fakepads::step();
         loop {
             let mut e = sys::SDL_Event::default();
-            if !unsafe { sys::SDL_PollEvent(&mut e) } {
+            if !next_event(&mut e) {
                 return None;
             }
             // SAFETY: the type says which part is filled in.
@@ -73,6 +73,22 @@ impl Sdl {
                 return event;
             }
         }
+    }
+}
+
+/// The next event that is of gamepads. On Android SDL also has the window, whose events are
+/// src/android.rs's: those are left for it.
+#[cfg(not(target_os = "android"))]
+fn next_event(e: &mut sys::SDL_Event) -> bool {
+    unsafe { sys::SDL_PollEvent(e) }
+}
+
+#[cfg(target_os = "android")]
+fn next_event(e: &mut sys::SDL_Event) -> bool {
+    unsafe {
+        sys::SDL_PumpEvents();
+        let (first, last) = (sys::SDL_EVENT_JOYSTICK_AXIS_MOTION.0, sys::SDL_EVENT_FINGER_DOWN.0 - 1);
+        sys::SDL_PeepEvents(e, 1, sys::SDL_GETEVENT, first, last) == 1
     }
 }
 

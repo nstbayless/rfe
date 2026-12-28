@@ -1358,6 +1358,11 @@ msgstr "cancelled"
 msgid "{file} not found on server"
 msgstr "{file} not found on server"
 
+#: src/coresig.rs
+#, fuzzy
+msgid "not signed by libretro"
+msgstr "not signed by libretro"
+
 #: src/databases.rs
 #, fuzzy
 msgid "cannot extract the built-in databases: {e}"
@@ -4735,17 +4740,17 @@ msgstr "connection lost ({e})"
 msgid "host key changed: server reinstalled, or connection intercepted. Remove the old key with ssh-keygen -R to accept the new one."
 msgstr "host key changed: server reinstalled, or connection intercepted. Remove the old key with ssh-keygen -R to accept the new one."
 
-#: src/remote.rs
+#: src/remote.rs src/remote_ssh2.rs
 #, fuzzy
 msgid "missing SSH key"
 msgstr "missing SSH key"
 
-#: src/remote.rs
+#: src/remote.rs src/remote_ssh2.rs
 #, fuzzy
 msgid "SFTP not available"
 msgstr "SFTP not available"
 
-#: src/remote.rs
+#: src/remote.rs src/remote_ssh2.rs
 #, fuzzy
 msgid "no response"
 msgstr "no response"
@@ -4757,6 +4762,11 @@ msgstr "invalid response"
 
 #: src/remote.rs
 #, fuzzy
+msgid "unexpected response"
+msgstr "unexpected response"
+
+#: src/remote.rs
+#, fuzzy
 msgid "OpenSSH client (ssh) is not installed"
 msgstr "OpenSSH client (ssh) is not installed"
 
@@ -4765,10 +4775,25 @@ msgstr "OpenSSH client (ssh) is not installed"
 msgid "cannot start ssh"
 msgstr "cannot start ssh"
 
-#: src/remote.rs
+#: src/remote_ssh2.rs
 #, fuzzy
-msgid "unexpected response"
-msgstr "unexpected response"
+msgid "unknown key"
+msgstr "unknown key"
+
+#: src/remote_ssh2.rs
+#, fuzzy
+msgid "no user name: give it in the address, e.g. sftp://me@{host}"
+msgstr "no user name: give it in the address, e.g. sftp://me@{host}"
+
+#: src/remote_ssh2.rs
+#, fuzzy
+msgid "no host key"
+msgstr "no host key"
+
+#: src/remote_ssh2.rs
+#, fuzzy
+msgid "host key changed: server reinstalled, or connection intercepted"
+msgstr "host key changed: server reinstalled, or connection intercepted"
 
 #: src/secrets.rs
 #, fuzzy

@@ -198,6 +198,14 @@ impl Dirs {
     }
 }
 
+/// rfe's program, for processes of its own that do something beside it: with the same arguments as rfe.
+pub fn program() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    return crate::android::helper_program();
+    #[cfg(not(target_os = "android"))]
+    std::env::current_exe()
+}
+
 /// What rfe was called at first. Its folders still have that name where it was used then.
 const FORMER: &str = "zanzodo";
 
@@ -263,6 +271,8 @@ pub struct Progress {
 /// RetroArch's DEFAULT_BUILDBOT_SERVER_URL, by architecture.
 fn server() -> Result<String, String> {
     let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("android", "aarch64") => return Ok("https://buildbot.libretro.com/nightly/android/latest/arm64-v8a".into()),
+        ("android", "x86_64") => return Ok("https://buildbot.libretro.com/nightly/android/latest/x86_64".into()),
         ("linux", "x86_64") => "x86_64",
         ("linux", "x86") => "x86",
         ("linux", "aarch64") => "aarch64",
@@ -306,7 +316,9 @@ pub fn receive(mut response: ureq::http::Response<ureq::Body>, progress: &Progre
 /// Downloads, checks and installs a core. The file only appears under its name when complete.
 pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
     let server = server()?;
-    let file = format!("{}_libretro.so.zip", core.id);
+    // Android's have another name there, which their signatures name too.
+    let name = if cfg!(target_os = "android") { format!("{}_libretro_android.so", core.id) } else { format!("{}_libretro.so", core.id) };
+    let file = format!("{name}.zip");
     let response = match agent().get(format!("{server}/{file}")).call() {
         Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),
         result => result.map_err(|e| format!("{file}: {e}"))?,
@@ -314,11 +326,21 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
     let packed = receive(response, progress, 2 << 30)?;
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|e| format!("{file}: {e}"))?;
-    let mut member = archive.by_name(file.trim_end_matches(".zip")).map_err(|e| format!("{file}: {e}"))?;
+    let mut member = archive.by_name(&name).map_err(|e| format!("{file}: {e}"))?;
     let mut library = Vec::new();
     // This checks the CRC32 in the archive. The one in the server's index (.index-extended) is not always that
     // of the core it has.
     member.read_to_end(&mut library).map_err(|e| format!("{file}: {e}"))?;
+    // libretro signs its Android cores, and RetroArch for Android runs no other from its server. Kept
+    // read-only, as Android wants of code that is loaded.
+    #[cfg(target_os = "android")]
+    {
+        let sig = format!("{name}.sig");
+        let response = agent().get(format!("{server}/{sig}")).call().map_err(|e| format!("{sig}: {e}"))?;
+        crate::coresig::check(&name, &library, &receive(response, &Progress::default(), 1 << 16)?)?;
+        write_atomic_as(dest, &library, 0o444).map_err(|e| format!("{}: {e}", dest.display()))
+    }
+    #[cfg(not(target_os = "android"))]
     write_atomic(dest, &library).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
@@ -375,7 +397,7 @@ mod tests {
 
     #[test]
     fn bios_files() {
-        let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
+        let system = std::env::temp_dir().join(format!("rfe-bios-files-{}", std::process::id()));
         let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new(), manuals: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();

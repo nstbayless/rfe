@@ -28,6 +28,8 @@ pub enum Press {
     /// Select or the top button
     Customize,
     Delete,
+    /// The left button, mostly: to test inputs with. Customize does it too where there is nothing to customize.
+    Test,
     Other,
 }
 
@@ -288,8 +290,7 @@ impl Lobby {
                 self.seats[at].mapping = turn(self.seats[at].mapping, self.seats[at].mappings.len());
                 return Outcome::Moved;
             }
-            // The button for deleting has nothing else to do here.
-            (Press::Customize, Step::Ready) | (Press::Delete, _) => {
+            (Press::Customize, Step::Ready) | (Press::Test, _) => {
                 self.testing = true;
                 return Outcome::Confirmed;
             }
@@ -313,7 +314,7 @@ impl Lobby {
             (Press::Down, _) => edit.line = (line + 1) % (count + 1),
             (Press::Accept, Some(_)) => edit.waiting = Some(Instant::now()),
             (Press::Accept, None) => self.keep(at, None),
-            (Press::Customize | Press::Delete, Some(target)) => {
+            (Press::Customize | Press::Delete | Press::Test, Some(target)) => {
                 let mut layout = self.seats[at].mapping().layout.clone();
                 layout[target].clear();
                 self.keep(at, Some(&layout));
@@ -620,15 +621,18 @@ mod tests {
         let mut l = lobby(&[(1, "Gamepad")]);
         let pad = host(1, Kind::Standard);
         // To join with it is only that.
-        l.press(&pad, Press::Delete);
+        l.press(&pad, Press::Test);
         assert!(!l.testing && l.seats.len() == 1);
-        // While a port is being chosen, and once ready, with either button
+        // At every step with Test; once ready, also with Customize
         assert_eq!(l.press(&pad, Press::Customize), Outcome::Nothing);
-        assert_eq!((l.press(&pad, Press::Delete), l.testing, l.seats[0].step), (Outcome::Confirmed, true, Step::Port));
+        assert_eq!(l.press(&pad, Press::Delete), Outcome::Nothing);
+        assert_eq!((l.press(&pad, Press::Test), l.testing, l.seats[0].step), (Outcome::Confirmed, true, Step::Port));
         l.testing = false;
         while !l.ready() {
             l.press(&pad, Press::Accept);
         }
+        assert_eq!((l.press(&pad, Press::Test), l.testing, l.ready()), (Outcome::Confirmed, true, true));
+        l.testing = false;
         assert_eq!((l.press(&pad, Press::Customize), l.testing, l.ready()), (Outcome::Confirmed, true, true));
         // Without players there is nothing to test.
         l.update(&[]);

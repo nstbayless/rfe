@@ -75,6 +75,13 @@ fn main() {
     println!("cargo:rerun-if-changed=src/qt.cpp");
     cc::Build::new().file("src/log.c").compile("rfe_log");
     achievements();
+    // On Android the interface is src/android.rs, with SDL's window.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // SDL has some C++ there, whose library is linked in: the app ships no libc++_shared.so.
+        println!("cargo:rustc-link-lib=c++_static");
+        println!("cargo:rustc-link-lib=c++abi");
+        return;
+    }
 
     // No class in qt.cpp uses Q_OBJECT, so there is nothing for moc to do.
     let qt = pkg_config::Config::new().atleast_version("6.2").cargo_metadata(false).probe("Qt6Widgets")

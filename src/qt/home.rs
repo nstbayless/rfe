@@ -205,6 +205,18 @@ fn last_name(p: &Path) -> String {
     p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+/// What games folders are called: a server's by its host, with the path only if another folder is
+/// on a host of that name too; a folder here by its last name.
+fn folder_names(folders: &[PathBuf]) -> Vec<String> {
+    let addresses: Vec<_> = folders.iter().map(|f| crate::remote::Address::of(f)).collect();
+    let hosts = |host: &str| addresses.iter().flatten().filter(|a| a.host().eq_ignore_ascii_case(host)).count();
+    folders.iter().zip(&addresses).map(|(folder, address)| match address {
+        Some(a) if hosts(a.host()) > 1 => format!("{}{}", a.host(), a.path),
+        Some(a) => a.host().to_string(),
+        None => last_name(folder),
+    }).collect()
+}
+
 impl Qt {
     pub(super) fn send_folders(&self) {
         let folders: Vec<String> = self.settings.folders().iter().map(|f| f.to_string_lossy().into_owned()).collect();
@@ -827,7 +839,8 @@ impl Qt {
             }
             Shown::Folders => {
                 subtitle = t!("Library: games folders");
-                lines.extend(self.settings.folders().iter().map(|f| (last_name(f), String::new(), f.to_string_lossy().into_owned())));
+                let folders = self.settings.folders();
+                lines.extend(folder_names(&folders).into_iter().zip(&folders).map(|(name, f)| (name, String::new(), f.to_string_lossy().into_owned())));
                 lines.push((t!("Add a folder...").into(), String::new(), t!("Subfolders are included").into()));
                 lines.push((t!("Add a server...").into(), String::new(), t!("FTP, FTPS or SFTP").into()));
             }
@@ -1208,5 +1221,11 @@ mod tests {
         assert_eq!(folders_in(&root).iter().map(|f| last_name(f)).collect::<Vec<_>>(), ["A", "b"]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!((last_name(Path::new("/")).as_str(), folders_in(Path::new("/nonexistent")).len()), ("/", 0));
+    }
+
+    #[test]
+    fn names_of_folders() {
+        let folders: Vec<PathBuf> = ["ftp://vault/~", "sftp://nas/media/games", "ftp://me@NAS:2121/roms", "/home/me/roms", "ftps://other/"].map(PathBuf::from).into();
+        assert_eq!(folder_names(&folders), ["vault", "nas/media/games", "nas/roms", "roms", "other"]);
     }
 }

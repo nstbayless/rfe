@@ -1019,7 +1019,7 @@ pub struct Options {
 pub fn options_of(id: &str) -> Result<Options, String> {
     use std::process::{Command, Stdio};
     let failed = |e: std::io::Error| t!("cannot read core options: {e}", e);
-    let exe = std::env::current_exe().map_err(failed)?;
+    let exe = crate::cores::program().map_err(failed)?;
     let mut child = Command::new(exe).args([OPTIONS_OF, id]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(failed)?;
     let mut out = child.stdout.take().ok_or(t!("cannot read core options"))?;
     let reader = std::thread::spawn(move || {

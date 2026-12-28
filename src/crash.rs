@@ -56,9 +56,13 @@ extern "C" fn crashed(signal: c_int, info: *mut libc::siginfo_t, _: *mut c_void)
                 libc::write(log, what.cast(), libc::strlen(what));
                 say(log, b"\n");
             }
-            let mut frames = [std::ptr::null_mut(); 64];
-            let count = libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int);
-            libc::backtrace_symbols_fd(frames.as_ptr(), count, log);
+            // Android's own crash report, in its log, has the stack.
+            #[cfg(not(target_os = "android"))]
+            {
+                let mut frames = [std::ptr::null_mut(); 64];
+                let count = libc::backtrace(frames.as_mut_ptr(), frames.len() as c_int);
+                libc::backtrace_symbols_fd(frames.as_ptr(), count, log);
+            }
         }
         libc::raise(signal);
     }
@@ -72,6 +76,7 @@ pub fn watch(cache: &Path) {
     LOG.store(file.into_raw_fd(), Relaxed);
     unsafe {
         // The first use loads a library, which a crash is no time for.
+        #[cfg(not(target_os = "android"))]
         libc::backtrace([std::ptr::null_mut(); 1].as_mut_ptr(), 1);
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = crashed as extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) as usize;

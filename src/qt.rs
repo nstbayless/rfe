@@ -39,39 +39,39 @@ mod manual;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct ZqEvents {
-    keys: u32,
-    mouse_x: i32,
-    mouse_y: i32,
-    moved_x: i32,
-    moved_y: i32,
-    mouse_inside: bool,
-    mouse_left: bool,
-    mouse_right: bool,
-    quit: bool,
-    retime: bool,
-    reset: bool,
-    paused: bool,
-    gamepads: bool,
-    captured: i32,
-    page: i32,
-    open: *const c_char,
-    add_folder: *const c_char,
-    remove_folder: *const c_char,
+pub(crate) struct ZqEvents {
+    pub(crate) keys: u32,
+    pub(crate) mouse_x: i32,
+    pub(crate) mouse_y: i32,
+    pub(crate) moved_x: i32,
+    pub(crate) moved_y: i32,
+    pub(crate) mouse_inside: bool,
+    pub(crate) mouse_left: bool,
+    pub(crate) mouse_right: bool,
+    pub(crate) quit: bool,
+    pub(crate) retime: bool,
+    pub(crate) reset: bool,
+    pub(crate) paused: bool,
+    pub(crate) gamepads: bool,
+    pub(crate) captured: i32,
+    pub(crate) page: i32,
+    pub(crate) open: *const c_char,
+    pub(crate) add_folder: *const c_char,
+    pub(crate) remove_folder: *const c_char,
     /// One on a server is to be added.
-    add_server: bool,
+    pub(crate) add_server: bool,
     /// In GiB; below 0: not changed
-    cache: f64,
+    pub(crate) cache: f64,
     /// Where games from servers are to be kept
     /// What to do with which game: see `game_page::What`. 0: nothing
-    game_action: c_int,
-    game: *const c_char,
+    pub(crate) game_action: c_int,
+    pub(crate) game: *const c_char,
     /// In MiB; these count if `cache` does.
-    reserve: f64,
-    small: f64,
+    pub(crate) reserve: f64,
+    pub(crate) small: f64,
     /// Below 0: not changed
-    scan_at_start: i32,
-    rescan: bool,
+    pub(crate) scan_at_start: i32,
+    pub(crate) rescan: bool,
 }
 
 extern "C" {
@@ -201,6 +201,21 @@ impl Surface for QtSurface {
 
     fn proc_address(&self) -> ProcAddress {
         rfq_proc_address
+    }
+
+    #[cfg(target_os = "android")]
+    fn second(&self) -> Option<(u32, u32)> {
+        crate::android::second_size()
+    }
+
+    #[cfg(target_os = "android")]
+    fn begin_second(&self) -> bool {
+        crate::android::begin_second()
+    }
+
+    #[cfg(target_os = "android")]
+    fn end_second(&self) {
+        crate::android::end_second()
     }
 }
 
@@ -570,6 +585,7 @@ fn press(model: Model, source: Source) -> Press {
         Source::Axis(Axis::RightX, true) => Press::Left,
         Source::Axis(Axis::RightX, false) => Press::Right,
         _ if mappings::ui(model).alt.contains(&source) => Press::Customize,
+        _ if mappings::ui(model).alt2.contains(&source) => Press::Test,
         _ => match action(model, source) {
             Some(Action::Up) => Press::Up,
             Some(Action::Down) => Press::Down,
@@ -596,7 +612,7 @@ fn key_press(action: Action, editing: bool) -> Option<Press> {
         Action::Back => Press::Back,
         Action::Type('c' | 'C') => Press::Customize,
         Action::Erase | Action::Type('\u{7f}') if editing => Press::Customize,
-        Action::Erase | Action::Type('\u{7f}') => Press::Delete,
+        Action::Erase | Action::Type('\u{7f}') => Press::Test,
         _ => Press::Other,
     })
 }
@@ -642,12 +658,14 @@ fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
         Step::Mapping => prompts.insert(0, (customize, t!("customize"))),
         Step::Ready if lobby.ready() => {
             prompts[0].1 = if lobby.setup.in_game { t!("back to the game") } else { t!("start the game") };
-            prompts.insert(0, (customize, t!("test inputs")));
+            // On Test, unless it has none
+            let test = mappings::ui(model).alt2.first().map(|s| glyph(*s, "Del")).filter(|_| !keyboard).unwrap_or(if keyboard { Glyph::Framed("Del".into()) } else { customize.clone() });
+            prompts.insert(0, (test, t!("test inputs")));
         }
         Step::Ready => drop(prompts.remove(0)),
         _ => {}
     }
-    if let Some(own) = mappings::ui(model).delete.first().filter(|_| seat.step < Step::Ready) {
+    if let Some(own) = mappings::ui(model).alt2.first().filter(|_| seat.step < Step::Ready) {
         prompts.push((glyph(*own, "Del"), t!("test")));
     }
     if seat.step == Step::Ready && lobby.choosing_tap() {
@@ -1244,7 +1262,8 @@ impl Ui for Qt {
         }
         self.title = title.into();
         match Video::new(Box::new(QtSurface), &request) {
-            Ok(video) => {
+            Ok(mut video) => {
+                video.split = matches!(system, "nds" | "3ds");
                 self.video = Some(video);
                 self.start_with_shader(system);
             }
@@ -1412,7 +1431,7 @@ impl Ui for Qt {
             // The mouse belongs to whoever has the keyboard, unless a gamepad does the aiming.
             let port = self.pads.players.iter().find(|p| p.host.id == KEYBOARD).map_or(0, |p| p.port);
             if !self.pads.players.iter().any(|p| p.port == port && p.aims && p.host.id != KEYBOARD) {
-                add_qt_input(&mut input, port, &e, video.viewport);
+                add_qt_input(&mut input, port, &e, video);
             }
         }
         Events {
@@ -1430,10 +1449,15 @@ impl Ui for Qt {
     }
 }
 
-fn add_qt_input(input: &mut Input, port: usize, e: &ZqEvents, viewport: (i32, i32, i32, i32)) {
+fn add_qt_input(input: &mut Input, port: usize, e: &ZqEvents, video: &Video) {
     let point = &mut input.points[port];
-    point.at = e.mouse_inside.then(|| pointer(e.mouse_x as f32, e.mouse_y as f32, viewport)).flatten();
+    point.at = e.mouse_inside.then(|| pointer(e.mouse_x as f32, e.mouse_y as f32, video.viewport)).flatten().map(|at| crate::video::in_rows(at, video.rows));
     point.left = e.mouse_left;
+    // A finger on the second screen, which is the lower one of DS and 3DS games
+    #[cfg(target_os = "android")]
+    if let Some(at) = crate::android::second_touch().and_then(|(x, y)| video.second_pointer(x, y)) {
+        (point.at, point.left) = (Some(at), true);
+    }
     point.right = e.mouse_right;
     point.moved = (e.moved_x.clamp(-0x7fff, 0x7fff) as i16, e.moved_y.clamp(-0x7fff, 0x7fff) as i16);
 }

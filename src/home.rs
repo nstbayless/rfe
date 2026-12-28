@@ -717,6 +717,8 @@ impl Home {
         let (count, selected) = (self.items[level.item].children.len(), level.selected);
         match action {
             Action::Alt | Action::Type('s' | 'S' | 'c' | 'C') => Outcome::Settings,
+            // Its button in the corner, for touch screens
+            Action::Click(x, y) if self.settings.is_some() && self.is_on_corner(x, y) => Outcome::Settings,
             Action::Left | Action::Right if count > 1 => {
                 let right = action == Action::Right;
                 // Past an end it goes on in the same direction, and the other end comes from there.
@@ -773,6 +775,13 @@ impl Home {
             }
             _ => Outcome::Nothing,
         }
+    }
+
+    /// Is this on the corner where Settings is, as `compose` puts it?
+    fn is_on_corner(&self, x: i32, y: i32) -> bool {
+        let height = self.size.1 as f64;
+        let left = (self.size.0 as f64 / height.max(1.0) - CORNER.0 - 0.03) * height;
+        (left..left + CORNER.0 * height).contains(&(x as f64)) && (0.03 * height..(0.03 + CORNER.1) * height).contains(&(y as f64))
     }
 
     /// Lets go of the rows from this one on.
@@ -1310,6 +1319,10 @@ mod tests {
         assert_eq!(again.handle(Accept), Outcome::Chosen);
         assert_eq!((again.handle(Back), again.handle(Accept), again.handle(Accept)), (Outcome::Closed, Outcome::Opened, Outcome::Chosen));
         assert_eq!(h.handle(Action::Alt), Outcome::Settings);
+        h.size = (1920, 1080);
+        h.settings = Some(Glyph::Icon('S'));
+        assert_eq!(h.handle(Action::Click(1800, 60)), Outcome::Settings);
+        assert_ne!(h.handle(Action::Click(1800, 600)), Outcome::Settings);
     }
 
     fn settle(h: &mut Home, size: (u32, u32)) -> Vec<u8> {

@@ -2,6 +2,8 @@
 #[macro_use]
 mod text;
 mod achievements;
+#[cfg(target_os = "android")]
+mod android;
 mod audio;
 mod bios;
 mod content;
@@ -9,6 +11,8 @@ mod core;
 mod artwork;
 mod cheats;
 mod cores;
+#[cfg(any(target_os = "android", test))]
+mod coresig;
 mod crash;
 mod databases;
 mod fetches;
@@ -112,15 +116,21 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() -> ExitCode {
+    start(std::env::args_os().collect())
+}
+
+/// `args` with the program's name first. On Android src/android.rs calls it.
+fn start(args: Vec<OsString>) -> ExitCode {
     if let Some(code) = remote::answer_ssh() {
         return code;
     }
-    if std::env::args_os().skip(1).any(|a| a == "-h" || a == "--help") {
+    if args.iter().skip(1).any(|a| a == "-h" || a == "--help") {
         println!("{}", text::of(USAGE));
         return ExitCode::SUCCESS;
     }
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--update-databases") {
+    if args.get(1).is_some_and(|a| a == "--update-databases") {
         let result = cores::Dirs::from_env().and_then(|dirs| databases::update(&dirs, &mut |m| eprintln!("{m}")));
         return match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -130,15 +140,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    if std::env::args_os().nth(1).is_some_and(|a| a == fetches::FETCH) {
-        let mut rest = std::env::args_os().skip(2).map(PathBuf::from);
+    if args.get(1).is_some_and(|a| a == fetches::FETCH) {
+        let mut rest = args.iter().skip(2).map(PathBuf::from);
         let (Some(file), Some(game)) = (rest.next(), rest.next()) else { return ExitCode::from(2) };
         return fetches::run(file, game);
     }
-    if std::env::args_os().nth(1).is_some_and(|a| a == core::OPTIONS_OF) {
-        return core::print_options(std::env::args().nth(2).unwrap_or_default());
+    if args.get(1).is_some_and(|a| a == core::OPTIONS_OF) {
+        return core::print_options(args.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default());
     }
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--mappings") {
+    if args.get(1).is_some_and(|a| a == "--mappings") {
         return match cores::Dirs::from_env() {
             Ok(dirs) => {
                 mappings::load(&dirs.mappings);
@@ -151,7 +161,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let args = match parse(std::env::args_os().skip(1)) {
+    let args = match parse(args.into_iter().skip(1)) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("rfe: {e}\n\n{}", text::of(USAGE));
@@ -163,34 +173,27 @@ fn main() -> ExitCode {
         Ok(Next::Leave) => ExitCode::SUCCESS,
         Ok(next) => {
             // Cores are not made to be started twice in one process, so each game gets a new one.
-            use std::os::unix::process::CommandExt;
-            let e = std::env::current_exe().map(|exe| {
-                let mut command = std::process::Command::new(exe);
-                command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM);
-                command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
-                if library::is_unfinished() {
-                    command.env(library::SCANNING, "1");
-                } else {
-                    command.env_remove(library::SCANNING);
-                }
-                if library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) {
-                    command.env(library::SCANNED, "1");
-                }
-                match next {
-                    Next::Play(rom, from_home, how) => {
-                        if !how.is_empty() {
-                            command.env(HOW, how);
-                        }
-                        if from_home {
-                            command.env(FROM_HOME, "1");
-                        }
-                        command.arg("--").arg(rom);
+            let mut env: Vec<(&str, Option<String>)> = vec![(HOW, None), (FROM_HOME, None), (PROBLEM, None)];
+            env.push((qt::PRIMARY, Some(qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).clone())));
+            env.push((library::SCANNING, library::is_unfinished().then(|| "1".into())));
+            if library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) {
+                env.push((library::SCANNED, Some("1".into())));
+            }
+            let mut arguments: Vec<OsString> = vec![if big_picture { "--big-picture" } else { "--qt" }.into()];
+            match next {
+                Next::Play(rom, from_home, how) => {
+                    if !how.is_empty() {
+                        env.push((HOW, Some(how)));
                     }
-                    Next::Home(problem) => drop(command.env(PROBLEM, problem.replace('\0', ""))),
-                    Next::Leave => {}
+                    if from_home {
+                        env.push((FROM_HOME, Some("1".into())));
+                    }
+                    arguments.extend(["--".into(), rom.into_os_string()]);
                 }
-                command.exec()
-            });
+                Next::Home(problem) => env.push((PROBLEM, Some(problem.replace('\0', "")))),
+                Next::Leave => {}
+            }
+            let e = restart(arguments, &env);
             eprintln!("rfe: cannot restart: {e:?}");
             ExitCode::FAILURE
         }
@@ -199,6 +202,27 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Starts rfe again with these arguments, and the variables of `env` set (Some) or removed (None).
+/// Only returns on failure.
+#[cfg(not(target_os = "android"))]
+fn restart(arguments: Vec<OsString>, env: &[(&str, Option<String>)]) -> Result<std::convert::Infallible, std::io::Error> {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    for (name, value) in env {
+        match value {
+            Some(value) => drop(command.env(name, value)),
+            None => drop(command.env_remove(name)),
+        }
+    }
+    Err(command.args(arguments).exec())
+}
+
+/// Android has no exec for an app: a new activity, in another process, takes over (src/android.rs).
+#[cfg(target_os = "android")]
+fn restart(arguments: Vec<OsString>, env: &[(&str, Option<String>)]) -> Result<std::convert::Infallible, String> {
+    android::restart(arguments, env)
 }
 
 /// Set for a game that was chosen on the main screen: it is where to go afterwards.

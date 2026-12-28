@@ -1,5 +1,6 @@
 //! Host gamepads (and the keyboard): what they are, who has which port, and what their buttons
 //! do on the emulated pad.
+use std::path::Path;
 use std::time::{Duration, Instant};
 use crate::core::Input;
 use crate::mappings;
@@ -787,6 +788,29 @@ fn behind_steam(devices: &str, ids: (u16, u16), handle: u64) -> Option<(u16, Str
     found.iter().all(|f| f.0 == bus).then(|| (bus, if one { found.swap_remove(0).1 } else { String::new() }))
 }
 
+/// On Android, how a gamepad is connected (Linux's number), and whether it is part of the device,
+/// going by what Linux says of it: Android tells SDL only whether it is external, and SDL takes an
+/// external one that is not among the USB devices that apps can see to be on Bluetooth. So are
+/// handhelds' own controls, which their system makes, claiming to be on USB. `devices`:
+/// /proc/bus/input/devices. `sys`: /sys. None: it is not there.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn from_linux(devices: &str, ids: (u16, u16), name: &str, sys: &Path) -> Option<(u16, bool)> {
+    let hex = |line: &str, key: &str| line.split_whitespace().find_map(|w| w.strip_prefix(key)).and_then(|v| u16::from_str_radix(v, 16).ok());
+    let found: Vec<(u16, &str, &str)> = devices.split("\n\n").filter_map(|device| {
+        let line = device.lines().find(|l| l.starts_with("I:"))?;
+        let field = |key: &str| device.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_default().trim().trim_matches('"');
+        ((hex(line, "Vendor=")?, hex(line, "Product=")?) == ids).then(|| (hex(line, "Bus="), field("N: Name="), field("S: Sysfs=")))
+            .and_then(|(bus, name, place)| Some((bus?, name, place)))
+    }).collect();
+    let named: Vec<_> = found.iter().filter(|f| f.1 == name).collect();
+    let &&(bus, _, place) = if named.is_empty() { found.iter().collect::<Vec<_>>() } else { named }.first()?;
+    // Made by the system, and not for something on Bluetooth (which comes through uhid, elsewhere)
+    let made = place.starts_with("/devices/virtual/input/") && bus != 5;
+    let joined = sys.join(place.trim_start_matches('/'));
+    let fixed = joined.ancestors().find_map(|d| std::fs::read_to_string(d.join("removable")).ok()).is_some_and(|k| k.trim() == "fixed");
+    Some((bus, made || fixed))
+}
+
 /// Steam says of the new Steam Controller that it is the one on a cable, however it is connected. Its
 /// number as it really is, going by what is there.
 fn unmasked(devices: &str, ids: (u16, u16)) -> (u16, u16) {
@@ -830,7 +854,12 @@ impl Host {
         let real_ids = unmasked(&devices, ids);
         let real = (handle != 0).then(|| behind_steam(&devices, real_ids, handle)).flatten();
         let (number, serial) = real.unwrap_or_else(|| (pad.bus(), pad.serial()));
-        let bus = bus_of(number, real_ids, pad.is_fixed);
+        #[cfg(target_os = "android")]
+        let (number, is_fixed) = from_linux(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default(), ids, &name, Path::new("/sys"))
+            .unwrap_or((number, pad.is_fixed));
+        #[cfg(not(target_os = "android"))]
+        let is_fixed = pad.is_fixed;
+        let bus = bus_of(number, real_ids, is_fixed);
         let mut has = 0;
         Button::ALL.iter().filter(|b| pad.has_button(**b)).for_each(|b| has |= bit(Source::Button(*b)));
         Axis::ALL.iter().filter(|a| pad.has_axis(**a)).for_each(|a| has |= bit(Source::Axis(*a, false)));
@@ -1366,5 +1395,27 @@ pub mod tests {
         input.buttons[1] = 1 << 6 | 1;
         turn_knob(&mut input, 1, &mut k, Default::default());
         assert_eq!((input.buttons[1], input.sticks[1][0] < 32767, input.sticks[1][0] > 32000), (1, true, true));
+    }
+
+    #[test]
+    fn bus_from_linux() {
+        // An AYN Thor's own controls, a gamepad on Bluetooth, and one on USB through a fixed hub
+        let devices = "I: Bus=0003 Vendor=2020 Product=0111 Version=0000\nN: Name=\"Odin Controller\"\nP: Phys=\nS: Sysfs=/devices/virtual/input/input9\nU: Uniq=\n\n\
+            I: Bus=0005 Vendor=045e Product=0b13 Version=0509\nN: Name=\"Xbox Wireless Controller\"\nS: Sysfs=/devices/virtual/misc/uhid/0005:045E:0B13.0001/input/input12\n\n\
+            I: Bus=0003 Vendor=2dc8 Product=310b Version=0111\nN: Name=\"8BitDo Ultimate 2C\"\nS: Sysfs=/devices/platform/usb1/1-1/1-1.2/1-1.2:1.0/input/input13\n\n\
+            I: Bus=0003 Vendor=2dc8 Product=310b Version=0111\nN: Name=\"8BitDo Ultimate 2C Keyboard\"\nS: Sysfs=/devices/platform/usb1/1-1/1-1.2/1-1.2:1.1/input/input14\n";
+        let sys = std::env::temp_dir().join(format!("rfe-sys-{}", std::process::id()));
+        std::fs::create_dir_all(sys.join("devices/platform/usb1/1-1/1-1.2")).unwrap();
+        std::fs::write(sys.join("devices/platform/usb1/1-1/1-1.2/removable"), "removable\n").unwrap();
+        let of = |ids, name| from_linux(devices, ids, name, &sys);
+        assert_eq!(of((0x2020, 0x0111), "Odin Controller"), Some((3, true)));
+        assert_eq!(of((0x045e, 0x0b13), "Xbox Wireless Controller"), Some((5, false)));
+        assert_eq!(of((0x2dc8, 0x310b), "8BitDo Ultimate 2C"), Some((3, false)));
+        assert_eq!(of((0x1234, 0x5678), "Nothing"), None);
+        std::fs::write(sys.join("devices/platform/usb1/1-1/removable"), "fixed\n").unwrap();
+        std::fs::remove_file(sys.join("devices/platform/usb1/1-1/1-1.2/removable")).unwrap();
+        assert_eq!(of((0x2dc8, 0x310b), "8BitDo Ultimate 2C"), Some((3, true)));
+        std::fs::remove_dir_all(&sys).unwrap();
+        assert_eq!([(3, true), (5, false)].map(|(n, f)| bus_of(n, (0x2020, 0x0111), f)), [Bus::BuiltIn, Bus::Bluetooth]);
     }
 }

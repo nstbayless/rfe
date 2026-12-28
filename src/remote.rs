@@ -10,7 +10,9 @@ use curl::easy::{Easy, InfoType};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(not(target_os = "android"))]
+use std::process::{Child, Command, Stdio};
+#[cfg(not(target_os = "android"))]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -118,6 +120,10 @@ impl Address {
 
     pub fn of(path: &Path) -> Option<Address> {
         Address::parse(path.to_str().filter(|_| is_remote(path))?).ok().map(|a| a.0)
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// Without the path
@@ -389,6 +395,7 @@ fn fingerprint(text: &str) -> Option<String> {
     Some(text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || ":+/=".contains(*c)).collect())
 }
 
+#[cfg(not(target_os = "android"))]
 fn ssh_trouble(said: &str) -> Trouble {
     if said.contains("IDENTIFICATION HAS CHANGED") {
         return Trouble::Other(t!("host key changed: server reinstalled, or connection intercepted. Remove the old key with ssh-keygen -R to accept the new one.").into());
@@ -413,19 +420,30 @@ fn ssh_trouble(said: &str) -> Trouble {
 }
 
 struct Sftp {
+    /// ssh, or on Android libssh2's connection: what holds the channel open
+    #[cfg(not(target_os = "android"))]
     child: Child,
-    to: ChildStdin,
-    from: std::io::BufReader<ChildStdout>,
+    #[cfg(target_os = "android")]
+    _connection: Box<dyn std::any::Any + Send>,
+    to: Box<dyn Write + Send>,
+    from: std::io::BufReader<Box<dyn Read + Send>>,
     last: u32,
     address: Address,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for Sftp {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
+
+#[cfg(any(target_os = "android", test))]
+// On the desktop only its tests use it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "remote_ssh2.rs"]
+mod ssh2_channel;
 
 const PART: u32 = 32 << 10;
 /// So many parts are asked for before the first has come: otherwise distance makes it slow.
@@ -494,6 +512,19 @@ const LINK: u32 = 0o120000;
 const FILE: u32 = 0o100000;
 
 impl Sftp {
+    #[cfg(target_os = "android")]
+    fn connect(address: &Address, trust: Option<&str>) -> Result<Sftp, Trouble> {
+        let channel = ssh2_channel::open(address, trust)?;
+        let from = std::io::BufReader::with_capacity(256 << 10, channel.from);
+        let mut sftp = Sftp { _connection: channel.keep, to: channel.to, from, last: 0, address: address.clone() };
+        match sftp.send(kind::INIT, &3u32.to_be_bytes()).and_then(|()| sftp.receive()) {
+            Ok((kind::VERSION, _)) => Ok(sftp),
+            Ok(_) => Err(Trouble::Other(t!("unexpected response").into())),
+            Err(e) => Err(Trouble::Other(e.text)),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn connect(address: &Address, trust: Option<&str>) -> Result<Sftp, Trouble> {
         let exe = std::env::current_exe().map_err(|e| Trouble::Other(e.to_string()))?;
         let mut ssh = Command::new("ssh");
@@ -532,7 +563,8 @@ impl Sftp {
                 }
             }
         });
-        let mut sftp = Sftp { child, to, from: std::io::BufReader::with_capacity(256 << 10, from), last: 0, address: address.clone() };
+        let from: Box<dyn Read + Send> = Box::new(from);
+        let mut sftp = Sftp { child, to: Box::new(to), from: std::io::BufReader::with_capacity(256 << 10, from), last: 0, address: address.clone() };
         let hello = sftp.send(kind::INIT, &3u32.to_be_bytes()).and_then(|()| sftp.receive());
         match hello {
             Ok((kind::VERSION, _)) => Ok(sftp),
@@ -758,7 +790,18 @@ struct Ftp {
     address: Address,
     /// Does it know the newer way of listing? None: not tried yet
     exact: Option<bool>,
+    /// Did it take the last whole path in one CWD? Otherwise each folder on the way is a CWD of its
+    /// own, and a round trip: many, in a deep folder, far away.
+    whole: bool,
+    /// Requests since a whole path was last tried
+    since_whole: u32,
 }
+
+/// libcurl's CURLFTPMETHOD_MULTICWD and CURLFTPMETHOD_SINGLECWD, which the crate does not have
+const EACH_FOLDER: std::ffi::c_long = 1;
+const WHOLE_PATH: std::ffi::c_long = 3;
+/// A server can begin to take whole paths: when it did not, they are tried again after so many requests.
+const TRY_WHOLE_AGAIN: u32 = 100;
 
 /// Options that the crate has no function for. With no text: as it was at first
 fn set_number(easy: &Easy, option: curl_sys::CURLoption, value: std::ffi::c_long) {
@@ -813,7 +856,7 @@ impl Ftp {
             // The user has vouched for just this one.
             easy.ssl_verify_peer(false).and_then(|()| easy.ssl_verify_host(false)).and_then(|()| easy.pinned_public_key(key)).map_err(failed)?;
         }
-        let mut ftp = Ftp { easy, base, address: address.clone(), exact: None };
+        let mut ftp = Ftp { easy, base, address: address.clone(), exact: None, whole: true, since_whole: 0 };
         let Err(e) = ftp.fetch_list("/~", true) else { 
             ftp.exact = Some(true);
             return Ok(ftp);
@@ -838,12 +881,12 @@ impl Ftp {
 
     fn url(&mut self, path: &str, folder: bool) -> String {
         let home = self.address.from_home(path);
-        // From the server's top it has to start with another "/".
-        let (start, rest) = home.as_deref().map_or(("%2F", path.trim_start_matches('/')), |p| ("", p));
+        // From the server's top it has to start with another "/": "%2Fa/b" is "/a/b", which is
+        // "CWD /a/b", or "CWD /", "CWD a" for each folder on the way.
+        let rest = home.as_deref().unwrap_or(path.trim_start_matches('/'));
         let mut url = self.base.clone();
         if home.is_none() {
-            url += start;
-            url += if rest.is_empty() { "" } else { "/" };
+            url += "%2F";
         }
         let names: Vec<String> = rest.split('/').filter(|n| !n.is_empty()).map(|n| self.easy.url_encode(n.as_bytes())).collect();
         url += &names.join("/");
@@ -853,7 +896,32 @@ impl Ftp {
         url
     }
 
+    /// Does what asks for a path, the way of going there that worked last: the whole path in one
+    /// CWD, or each folder on the way. If the server would not go there, the other way is tried,
+    /// and kept if it works, as the server can change. Whole paths are tried again now and then.
+    fn by_path<T>(&mut self, mut what: impl FnMut(&mut Ftp) -> Result<T, curl::Error>) -> Result<T, curl::Error> {
+        let whole = self.whole || self.since_whole >= TRY_WHOLE_AGAIN;
+        let mut go = |ftp: &mut Ftp, whole: bool| {
+            set_number(&ftp.easy, curl_sys::CURLOPT_FTP_FILEMETHOD, if whole { WHOLE_PATH } else { EACH_FOLDER });
+            ftp.since_whole = if whole { 0 } else { ftp.since_whole + 1 };
+            let result = what(ftp);
+            // CURLE_REMOTE_ACCESS_DENIED: a CWD failed. Otherwise this way works.
+            if !matches!(&result, Err(e) if e.code() == 9) {
+                ftp.whole = whole;
+            }
+            result
+        };
+        match go(self, whole) {
+            Err(e) if e.code() == 9 => go(self, !whole),
+            result => result,
+        }
+    }
+
     fn fetch_list(&mut self, folder: &str, exact: bool) -> Result<Vec<u8>, curl::Error> {
+        self.by_path(|ftp| ftp.fetch_list_once(folder, exact))
+    }
+
+    fn fetch_list_once(&mut self, folder: &str, exact: bool) -> Result<Vec<u8>, curl::Error> {
         let url = self.url(folder, true);
         self.easy.url(&url)?;
         unset(&self.easy, curl_sys::CURLOPT_RANGE);
@@ -924,16 +992,16 @@ impl Server for Ftp {
         }
         let url = self.url(path, false);
         let mut stopped = false;
-        let mut left = len;
-        let result = (|| {
-            self.easy.url(&url)?;
-            unset(&self.easy, curl_sys::CURLOPT_CUSTOMREQUEST);
+        let result = self.by_path(|ftp| {
+            let mut left = len;
+            ftp.easy.url(&url)?;
+            unset(&ftp.easy, curl_sys::CURLOPT_CUSTOMREQUEST);
             if from == 0 && len == u64::MAX {
-                unset(&self.easy, curl_sys::CURLOPT_RANGE);
+                unset(&ftp.easy, curl_sys::CURLOPT_RANGE);
             } else {
-                self.easy.range(&format!("{from}-{}", from.saturating_add(len - 1).min(i64::MAX as u64 - 1)))?;
+                ftp.easy.range(&format!("{from}-{}", from.saturating_add(len - 1).min(i64::MAX as u64 - 1)))?;
             }
-            let mut transfer = self.easy.transfer();
+            let mut transfer = ftp.easy.transfer();
             transfer.write_function(|data| {
                 let part = &data[..data.len().min(left.min(usize::MAX as u64) as usize)];
                 left -= part.len() as u64;
@@ -944,7 +1012,7 @@ impl Server for Ftp {
                 Ok(data.len())
             })?;
             transfer.perform()
-        })();
+        });
         match result {
             Err(e) if !stopped => Err(Failure { lost: is_lost(&e), text: format!("{path}: {}", describe(&e)) }),
             _ => Ok(()),
@@ -1142,5 +1210,123 @@ pub mod tests {
         let mounts = "/dev/sda / ext4 rw 0 0\nnas:/x /mnt/my\\040nas nfs4 rw 0 0\n/dev/sdb /mnt/my\\040nas/usb ext4 rw 0 0\n";
         let is = |p: &str| on_network(mounts, Path::new(p));
         assert!(is("/mnt/my nas/roms") && !is("/mnt/my nas/usb/roms") && !is("/home/me"));
+    }
+
+    /// An FTP server for the tests, with /a/b/c/f.bin. `whole`: does it take a path through more
+    /// than one folder in one CWD, which can change. Says what CWDs it was given.
+    fn ftp_server(whole: Arc<std::sync::atomic::AtomicBool>) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cwds = Arc::new(Mutex::new(Vec::new()));
+        let told = cwds.clone();
+        std::thread::spawn(move || {
+            for control in listener.incoming().flatten() {
+                let mut to = control.try_clone().unwrap();
+                let mut say = |line: &str| to.write_all(format!("{line}\r\n").as_bytes()).unwrap();
+                say("220 test");
+                let (mut cwd, mut data) = (String::from("/"), None::<TcpListener>);
+                for line in BufReader::new(control).lines() {
+                    let Ok(line) = line else { break };
+                    let (command, argument) = line.split_once(' ').unwrap_or((&line, ""));
+                    let path = |to: &str| match to {
+                        _ if to.starts_with('/') => to.to_string(),
+                        _ => join(&cwd, to),
+                    };
+                    let mut send = |text: &[u8], say: &mut dyn FnMut(&str)| {
+                        say("150 here");
+                        data.take().unwrap().accept().unwrap().0.write_all(text).unwrap();
+                        say("226 done");
+                    };
+                    match command {
+                        "USER" => say("331 password"),
+                        "PASS" => say("230 in"),
+                        "PWD" => say("257 \"/\""),
+                        "TYPE" => say("200 ok"),
+                        "CWD" => {
+                            told.lock().unwrap().push(argument.to_string());
+                            let to = path(argument).trim_end_matches('/').to_string();
+                            let known = ["", "/a", "/a/b", "/a/b/c"].contains(&to.as_str());
+                            let whole = whole.load(std::sync::atomic::Ordering::Relaxed);
+                            if known && (whole || !argument.trim_matches('/').contains('/')) {
+                                cwd = if to.is_empty() { "/".into() } else { to };
+                                say("250 there");
+                            } else {
+                                say("550 no");
+                            }
+                        }
+                        "EPSV" => {
+                            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                            say(&format!("229 passive (|||{}|)", listener.local_addr().unwrap().port()));
+                            data = Some(listener);
+                        }
+                        "MLSD" => {
+                            let list = match cwd.as_str() {
+                                "/a/b/c" => "type=file;size=11;modify=20260102030405; f.bin\r\n",
+                                "/a/b" => "type=dir;modify=20260102030405; c\r\n",
+                                "/a" => "type=dir;modify=20260102030405; b\r\n",
+                                _ => "type=dir;modify=20260102030405; a\r\n",
+                            };
+                            send(list.as_bytes(), &mut say);
+                        }
+                        "SIZE" if path(argument) == "/a/b/c/f.bin" => say("213 11"),
+                        "RETR" if path(argument) == "/a/b/c/f.bin" => send(b"hello world", &mut say),
+                        "SIZE" | "RETR" => say("550 no"),
+                        "QUIT" => break,
+                        _ => say("502 no"),
+                    }
+                }
+            }
+        });
+        (port, cwds)
+    }
+
+    #[test]
+    fn ftp_paths_in_one_cwd_or_each_folder() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let names = |items: Vec<Item>| items.into_iter().map(|i| i.name).collect::<Vec<_>>();
+        let whole = Arc::new(AtomicBool::new(true));
+        let (port, cwds) = ftp_server(whole.clone());
+        let address = Address::parse(&format!("ftp://127.0.0.1:{port}/a")).unwrap().0;
+        let mut ftp = Ftp::connect(&address, "", None).unwrap();
+        let read = |ftp: &mut Ftp| {
+            let mut got = Vec::new();
+            ftp.read("/a/b/c/f.bin", 0, u64::MAX, &mut |d| { got.extend_from_slice(d); true }).map(|()| got)
+        };
+        let last = |n: usize| cwds.lock().unwrap().iter().rev().take(n).rev().cloned().collect::<Vec<_>>();
+
+        // A whole path in one CWD, while the server takes it
+        assert_eq!(names(ftp.list("/a/b/c").unwrap()), ["f.bin"]);
+        assert!(ftp.whole && last(1) == ["/a/b/c"], "{:?}", last(9));
+        assert_eq!(read(&mut ftp).unwrap(), b"hello world");
+
+        // It stops taking it: each folder on the way, from then on
+        whole.store(false, Relaxed);
+        assert_eq!(names(ftp.list("/a/b").unwrap()), ["c"]);
+        assert!(!ftp.whole && last(3) == ["/", "a", "b"], "{:?}", last(9));
+        assert_eq!(read(&mut ftp).unwrap(), b"hello world");
+        assert!(ftp.list("/a/nothing").is_err());
+        assert_eq!(names(ftp.list("/a").unwrap()), ["b"]);
+        assert!(!ftp.whole);
+
+        // It takes it again: noticed when whole paths are tried again. (curl sends no CWD for the
+        // folder it is in: these are two.)
+        whole.store(true, Relaxed);
+        for n in 0..TRY_WHOLE_AGAIN {
+            let folder = ["/a/b", "/a/b/c"][n as usize % 2];
+            assert!(!ftp.list(folder).unwrap().is_empty());
+        }
+        assert!(ftp.whole && last(1) == ["/a/b/c"], "{:?}", last(9));
+        assert_eq!(read(&mut ftp).unwrap(), b"hello world");
+
+        // From the start without it
+        let whole = Arc::new(AtomicBool::new(false));
+        let (port, _) = ftp_server(whole);
+        let address = Address::parse(&format!("ftp://127.0.0.1:{port}/")).unwrap().0;
+        let mut ftp = Ftp::connect(&address, "", None).unwrap();
+        assert_eq!(read(&mut ftp).unwrap(), b"hello world");
+        assert_eq!(names(ftp.list("/a/b/c").unwrap()), ["f.bin"]);
+        assert!(!ftp.whole);
     }
 }

@@ -78,7 +78,7 @@ pub fn start(dirs: &Dirs, game: &Path, keep: bool) -> Result<Fetch, String> {
     if keep {
         std::fs::write(wish(&file), "only").map_err(|e| e.to_string())?;
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::cores::program().map_err(|e| e.to_string())?;
     let child = Command::new(exe).arg(FETCH).arg(&file).arg(game).stdin(Stdio::null()).spawn().map_err(|e| t!("cannot start the download: {e}", e))?;
     Ok(Fetch { file, pid: child.id() as i32, game: game.into(), done: 0, total: 0, keep, end: None })
 }

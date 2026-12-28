@@ -40,6 +40,8 @@ pub struct Controls {
     pub alt: Vec<Source>,
     /// To delete with. Those with too few buttons have none, and `alt` does it there.
     pub delete: Vec<Source>,
+    /// A second `alt`, for testing inputs in the gamepad setup. If nothing is said, those for deleting.
+    pub alt2: Vec<Source>,
     /// Up, down, left, right
     pub ways: [Vec<Source>; 4],
 }
@@ -245,12 +247,14 @@ impl Book {
             Some(each(said).iter().filter_map(|n| source(n, kind, model)).filter(|s| model.has(*s)).collect())
         };
         let way = |name: &str, cross, axis, negative| list(name).unwrap_or_else(|| vec![Source::Button(cross), Source::Axis(axis, negative)]);
+        let delete = list("delete").unwrap_or_default();
         Controls {
+            alt2: list("alt2").unwrap_or_else(|| delete.clone()),
             confirm: list("confirm").unwrap_or_default(),
             finish: list("finish").unwrap_or_default(),
             cancel: list("cancel").unwrap_or_default(),
             alt: list("alt").unwrap_or_default(),
-            delete: list("delete").unwrap_or_default(),
+            delete,
             ways: [
                 way("up", Button::DPadUp, Axis::LeftY, true), way("down", Button::DPadDown, Axis::LeftY, false),
                 way("left", Button::DPadLeft, Axis::LeftX, true), way("right", Button::DPadRight, Axis::LeftX, false),
