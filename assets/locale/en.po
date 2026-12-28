@@ -1088,7 +1088,7 @@ msgstr "download: {e}"
 msgid "Invalid {device} code. Example: {example}"
 msgstr "Invalid {device} code. Example: {example}"
 
-#: src/content.rs src/hacks.rs
+#: src/content.rs
 #, fuzzy
 msgid "cannot read the archive"
 msgstr "cannot read the archive"
@@ -1400,6 +1400,11 @@ msgstr "Save data"
 
 #: src/disk.rs
 #, fuzzy
+msgid "Manuals"
+msgstr "Manuals"
+
+#: src/disk.rs
+#, fuzzy
 msgid "Databases"
 msgstr "Databases"
 
@@ -1445,6 +1450,11 @@ msgstr "Saves and save states"
 
 #: src/disk.rs
 #, fuzzy
+msgid "PDF files"
+msgstr "PDF files"
+
+#: src/disk.rs
+#, fuzzy
 msgid "Game identification data"
 msgstr "Game identification data"
 
@@ -1465,8 +1475,18 @@ msgstr "BIOS folder"
 
 #: src/disk.rs
 #, fuzzy
-msgid "Settings, shaders, manuals, partial downloads"
-msgstr "Settings, shaders, manuals, partial downloads"
+msgid "Settings, shaders, hacks, partial downloads"
+msgstr "Settings, shaders, hacks, partial downloads"
+
+#: src/disk.rs
+#, fuzzy
+msgid "Folder of a core"
+msgstr "Folder of a core"
+
+#: src/disk.rs src/warm.rs
+#, fuzzy
+msgid "Cannot delete the file."
+msgstr "Cannot delete the file."
 
 #: src/disk.rs
 #, fuzzy
@@ -1518,10 +1538,20 @@ msgstr "Games with hacks cannot be streamed."
 msgid "{core} does not support disc streaming."
 msgstr "{core} does not support disc streaming."
 
+#: src/game.rs src/qt/pause.rs
+#, fuzzy
+msgid "Load State"
+msgstr "Load State"
+
 #: src/game.rs src/qt.rs
 #, fuzzy
 msgid "Download complete"
 msgstr "Download complete"
+
+#: src/hacks.rs src/manuals.rs src/qt/hacks.rs src/qt/saves.rs
+#, fuzzy
+msgid "not found"
+msgstr "not found"
 
 #: src/hacks.rs
 #, fuzzy
@@ -1540,35 +1570,35 @@ msgstr "{kind} files cannot be patched"
 
 #: src/hacks.rs
 #, fuzzy
-msgid "Not enough memory to patch this game: {n} MiB required"
-msgstr "Not enough memory to patch this game: {n} MiB required"
-
-#: src/hacks.rs
-#, fuzzy
 msgid "unsupported file names in {file}"
 msgstr "unsupported file names in {file}"
 
 #: src/hacks.rs
 #, fuzzy
-msgid "unsupported file name: {name}"
-msgstr "unsupported file name: {name}"
+msgid "Not enough memory to patch this game: {n} MiB required"
+msgstr "Not enough memory to patch this game: {n} MiB required"
+
+#: src/hacks.rs
+#, fuzzy
+msgid "cannot read {file}"
+msgstr "cannot read {file}"
 
 #: src/hacks.rs
 #, fuzzy
 msgid "{kind} files are not supported: extract the patch to {folder}"
 msgstr "{kind} files are not supported: extract the patch to {folder}"
 
-#: src/hacks.rs src/manuals.rs src/qt/hacks.rs
+#: src/hacks.rs
 #, fuzzy
-msgid "not found"
-msgstr "not found"
+msgid "unsupported file name: {name}"
+msgstr "unsupported file name: {name}"
 
 #: src/home.rs
 #, fuzzy
 msgid "Select"
 msgstr "Select"
 
-#: src/home.rs
+#: src/home.rs src/qt/home.rs
 #, fuzzy
 msgid "Back"
 msgstr "Back"
@@ -1585,7 +1615,12 @@ msgstr[1] "{n} games"
 msgid "Categories updated"
 msgstr "Categories updated"
 
-#: src/home.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#: src/home.rs src/qt/home.rs
+#, fuzzy
+msgid "Search"
+msgstr "Search"
+
+#: src/home.rs src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Settings"
 msgstr "Settings"
@@ -2082,7 +2117,7 @@ msgstr "Symbols"
 msgid "Space"
 msgstr "Space"
 
-#: src/menu.rs
+#: src/menu.rs src/qt/home.rs src/qt/saves.rs src/qt.cpp
 #, fuzzy
 msgid "Delete"
 msgstr "Delete"
@@ -2149,6 +2184,11 @@ msgstr "back"
 
 #: src/menu.rs
 #, fuzzy
+msgid "scroll"
+msgstr "scroll"
+
+#: src/menu.rs
+#, fuzzy
 msgid "Emulated"
 msgstr "Emulated"
 
@@ -2157,7 +2197,7 @@ msgstr "Emulated"
 msgid "Physical"
 msgstr "Physical"
 
-#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs
+#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "Restore defaults"
 msgstr "Restore defaults"
@@ -2332,7 +2372,7 @@ msgstr "Unlocked"
 msgid "Not supported"
 msgstr "Not supported"
 
-#: src/qt/achievements.rs src/qt/pause.rs
+#: src/qt/achievements.rs src/qt/shading.rs
 #, fuzzy
 msgid "Active"
 msgstr "Active"
@@ -2379,7 +2419,7 @@ msgstr "Unavailable"
 msgid "Connecting..."
 msgstr "Connecting..."
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "None"
 msgstr "None"
@@ -2401,8 +2441,8 @@ msgstr "Unlock achievements while playing"
 
 #: src/qt/achievements.rs
 #, fuzzy
-msgid "Account"
-msgstr "Account"
+msgid "Account..."
+msgstr "Account..."
 
 #: src/qt/achievements.rs
 #, fuzzy
@@ -2439,7 +2479,7 @@ msgstr "Indicators"
 msgid "Challenges, progress and leaderboard timers during play"
 msgstr "Challenges, progress and leaderboard timers during play"
 
-#: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp
+#: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/saves.rs src/qt/servers.rs src/qt.cpp
 #, fuzzy
 msgid "Cancel"
 msgstr "Cancel"
@@ -2534,7 +2574,7 @@ msgstr "No entries"
 msgid "Update & Launch"
 msgstr "Update & Launch"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/saves.rs src/qt.cpp
 #, fuzzy
 msgid "Launch"
 msgstr "Launch"
@@ -2609,20 +2649,25 @@ msgstr "Achievements..."
 msgid "Progress and leaderboards"
 msgstr "Progress and leaderboards"
 
-#: src/qt/game_page.rs src/qt/home.rs
+#: src/qt/game_page.rs
 #, fuzzy
-msgid "Not set"
-msgstr "Not set"
+msgid "Core..."
+msgstr "Core..."
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Set Core"
-msgstr "Set Core"
+msgid "Set Core..."
+msgstr "Set Core..."
 
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Emulator core for this game"
 msgstr "Emulator core for this game"
+
+#: src/qt/game_page.rs src/qt/pause.rs
+#, fuzzy
+msgid "Settings..."
+msgstr "Settings..."
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2639,10 +2684,20 @@ msgstr "Cheats, Hacks, & Patches..."
 msgid "Romhacks, Game Genie, Action Replay"
 msgstr "Romhacks, Game Genie, Action Replay"
 
-#: src/qt/game_page.rs src/qt/manual.rs src/qt/pause.rs
+#: src/qt/game_page.rs
 #, fuzzy
-msgid "Manual"
-msgstr "Manual"
+msgid "Saved Data..."
+msgstr "Saved Data..."
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Save data and save states of each patch set"
+msgstr "Save data and save states of each patch set"
+
+#: src/qt/game_page.rs src/qt/pause.rs
+#, fuzzy
+msgid "Manual..."
+msgstr "Manual..."
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2699,10 +2754,10 @@ msgstr "launch now (disc streaming)"
 msgid "Not a remote game."
 msgstr "Not a remote game."
 
-#: src/qt/game_page.rs src/qt/hacks.rs src/qt/inspect.rs src/qt/servers.rs
+#: src/qt/game_page.rs src/qt/hacks.rs src/qt/manual.rs
 #, fuzzy
-msgid "Downloading {name}"
-msgstr "Downloading {name}"
+msgid "Downloading {name} from {server}"
+msgstr "Downloading {name} from {server}"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2711,8 +2766,8 @@ msgstr "download in background"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Downloading {name}: {done} of {total} MiB"
-msgstr "Downloading {name}: {done} of {total} MiB"
+msgid "Downloading {name} from {server}: {done} of {total} MiB"
+msgstr "Downloading {name} from {server}: {done} of {total} MiB"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2744,6 +2799,11 @@ msgstr "Installed"
 msgid "Download"
 msgstr "Download"
 
+#: src/qt/game_page.rs src/qt/inspect.rs src/qt/servers.rs src/qt.rs
+#, fuzzy
+msgid "Downloading {name}"
+msgstr "Downloading {name}"
+
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Download failed: {e}"
@@ -2774,10 +2834,10 @@ msgstr "Loading {core} options..."
 msgid "Default ({value})"
 msgstr "Default ({value})"
 
-#: src/qt/game_page.rs src/qt/pause.rs
+#: src/qt/game_page.rs
 #, fuzzy
-msgid "Shader"
-msgstr "Shader"
+msgid "Shader..."
+msgstr "Shader..."
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2881,18 +2941,18 @@ msgstr "No patches found (IPS, BPS, UPS, xdelta, PPF, APS, zip, 7z)"
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game."
-msgstr "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Saves are shared with the unpatched game."
+msgid "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Each patch set has its own saves."
+msgstr "Applied from top to bottom, BPS first. Only one BPS patch can be enabled. Each patch set has its own saves."
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "Applied from top to bottom. Saves are shared with the unpatched game."
-msgstr "Applied from top to bottom. Saves are shared with the unpatched game."
+msgid "Applied from top to bottom. Each patch set has its own saves."
+msgstr "Applied from top to bottom. Each patch set has its own saves."
 
-#: src/qt/hacks.rs
+#: src/qt/hacks.rs src/qt/manual.rs
 #, fuzzy
-msgid "on the server"
-msgstr "on the server"
+msgid "on {server}"
+msgstr "on {server}"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -2904,7 +2964,7 @@ msgstr "Create Hack Directory"
 msgid "Downloaded {n} patches. Enable the one to use."
 msgstr "Downloaded {n} patches. Enable the one to use."
 
-#: src/qt/hacks.rs
+#: src/qt/hacks.rs src/qt/saves.rs
 #, fuzzy
 msgid "Reading ROM..."
 msgstr "Reading ROM..."
@@ -2965,6 +3025,11 @@ msgstr "Loading details..."
 
 #: src/qt/hacks.rs
 #, fuzzy
+msgid "Description..."
+msgstr "Description..."
+
+#: src/qt/hacks.rs
+#, fuzzy
 msgid "Romhack Plaza: no files for {name}"
 msgstr "Romhack Plaza: no files for {name}"
 
@@ -3013,7 +3078,7 @@ msgstr "Add Code..."
 msgid "{device} code, e.g. {example}. Join several with +"
 msgstr "{device} code, e.g. {example}. Join several with +"
 
-#: src/qt/hacks.rs src/qt.cpp
+#: src/qt/hacks.rs src/qt/shading.rs src/qt.cpp
 #, fuzzy
 msgid "Name"
 msgstr "Name"
@@ -3182,16 +3247,6 @@ msgstr "Games folders, box art, scanning and the server cache"
 #, fuzzy
 msgid "Colours, sounds, pause menu"
 msgstr "Colours, sounds, pause menu"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "Achievements, account"
-msgstr "Achievements, account"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "API keys"
-msgstr "API keys"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3435,6 +3490,16 @@ msgstr "Single Player: when no player's gamepad remains"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Achievements, account"
+msgstr "Achievements, account"
+
+#: src/qt/home.rs src/qt/shading.rs
+#, fuzzy
+msgid "Not set"
+msgstr "Not set"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Set"
 msgstr "Set"
 
@@ -3540,6 +3605,23 @@ msgstr "Disk usage: kept games"
 #, fuzzy
 msgid "Disk usage: cached games"
 msgstr "Disk usage: cached games"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Delete permanently?"
+msgstr "Delete permanently?"
+
+#: src/qt/home.rs src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Delete..."
+msgstr "Delete..."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} file"
+msgstr[1] "{n} files"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3702,6 +3784,31 @@ msgstr[1] "{n} PDFs"
 
 #: src/qt/manual.rs
 #, fuzzy
+msgid "Manual"
+msgstr "Manual"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Scan Server for Manuals..."
+msgstr "Scan Server for Manuals..."
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Enter ScreenScraper API Key..."
+msgstr "Enter ScreenScraper API Key..."
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Search ScreenScraper..."
+msgstr "Search ScreenScraper..."
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Manuals for this ROM and for games with similar names"
+msgstr "Manuals for this ROM and for games with similar names"
+
+#: src/qt/manual.rs
+#, fuzzy
 msgid ""
 "No manual found.\n"
 "Directory: {folder}"
@@ -3711,28 +3818,15 @@ msgstr ""
 
 #: src/qt/manual.rs
 #, fuzzy
-msgid "ScreenScraper requires an API key."
-msgstr "ScreenScraper requires an API key."
+msgid "No other manuals on {server}"
+msgstr "No other manuals on {server}"
 
 #: src/qt/manual.rs
 #, fuzzy
-msgid "Enter API key"
-msgstr "Enter API key"
-
-#: src/qt/manual.rs
-#, fuzzy
-msgid "Search ScreenScraper"
-msgstr "Search ScreenScraper"
-
-#: src/qt/manual.rs
-#, fuzzy
-msgid "Manuals for this ROM and for games with similar names"
-msgstr "Manuals for this ROM and for games with similar names"
-
-#: src/qt/manual.rs
-#, fuzzy
-msgid "On the server"
-msgstr "On the server"
+msgid "{n} manual found"
+msgid_plural "{n} manuals found"
+msgstr[0] "{n} manual found"
+msgstr[1] "{n} manuals found"
 
 #: src/qt/manual.rs
 #, fuzzy
@@ -3749,11 +3843,6 @@ msgstr "Exact match"
 msgid "Similar name"
 msgstr "Similar name"
 
-#: src/qt/manual.rs
-#, fuzzy
-msgid "Downloading manual..."
-msgstr "Downloading manual..."
-
 #: src/qt/pause.rs
 #, fuzzy
 msgid "Resume"
@@ -3768,11 +3857,6 @@ msgstr "Save State"
 #, fuzzy
 msgid "Save to a slot"
 msgstr "Save to a slot"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Load State"
-msgstr "Load State"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -3803,6 +3887,11 @@ msgstr "Core Options"
 #, fuzzy
 msgid "Emulator settings"
 msgstr "Emulator settings"
+
+#: src/qt/pause.rs src/qt/shading.rs
+#, fuzzy
+msgid "Shader"
+msgstr "Shader"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -3860,12 +3949,12 @@ msgstr "Disc streaming: server connection lost"
 msgid "Paused"
 msgstr "Paused"
 
-#: src/qt/pause.rs
+#: src/qt/pause.rs src/qt/saves.rs
 #, fuzzy
 msgid "Slot {n}"
 msgstr "Slot {n}"
 
-#: src/qt/pause.rs
+#: src/qt/pause.rs src/qt/saves.rs
 #, fuzzy
 msgid "Empty"
 msgstr "Empty"
@@ -3879,21 +3968,6 @@ msgstr "Some options require restarting the game."
 #, fuzzy
 msgid "No options"
 msgstr "No options"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Unfiltered"
-msgstr "Unfiltered"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Adjust..."
-msgstr "Adjust..."
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Parameters of the active shader"
-msgstr "Parameters of the active shader"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -3924,6 +3998,160 @@ msgstr "Slot {n} is empty."
 #, fuzzy
 msgid "Not allowed in hardcore mode."
 msgstr "Not allowed in hardcore mode."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "{n} save"
+msgid_plural "{n} saves"
+msgstr[0] "{n} save"
+msgstr[1] "{n} saves"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "{n} state"
+msgid_plural "{n} states"
+msgstr[0] "{n} state"
+msgstr[1] "{n} states"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "{name} (enabled)"
+msgstr "{name} (enabled)"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Save data: {slot}"
+msgstr "Save data: {slot}"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "No thumbnail"
+msgstr "No thumbnail"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "{size}, last changed {date}"
+msgstr "{size}, last changed {date}"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Copy source"
+msgstr "Copy source"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "used by Launch"
+msgstr "used by Launch"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Save Data..."
+msgstr "Save Data..."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Save States..."
+msgstr "Save States..."
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Saved Data"
+msgstr "Saved Data"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Save Data"
+msgstr "Save Data"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Launch with this save data. It stays selected for later launches."
+msgstr "Launch with this save data. It stays selected for later launches."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Copy To..."
+msgstr "Copy To..."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Save Data {slot}"
+msgstr "Save Data {slot}"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Delete save data?"
+msgstr "Delete save data?"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "This cannot be undone."
+msgstr "This cannot be undone."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Copy Save Data"
+msgstr "Copy Save Data"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "From {place}"
+msgstr "From {place}"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "To {place}"
+msgstr "To {place}"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "The save data there is overwritten. This cannot be undone."
+msgstr "The save data there is overwritten. This cannot be undone."
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Overwrite save data?"
+msgstr "Overwrite save data?"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Overwrite"
+msgstr "Overwrite"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Copy save data?"
+msgstr "Copy save data?"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Copy"
+msgstr "Copy"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "No save states"
+msgstr "No save states"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Save States"
+msgstr "Save States"
+
+#: src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Launch and Load"
+msgstr "Launch and Load"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Save State: {slot}"
+msgstr "Save State: {slot}"
+
+#: src/qt/saves.rs
+#, fuzzy
+msgid "Delete save state?"
+msgstr "Delete save state?"
 
 #: src/qt/servers.rs
 #, fuzzy
@@ -4105,6 +4333,211 @@ msgstr "Add a server"
 msgid "Loading {name}"
 msgstr "Loading {name}"
 
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Preset..."
+msgstr "Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Predefined shader combinations"
+msgstr "Predefined shader combinations"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Parameters..."
+msgstr "Parameters..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Parameters of the active shader"
+msgstr "Parameters of the active shader"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes..."
+msgstr "Passes..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader files, filtering, scale"
+msgstr "Shader files, filtering, scale"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Save Preset As..."
+msgstr "Save Preset As..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes and parameters, to the shaders folder"
+msgstr "Passes and parameters, to the shaders folder"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Apply To..."
+msgstr "Apply To..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Game, system, or all systems"
+msgstr "Game, system, or all systems"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Unfiltered"
+msgstr "Unfiltered"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Preset"
+msgstr "Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Append Preset"
+msgstr "Append Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Prepend Preset"
+msgstr "Prepend Preset"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Default: {value}"
+msgstr "Default: {value}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Pass {n}..."
+msgstr "Pass {n}..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Add Pass..."
+msgstr "Add Pass..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Append Preset..."
+msgstr "Append Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Insert its passes after these"
+msgstr "Insert its passes after these"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Prepend Preset..."
+msgstr "Prepend Preset..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Insert its passes before these"
+msgstr "Insert its passes before these"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Passes"
+msgstr "Passes"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Unspecified"
+msgstr "Unspecified"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Linear"
+msgstr "Linear"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Nearest"
+msgstr "Nearest"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Pass {n}"
+msgstr "Pass {n}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader File..."
+msgstr "Shader File..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Filter"
+msgstr "Filter"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Filtering of the input"
+msgstr "Filtering of the input"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Scale"
+msgstr "Scale"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Output size relative to the input"
+msgstr "Output size relative to the input"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Remove Pass"
+msgstr "Remove Pass"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Shader File"
+msgstr "Shader File"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "This Game"
+msgstr "This Game"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "All Systems"
+msgstr "All Systems"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Use the active shader here. Games take precedence over systems."
+msgstr "Use the active shader here. Games take precedence over systems."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Reset: {what}"
+msgstr "Reset: {what}"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Apply To"
+msgstr "Apply To"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Save Preset As"
+msgstr "Save Preset As"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Invalid name."
+msgstr "Invalid name."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "A preset with this name already exists."
+msgstr "A preset with this name already exists."
+
 #: src/qt.cpp
 #, fuzzy
 msgid "Quit"
@@ -4212,6 +4645,11 @@ msgstr "&Achievements…"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "&Core…"
+msgstr "&Core…"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Set &Core…"
 msgstr "Set &Core…"
 
@@ -4234,6 +4672,11 @@ msgstr "%1/%2 applied"
 #, fuzzy
 msgid "Hacks enabled: %1"
 msgstr "Hacks enabled: %1"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Saved &Data…"
+msgstr "Saved &Data…"
 
 #: src/qt.cpp
 #, fuzzy
@@ -4387,6 +4830,64 @@ msgstr "Move to Cache"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Last Changed"
+msgstr "Last Changed"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Core"
+msgstr "Core"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Copy To…"
+msgstr "Copy To…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Delete…"
+msgstr "Delete…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid ""
+"Copy save data?\n"
+"From %1\n"
+"To %2"
+msgstr ""
+"Copy save data?\n"
+"From %1\n"
+"To %2"
+
+#: src/qt.cpp
+#, fuzzy
+msgid ""
+"Delete save state?\n"
+"%1\n"
+"This cannot be undone."
+msgstr ""
+"Delete save state?\n"
+"%1\n"
+"This cannot be undone."
+
+#: src/qt.cpp
+#, fuzzy
+msgid ""
+"Delete save data?\n"
+"%1\n"
+"This cannot be undone."
+msgstr ""
+"Delete save data?\n"
+"%1\n"
+"This cannot be undone."
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Used by Launch"
+msgstr "Used by Launch"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Sign In"
 msgstr "Sign In"
 
@@ -4494,6 +4995,11 @@ msgstr "Sign In…"
 #, fuzzy
 msgid "Sign Out"
 msgstr "Sign Out"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "API keys"
+msgstr "API keys"
 
 #: src/qt.cpp
 #, fuzzy
@@ -4677,6 +5183,11 @@ msgstr "Press a button… {left}"
 
 #: src/qt.rs
 #, fuzzy
+msgid "{name} system files"
+msgstr "{name} system files"
+
+#: src/qt.rs
+#, fuzzy
 msgid "Open the folder"
 msgstr "Open the folder"
 
@@ -4795,6 +5306,26 @@ msgstr "no host key"
 msgid "host key changed: server reinstalled, or connection intercepted"
 msgstr "host key changed: server reinstalled, or connection intercepted"
 
+#: src/saves.rs
+#, fuzzy
+msgid "Unpatched"
+msgstr "Unpatched"
+
+#: src/saves.rs
+#, fuzzy
+msgid "The patches of this save data are unknown."
+msgstr "The patches of this save data are unknown."
+
+#: src/saves.rs
+#, fuzzy
+msgid "Patch not found: {name}"
+msgstr "Patch not found: {name}"
+
+#: src/saves.rs
+#, fuzzy
+msgid "The ROM or its patches have changed since then. Copy the save data to the current patch set."
+msgstr "The ROM or its patches have changed since then. Copy the save data to the current patch set."
+
 #: src/secrets.rs
 #, fuzzy
 msgid "{file}: invalid data (line {line})"
@@ -4824,6 +5355,16 @@ msgstr "Turn"
 #, fuzzy
 msgid "Old TV: interference, rolling lines, ghosting"
 msgstr "Old TV: interference, rolling lines, ghosting"
+
+#: src/shader.rs
+#, fuzzy
+msgid "CRT Royale: shadow mask, soft bloom"
+msgstr "CRT Royale: shadow mask, soft bloom"
+
+#: src/shader.rs
+#, fuzzy
+msgid "CRT Royale: fine aperture grille, bright"
+msgstr "CRT Royale: fine aperture grille, bright"
 
 #: src/shader.rs
 #, fuzzy
@@ -4917,6 +5458,16 @@ msgstr "Round, glowing dots"
 
 #: src/shader.rs
 #, fuzzy
+msgid "Custom: {name}"
+msgstr "Custom: {name}"
+
+#: src/shader.rs
+#, fuzzy
+msgid "Edited passes"
+msgstr "Edited passes"
+
+#: src/shader.rs
+#, fuzzy
 msgid "From shaders folder"
 msgstr "From shaders folder"
 
@@ -4944,11 +5495,6 @@ msgstr "cannot render to a {width}x{height} texture"
 #, fuzzy
 msgid "Misc"
 msgstr "Misc"
-
-#: src/warm.rs
-#, fuzzy
-msgid "Cannot delete the file."
-msgstr "Cannot delete the file."
 
 #: src/warm.rs
 #, fuzzy

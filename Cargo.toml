@@ -24,6 +24,8 @@ required-features = ["android"]
 [dependencies]
 # Its databases' downloads too (src/databases.rs)
 gamechecker = { path = "misc/gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
+# To search for titles without their accents; gamechecker has it already.
+unicode-normalization = "0.1"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "aiff", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
 encoding_rs = "0.8"
 # Big picture mode's menus. Blitz is young and its parts have to match, hence the exact versions.
@@ -97,7 +99,7 @@ pkg-config = "0.3"
 
 # Keeps target/ small: crash traces still have rfe's line numbers, but not its libraries'.
 [profile.dev]
-opt-level = 1
+opt-level = 3
 debug = "line-tables-only"
 incremental = false
 

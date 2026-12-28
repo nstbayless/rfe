@@ -44,6 +44,8 @@ pub struct Controls {
     pub alt2: Vec<Source>,
     /// Up, down, left, right
     pub ways: [Vec<Source>; 4],
+    /// Up and down in a text beside a list. Without them, `alt` is held and `ways` do it.
+    pub scroll: [Vec<Source>; 2],
 }
 
 struct Book {
@@ -259,6 +261,7 @@ impl Book {
                 way("up", Button::DPadUp, Axis::LeftY, true), way("down", Button::DPadDown, Axis::LeftY, false),
                 way("left", Button::DPadLeft, Axis::LeftX, true), way("right", Button::DPadRight, Axis::LeftX, false),
             ],
+            scroll: ["scroll up", "scroll down"].map(|name| list(name).unwrap_or_default()),
         }
     }
 }
@@ -905,6 +908,8 @@ mod tests {
             let ui = book().ui(model);
             assert_eq!((ui.alt[0], ui.delete[0]), (Source::Button(Button::North), Source::Button(Button::West)), "{model:?}");
         }
+        assert_eq!(ui(Kind::Ps5).scroll, [true, false].map(|up| vec![Source::Axis(Axis::RightY, up)]));
+        assert!([Kind::Nes, Kind::Snes].iter().all(|k| ui(*k).scroll.iter().all(Vec::is_empty)));
         // By number, as SDL counts
         let (book, _) = with(r#"{"gamepads": {"ps4": {"ui": {"confirm": [1, "Options"], "cancel": 0}}}}"#, Kind::Ps4.into(), "nes");
         let ui = book.ui(Kind::Ps4.into());

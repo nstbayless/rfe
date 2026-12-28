@@ -86,6 +86,10 @@ const OPTIONS: &str = "core options";
 const SHADERS: &str = "shaders";
 const LAST_CORES: &str = "last cores";
 const PARAMETERS: &str = "shader parameters";
+/// For single games that have a shader of their own: "SHADER/PARAMETER"
+const GAME_PARAMETERS: &str = "game shader parameters";
+/// In `SHADERS`, for the systems without one of their own
+const ALL_SYSTEMS: &str = "*";
 const MULTITAPS: &str = "multitaps";
 const LIBRARY: &str = "library";
 const MANUALS: &str = "manuals";
@@ -166,15 +170,25 @@ impl Settings {
     }
 
     pub fn shader(&self, system: &str) -> Option<String> {
-        let usual = || self.section(SHADERS, system).get("shader")?.as_str().map(String::from);
+        let usual = || self.system_shader(Some(system)).or_else(|| self.system_shader(None)).flatten();
         self.game.as_ref().and_then(|g| self.own_shader(g)).unwrap_or_else(usual)
     }
 
     pub fn set_shader(&self, system: &str, shader: Option<&str>) -> Result<(), String> {
         match self.game.as_ref().filter(|g| self.own_shader(g).is_some()) {
             Some(game) => self.set_own_shader(game, Some(shader)),
-            None => self.set(SHADERS, system, "shader", shader.into()),
+            None => self.set_system_shader(Some(system), Some(shader)),
         }
+    }
+
+    /// Like `own_shader`. `system`: None for all that have none of their own
+    pub fn system_shader(&self, system: Option<&str>) -> Option<Option<String>> {
+        let id = self.section(SHADERS, system.unwrap_or(ALL_SYSTEMS)).get("shader")?.as_str().map(String::from)?;
+        Some(Some(id).filter(|i| !i.is_empty()))
+    }
+
+    pub fn set_system_shader(&self, system: Option<&str>, shader: Option<Option<&str>>) -> Result<(), String> {
+        self.set(SHADERS, system.unwrap_or(ALL_SYSTEMS), "shader", shader.map(|s| s.unwrap_or_default()).into())
     }
 
     /// The outer None: as usual. The inner: no shader
@@ -417,11 +431,24 @@ impl Settings {
     }
 
     pub fn parameters(&self, shader: &str) -> HashMap<String, f32> {
-        self.section(PARAMETERS, shader).into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect()
+        let mut all: HashMap<_, _> = self.section(PARAMETERS, shader).into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect();
+        if let Some(game) = self.game_with_shader() {
+            let start = format!("{shader}/");
+            all.extend(self.section(GAME_PARAMETERS, game).into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&start)?.to_string(), v.as_f64()? as f32))));
+        }
+        all
+    }
+
+    /// The game, if it has a shader of its own: then so are the parameters.
+    pub fn game_with_shader(&self) -> Option<&String> {
+        self.game.as_ref().filter(|g| self.own_shader(g).is_some())
     }
 
     pub fn set_parameter(&self, shader: &str, key: &str, value: Option<f32>) -> Result<(), String> {
-        self.set(PARAMETERS, shader, key, value.into())
+        match self.game_with_shader() {
+            Some(game) => self.set(GAME_PARAMETERS, game, &format!("{shader}/{key}"), value.into()),
+            None => self.set(PARAMETERS, shader, key, value.into()),
+        }
     }
 }
 
@@ -474,6 +501,18 @@ mod tests {
         let game = game_key("nes", Path::new("/b/Spot (USA).nes"));
         s.set_option("mesen", "speed", Some("1")).unwrap();
         s.set_own_option(&game, "mesen", "region", Some("NTSC")).unwrap();
+        // Parameters are the game's own if its shader is, and one for all systems is for those without one.
+        let own = Settings { game: Some(game.clone()), ..s.clone() };
+        own.set_parameter("x", "p", Some(1.0)).unwrap();
+        s.set_own_shader(&game, Some(Some("x"))).unwrap();
+        own.set_parameter("x", "p", Some(2.0)).unwrap();
+        assert_eq!((s.parameters("x")["p"], own.parameters("x")["p"]), (1.0, 2.0));
+        s.set_system_shader(None, Some(Some("all"))).unwrap();
+        assert_eq!((s.shader("gb").as_deref(), s.shader("nes").as_deref()), (Some("all"), Some("crt/crt-geom")));
+        s.set_shader("gb", None).unwrap();
+        assert_eq!(s.shader("gb"), None);
+        s.set_system_shader(Some("gb"), None).unwrap();
+        s.set_system_shader(None, None).unwrap();
         s.set_own_shader(&game, Some(None)).unwrap();
         let own = Settings { game: Some(game.clone()), ..s.clone() };
         assert_eq!((own.shader("nes"), own.options("mesen")["region"].as_str(), own.options("mesen")["speed"].as_str()), (None, "NTSC", "1"));

@@ -1,7 +1,7 @@
 {
   "gamepads": {
     "standard": {
-      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"] },
+      "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"], "scroll up": ["Right stick up"], "scroll down": ["Right stick down"] },
       "mappings": {
         "*": ["automatic"],
         "wiisideways": [{ "name": "standard", "buttons": { "1": "right", "2": "bottom", "A": "left", "B": "top" } }],

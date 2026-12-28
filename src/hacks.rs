@@ -20,6 +20,8 @@ pub struct Hack {
     /// Its path there
     pub far: Option<String>,
     pub bps: bool,
+    /// What there is to read in its archive
+    pub texts: Vec<String>,
 }
 
 /// A patch on the game's server: what it is called, its path there, and for a BPS patch the CRC32 of the ROM
@@ -132,9 +134,45 @@ fn is_archive(name: &str) -> bool {
 
 /// The patches in an archive
 fn packed(archive: &Path) -> Vec<Rc<Entry>> {
+    contents(archive).0
+}
+
+/// The patches in an archive, and the texts
+fn contents(archive: &Path) -> (Vec<Rc<Entry>>, Vec<Rc<Entry>>) {
     let mut all = archive_entries(archive).unwrap_or_default();
-    all.retain(|e| patches::kind(&e.name).is_some() && !e.name.contains("__MACOSX") && e.size < 2 << 30);
-    all
+    all.retain(|e| !e.name.contains("__MACOSX") && !e.name.ends_with('/') && e.size < 2 << 30);
+    let (patches, mut texts): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| patches::kind(&e.name).is_some());
+    texts.retain(|e| is_text(&e.name) && e.size <= LONGEST_TEXT);
+    (patches, texts)
+}
+
+const LONGEST_TEXT: u64 = 1 << 20;
+
+fn is_text(name: &str) -> bool {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    let ext = ext_of(&name);
+    matches!(ext.as_str(), "txt" | "md" | "nfo" | "diz") || (name.starts_with("readme") || name.starts_with("read me")) && matches!(ext.as_str(), "" | "me" | "1st" | "doc" | "asc")
+}
+
+/// One of a hack's `texts`
+pub fn text(hack: &Hack, n: usize) -> Result<String, String> {
+    let (file, name) = hack.file.as_ref().zip(hack.texts.get(n)).ok_or(t!("not found"))?;
+    let entry = contents(file).1.into_iter().find(|e| e.name == *name).ok_or(t!("not found"))?;
+    let mut data = Vec::new();
+    entry.stream(&mut |b| data.extend_from_slice(b)).map_err(|e| t!("unpacking {file}: {e}", file = name, e))?;
+    Ok(readable(&data))
+}
+
+fn readable(data: &[u8]) -> String {
+    let wide = |of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&data[2..].chunks_exact(2).map(|p| of([p[0], p[1]])).collect::<Vec<_>>());
+    let text = match data {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        // Older ones are mostly from Windows.
+        _ => String::from_utf8(data.to_vec()).unwrap_or_else(|_| data.iter().map(|b| *b as char).collect()),
+    };
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+    text.chars().filter(|c| *c == '\n' || !c.is_control()).collect::<String>().trim_matches('\n').trim_end().to_string()
 }
 
 /// A patch as it is, or the one of those in an archive that the id's end is about
@@ -160,7 +198,7 @@ fn find(place: &Path, id: &str) -> Option<PathBuf> {
     (file == path || is_archive(&file.to_string_lossy())).then(|| file.to_path_buf())
 }
 
-fn collect(folder: &Path, before: &str, depth: usize, all: &mut Vec<Found>) {
+fn collect(folder: &Path, before: &str, depth: usize, all: &mut Vec<Hack>) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
         let id = format!("{before}/{name}");
@@ -173,14 +211,14 @@ fn collect(folder: &Path, before: &str, depth: usize, all: &mut Vec<Found>) {
             }
             continue;
         }
-        let ids = match packed_ids(&id, &path) {
-            Some(ids) => ids,
-            None if patches::kind(&id).is_some() => vec![(is_bps(&id), id)],
+        let (ids, texts) = match packed_ids(&id, &path) {
+            Some(found) => found,
+            None if patches::kind(&id).is_some() => (vec![(is_bps(&id), id)], Vec::new()),
             None => continue,
         };
         for (bps, id) in ids {
-            if !all.iter().any(|a| a.0 == id) {
-                all.push((id, path.clone(), bps));
+            if !all.iter().any(|a| a.id == id) {
+                all.push(Hack { id, file: Some(path.clone()), bps, texts: texts.clone(), ..Default::default() });
             }
         }
     }
@@ -190,28 +228,26 @@ fn is_bps(name: &str) -> bool {
     patches::kind(name) == Some(patches::Kind::Bps)
 }
 
-/// What it is called, its file, and whether it is a BPS patch
-type Found = (String, PathBuf, bool);
-
-/// An archive with one patch is called as itself, those in one with several as they are in there.
-fn packed_ids(id: &str, path: &Path) -> Option<Vec<(bool, String)>> {
+/// An archive with one patch is called as itself, those in one with several as they are in there. And its texts
+fn packed_ids(id: &str, path: &Path) -> Option<(Vec<(bool, String)>, Vec<String>)> {
     if !is_archive(id) {
         return None;
     }
-    let all = packed(path);
-    Some(match all.as_slice() {
+    let (all, texts) = contents(path);
+    let ids = match all.as_slice() {
         [one] => vec![(is_bps(&one.name), id.to_string())],
         all => all.iter().map(|e| (is_bps(&e.name), format!("{id}/{}", e.name.replace('\\', "/")))).filter(|i| is_plain(&i.1)).take(MOST).collect(),
-    })
+    };
+    Some((ids, texts.iter().map(|e| e.name.clone()).take(20).collect()))
 }
 
-fn here(dirs: &Dirs, rom: &Path) -> Vec<Found> {
-    let (mut all, game): (Vec<Found>, _) = (Vec::new(), base_of(rom));
+fn here(dirs: &Dirs, rom: &Path) -> Vec<Hack> {
+    let (mut all, game): (Vec<Hack>, _) = (Vec::new(), base_of(rom));
     for place in places(dirs, rom) {
         for entry in std::fs::read_dir(&place).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_named(&name, &game) && !all.iter().any(|a| a.0 == name) && entry.path().is_file() {
-                all.push((name.clone(), entry.path(), is_bps(&name)));
+            if is_named(&name, &game) && !all.iter().any(|a| a.id == name) && entry.path().is_file() {
+                all.push(Hack { bps: is_bps(&name), id: name, file: Some(entry.path()), ..Default::default() });
             }
         }
         for (name, folder) in folders_in(&place, &game) {
@@ -288,7 +324,7 @@ fn chosen(settings: &Settings, key: &str) -> Vec<(String, bool)> {
 
 /// All that there are, in the order in which they are applied. `there`: those on its server
 pub fn all(settings: &Settings, dirs: &Dirs, system: &str, rom: &Path, there: &[There]) -> Vec<Hack> {
-    let mut found: Vec<Hack> = here(dirs, rom).into_iter().map(|(id, file, bps)| Hack { id, file: Some(file), bps, ..Default::default() }).collect();
+    let mut found = here(dirs, rom);
     for (id, path, _) in there {
         let inside = format!("{id}/");
         if found.iter().any(|h| h.id.starts_with(&inside)) {
@@ -346,16 +382,20 @@ pub fn target(file: &Path) -> PathBuf {
 
 /// See `target`. None: it cannot be read, or is no plain image.
 pub fn sums(system: &str, target: &Path) -> Option<patches::Sums> {
-    const MOST: u64 = 128 << 20;
     can_patch(target).ok()?;
+    with_rom(target, |rom| patches::Sums::of(system, rom))
+}
+
+fn with_rom<T>(target: &Path, then: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    const MOST: u64 = 128 << 20;
     if is_archive(&target.to_string_lossy()) {
         let entries = archive_entries(target)?;
         let largest = entries.iter().max_by_key(|e| e.size).filter(|e| e.size <= MOST)?;
         let mut data = Vec::new();
         largest.stream(&mut |b| data.extend_from_slice(b)).ok()?;
-        return Some(patches::Sums::of(system, &data));
+        return Some(then(&data));
     }
-    Some(patches::Sums::of(system, &open(target).ok()?))
+    Some(then(&open(target).ok()?))
 }
 
 /// BPS patches come first in each folder and archive. Otherwise the order stays.
@@ -387,6 +427,8 @@ pub enum Row {
     /// An archive, whose patches come next: the first of these
     Pack(usize),
     Hack(usize),
+    /// One of the `texts` of the archive that this hack is from
+    Text(usize, usize),
 }
 
 pub fn rows(all: &[Hack]) -> Vec<Row> {
@@ -396,6 +438,9 @@ pub fn rows(all: &[Hack]) -> Vec<Row> {
             rows.push(Row::Pack(i));
         }
         rows.push(Row::Hack(i));
+        if all.get(i + 1).is_none_or(|next| next.file != hack.file) {
+            rows.extend((0..hack.texts.len()).map(|n| Row::Text(i, n)));
+        }
     }
     rows
 }
@@ -415,7 +460,7 @@ fn grouped(all: Vec<Hack>) -> Vec<Hack> {
 pub fn moved(all: &mut Vec<Hack>, from: usize, to: usize) -> usize {
     let before = rows(all);
     let (Some(&row), Some(&target)) = (before.get(from), before.get(to)) else { return from };
-    let (Row::Pack(i) | Row::Hack(i), Row::Pack(j) | Row::Hack(j)) = (row, target);
+    let (Row::Pack(i) | Row::Hack(i), Row::Pack(j) | Row::Hack(j) | Row::Text(j, _)) = (row, target) else { return from };
     let unit = |i: usize| match all[i].pack() {
         Some(p) => {
             let first = all.iter().position(|h| h.pack() == Some(p)).unwrap_or(i);
@@ -438,6 +483,7 @@ pub fn moved(all: &mut Vec<Hack>, from: usize, to: usize) -> usize {
     rows(all).iter().position(|r| match *r {
         Row::Pack(n) => is_pack && all[n].pack() == pack.as_deref(),
         Row::Hack(n) => !is_pack && all[n].id == id,
+        Row::Text(..) => false,
     }).unwrap_or(to)
 }
 
@@ -468,7 +514,7 @@ pub fn active(settings: &Settings, dirs: &Dirs, system: &str, rom: &Path) -> Vec
     };
     let mut all: Vec<_> = chosen(settings, &game_key(system, rom)).into_iter().filter(|h| h.1 && is_plain(&h.0)).filter_map(|h| one(h.0)).collect();
     let bps = |h: &(String, PathBuf)| match packed_ids(&h.0, &h.1) {
-        Some(ids) => ids.first().is_some_and(|i| i.0),
+        Some(found) => found.0.first().is_some_and(|i| i.0),
         None => is_bps(&h.0),
     };
     let first = all.iter().position(bps).map(|i| all.remove(i));
@@ -536,7 +582,7 @@ fn open(file: &Path) -> Result<Mmap, String> {
 }
 
 /// The same content with these patches in it. The files it was made of stay as they are.
-pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, PathBuf)], cache: &Path) -> Result<Content, String> {
+pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, PathBuf)], cache: &Path) -> Result<(Content, Made), String> {
     can_patch(&content.path)?;
     let sheet = tracks(&content.path);
     let folder = content.path.parent().unwrap_or(Path::new("/")).to_path_buf();
@@ -544,18 +590,7 @@ pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, P
         Some(files) => folder.join(&files[0]),
         None => content.path.clone(),
     };
-    let source = open(&target)?;
-    // What it becomes, and what another patch is applied to meanwhile
-    let needed = source.len() as u64 * if hacks.len() > 1 { 2 } else { 1 } + (64 << 20);
-    if free_memory().is_some_and(|free| free < needed) {
-        return Err(t!("Not enough memory to patch this game: {n} MiB required", n = needed >> 20));
-    }
-    let mut all = Vec::new();
-    for (id, file) in hacks {
-        all.push((id.clone(), read(id, file)?));
-    }
-    let done = patches::apply_all(system, &source, &all)?;
-    drop(all);
+    let (done, made) = apply(system, &open(&target)?, hacks)?;
     let place = content.place(cache)?.join("patched");
     let fail = |e: std::io::Error| format!("{}: {e}", place.display());
     std::fs::create_dir_all(&place).map_err(fail)?;
@@ -593,51 +628,82 @@ pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, P
             content.path = path;
         }
     }
-    Ok(content)
+    Ok((content, made))
 }
 
-/// Takes the patches out of what was downloaded into a folder of the game's. Their ids
-pub fn unpack(dirs: &Dirs, rom: &Path, title: &str, name: &str, data: &[u8]) -> Result<Vec<String>, String> {
+/// What came of patching: the CRC32 of the ROM, the patches with theirs, and that of the result
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub rom: u32,
+    pub patches: Vec<(String, u32)>,
+    pub result: u32,
+}
+
+/// The CRC32 of a patch. BPS and UPS files end with that of the rest, which gives all of them the same one as a whole.
+fn sum(patch: &[u8]) -> u32 {
+    match patch.last_chunk::<4>() {
+        Some(own) if patch.starts_with(b"BPS1") || patch.starts_with(b"UPS1") => u32::from_le_bytes(*own),
+        _ => crc32fast::hash(patch),
+    }
+}
+
+fn apply(system: &str, source: &[u8], hacks: &[(String, PathBuf)]) -> Result<(Vec<u8>, Made), String> {
+    // What it becomes, and what another patch is applied to meanwhile
+    let needed = source.len() as u64 * if hacks.len() > 1 { 2 } else { 1 } + (64 << 20);
+    if free_memory().is_some_and(|free| free < needed) {
+        return Err(t!("Not enough memory to patch this game: {n} MiB required", n = needed >> 20));
+    }
+    let mut all = Vec::new();
+    for (id, file) in hacks {
+        all.push((id.clone(), read(id, file)?));
+    }
+    let done = patches::apply_all(system, source, &all)?;
+    let made = Made { rom: crc32fast::hash(source), patches: all.iter().map(|(id, data)| (id.clone(), sum(data))).collect(), result: crc32fast::hash(&done) };
+    Ok((done, made))
+}
+
+/// What would come of patching `target`, see there
+pub fn made(system: &str, target: &Path, hacks: &[(String, PathBuf)]) -> Result<Made, String> {
+    can_patch(target)?;
+    let made = with_rom(target, |rom| apply(system, rom, hacks).map(|a| a.1));
+    made.unwrap_or_else(|| Err(t!("cannot read {file}", file = target.display())))
+}
+
+/// The patches' ids, and their CRC32s
+pub fn checked(hacks: &[(String, PathBuf)]) -> Result<Vec<(String, u32)>, String> {
+    hacks.iter().map(|(id, file)| Ok((id.clone(), sum(&read(id, file)?)))).collect()
+}
+
+/// Stores what was downloaded among the user's patches of this game. An archive stays one. Returns the ids of what
+/// is in it
+pub fn add(dirs: &Dirs, rom: &Path, title: &str, name: &str, data: &[u8]) -> Result<Vec<String>, String> {
     let title: String = title.chars().map(|c| if c == '/' || c.is_control() { '-' } else { c }).take(80).collect();
     let title = title.trim().trim_matches('.').to_string();
     let title = if title.is_empty() { "hack".into() } else { title };
     let own = folder(dirs, rom);
-    let place = own.join(&title);
-    let last = |name: &str| name.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
-    let store = |name: &str, data: &[u8]| -> Result<String, String> {
-        let id = format!("{}/{title}/{name}", own.file_name().unwrap_or_default().to_string_lossy());
-        if !is_plain(&id) {
-            return Err(t!("unsupported file name: {name}", name = name.escape_debug()));
-        }
-        std::fs::create_dir_all(&place).and_then(|()| crate::cores::write_atomic(&place.join(name), data)).map_err(|e| format!("{}: {e}", place.display()))?;
-        Ok(id)
-    };
-    let name = last(name);
-    if patches::kind(&name).is_some() {
-        return Ok(vec![store(&name, data)?]);
-    }
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
     let ext = ext_of(&name);
-    if ext != "zip" && ext != "7z" {
-        return Err(t!("{kind} files are not supported: extract the patch to {folder}", kind = if ext.is_empty() { &name } else { &ext }, folder = folder(dirs, rom).display()));
+    if patches::kind(&name).is_none() && !is_archive(&name) {
+        return Err(t!("{kind} files are not supported: extract the patch to {folder}", kind = if ext.is_empty() { &name } else { &ext }, folder = own.display()));
     }
-    let packed = dirs.cache.join(format!("download-{}.{ext}", std::process::id()));
-    std::fs::create_dir_all(&dirs.cache).and_then(|()| std::fs::write(&packed, data)).map_err(|e| format!("{}: {e}", packed.display()))?;
-    let result = (|| {
-        let entries = gamechecker::readers::archive_entries(&packed).ok_or(t!("cannot read the archive"))?;
-        let mut ids: Vec<String> = Vec::new();
-        for entry in entries.iter().filter(|e| patches::kind(&e.name).is_some() && !e.name.contains("__MACOSX") && e.size < 2 << 30).take(MOST) {
-            let mut data = Vec::new();
-            entry.stream(&mut |b| data.extend_from_slice(b)).map_err(|e| t!("unpacking {file}: {e}", file = entry.name, e))?;
-            // Two of the same name may be in different folders of the archive.
-            let whole = entry.name.trim_matches('/').replace(['/', '\\'], " - ");
-            let short = last(&entry.name);
-            let twice = entries.iter().filter(|e| last(&e.name) == short).count() > 1;
-            ids.push(store(if twice { &whole } else { &short }, &data)?);
+    // Another hack may have a file of the same name.
+    let is_other = own.join(&name).exists() && std::fs::read(own.join(&name)).is_ok_and(|d| d != data);
+    let inside = if is_archive(&name) && !is_other { name.clone() } else { format!("{title}/{name}") };
+    let id = format!("{}/{inside}", own.file_name().unwrap_or_default().to_string_lossy());
+    if !is_plain(&id) {
+        return Err(t!("unsupported file name: {name}", name = name.escape_debug()));
+    }
+    let file = own.join(&inside);
+    let is_new = !file.exists();
+    file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| crate::cores::write_atomic(&file, data)).map_err(|e| format!("{}: {e}", file.display()))?;
+    let ids: Vec<String> = packed_ids(&id, &file).map_or_else(|| vec![id], |found| found.0.into_iter().map(|i| i.1).collect());
+    if ids.is_empty() {
+        if is_new {
+            let _ = std::fs::remove_file(&file);
         }
-        if ids.is_empty() { Err(t!("{name}: no patch in this archive", name)) } else { Ok(ids) }
-    })();
-    let _ = std::fs::remove_file(&packed);
-    result
+        return Err(t!("{name}: no patch in this archive", name));
+    }
+    Ok(ids)
 }
 
 /// Copies one from its server to the user's own. This is how it gets used.
@@ -658,13 +724,13 @@ pub fn bring(server: &mut dyn Server, dirs: &Dirs, hack: &Hack) -> Result<(), St
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::patches::tests::whole_bps;
     use std::fs::{create_dir_all, read, write};
     use std::io::Write;
 
-    fn dirs(root: &Path) -> Dirs {
+    pub fn dirs(root: &Path) -> Dirs {
         let p = |n: &str| root.join(n);
         Dirs {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets.json"), layouts: p("layouts"), mappings: p("mappings"), settings: p("settings.json"),
@@ -672,7 +738,7 @@ mod tests {
         }
     }
 
-    fn root(name: &str) -> PathBuf {
+    pub fn root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("rfe-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         create_dir_all(root.join("roms")).unwrap();
@@ -728,7 +794,7 @@ mod tests {
         assert_eq!(on.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["My Game (USA)/Zeta.IPS", "My Game (USA).ips"]);
 
         // The last one counts.
-        let content = patch(Content::of(&rom), "nes", &rom, &on, &dirs.cache).unwrap();
+        let content = patch(Content::of(&rom), "nes", &rom, &on, &dirs.cache).unwrap().0;
         assert_eq!((read(&content.path).unwrap(), content.path.file_name()), (b"a123".to_vec(), rom.file_name()));
         assert_eq!(read(&rom).unwrap(), b"0123");
         let place = content.path.clone();
@@ -746,7 +812,7 @@ mod tests {
         write(root.join("roms/d (Track 2).bin"), b"data").unwrap();
         write(root.join("p.bps"), whole_bps(b"data", b"better")).unwrap();
         let hacks = [("p.bps".to_string(), root.join("p.bps"))];
-        let content = patch(Content::of(&cue), "segacd", &cue, &hacks, &dirs.cache).unwrap();
+        let content = patch(Content::of(&cue), "segacd", &cue, &hacks, &dirs.cache).unwrap().0;
         let beside = |n: &str| read(content.path.with_file_name(n)).unwrap();
         assert_eq!((beside("d (Track 1).bin"), beside("d (Track 2).bin"), beside("d.cue")), (b"sound".to_vec(), b"better".to_vec(), read(&cue).unwrap()));
         assert_eq!(read(root.join("roms/d (Track 2).bin")).unwrap(), b"data");
@@ -760,21 +826,35 @@ mod tests {
     }
 
     #[test]
-    fn unpacking() {
-        let root = root("unpacked-hacks");
+    fn sums_of_patches() {
+        let (a, b) = (whole_bps(b"0123", b"5678"), whole_bps(b"0123", b"567"));
+        assert!(crc32fast::hash(&a) == crc32fast::hash(&b) && sum(&a) != sum(&b));
+        assert_eq!(sum(b"PATCHEOF"), crc32fast::hash(b"PATCHEOF"));
+    }
+
+    #[test]
+    fn adding_downloads() {
+        let root = root("added-hacks");
         let (dirs, rom) = (dirs(&root), root.join("roms/g.sfc"));
-        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for name in ["../../a.ips", "x/b.bps", "y/b.bps", "readme.txt"] {
-            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-            z.write_all(name.as_bytes()).unwrap();
-        }
-        let data = z.finish().unwrap().into_inner();
-        let ids = unpack(&dirs, &rom, "A/B: hack", "h.zip", &data).unwrap();
-        assert_eq!(ids, ["g/A-B: hack/a.ips", "g/A-B: hack/x - b.bps", "g/A-B: hack/y - b.bps"]);
-        assert_eq!(all(&Settings::new(dirs.settings.clone()), &dirs, "snes", &rom, &[]).len(), 3);
-        assert!(!root.join("a.ips").exists() && dirs.cache.read_dir().unwrap().next().is_none());
-        assert_eq!(unpack(&dirs, &rom, "..", "one.ips", b"1").unwrap(), ["g/hack/one.ips"]);
-        assert!(unpack(&dirs, &rom, "x", "one.rar", b"1").unwrap_err().contains("rar"));
+        let settings = Settings::new(dirs.settings.clone());
+        let data = zip_of(&[("../../a.ips", b"1"), ("x/b.bps", b"2"), ("y/b.bps", b"3"), ("x/readme.txt", b"caf\xe9\r\n\x07two\n\n"), ("setup.exe", b"")]);
+        // It stays an archive. What has an unsafe name in it is left out.
+        assert_eq!(add(&dirs, &rom, "A/B: hack", "h.zip", &data).unwrap(), ["g/h.zip/x/b.bps", "g/h.zip/y/b.bps"]);
+        assert!(std::fs::read(dirs.hacks.join("g/h.zip")).unwrap() == data && !root.join("a.ips").exists());
+        let hacks = all(&settings, &dirs, "snes", &rom, &[]);
+        assert_eq!(rows(&hacks), [Row::Pack(0), Row::Hack(0), Row::Hack(1), Row::Text(1, 0)]);
+        assert_eq!((hacks[1].texts.as_slice(), text(&hacks[1], 0).unwrap().as_str()), (["x/readme.txt".to_string()].as_slice(), "café\ntwo"));
+        // Another one of the same name
+        let other = zip_of(&[("c.ips", b"1"), ("Read Me", b"\xff\xfeh\0i\0")]);
+        assert_eq!(add(&dirs, &rom, "A/B: hack", "h.zip", &other).unwrap(), ["g/A-B: hack/h.zip"]);
+        let mut hacks = all(&settings, &dirs, "snes", &rom, &[]);
+        assert_eq!(rows(&hacks), [Row::Hack(0), Row::Text(0, 0), Row::Pack(1), Row::Hack(1), Row::Hack(2), Row::Text(2, 0)]);
+        assert_eq!(text(&hacks[0], 0).unwrap(), "hi");
+        // A text goes nowhere by itself, but can be moved to.
+        assert_eq!((moved(&mut hacks, 1, 0), moved(&mut hacks, 0, 5), hacks[2].id.as_str()), (1, 4, "g/A-B: hack/h.zip"));
+        assert_eq!(add(&dirs, &rom, "..", "one.ips", b"1").unwrap(), ["g/hack/one.ips"]);
+        assert!(add(&dirs, &rom, "x", "one.rar", b"1").unwrap_err().contains("rar"));
+        assert!(add(&dirs, &rom, "x", "none.zip", &zip_of(&[("readme.txt", b"")])).is_err() && !dirs.hacks.join("g/none.zip").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -818,7 +898,7 @@ mod tests {
         save(&settings, "snes", &rom, &hacks).unwrap();
         let on = active(&settings, &dirs, "snes", &rom);
         assert_eq!(on.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(), ["G/one.zip", "G/in/c.ips", "G/a.ips"]);
-        assert_eq!(read(&patch(Content::of(&rom), "snes", &rom, &on, &dirs.cache).unwrap().path).unwrap(), b"ab78");
+        assert_eq!(read(&patch(Content::of(&rom), "snes", &rom, &on, &dirs.cache).unwrap().0.path).unwrap(), b"ab78");
         // Settings from before may have several, and in any order.
         settings.set_list_of_game(&game_key("snes", &rom), HACKS, ["G/a.ips", "G/two.zip/g.bps", "G/b.bps"].map(|f| json!({"file": f, "on": true})).into()).unwrap();
         assert_eq!(active(&settings, &dirs, "snes", &rom).iter().map(|h| h.0.as_str()).collect::<Vec<_>>(), ["G/two.zip/g.bps", "G/a.ips"]);
@@ -846,22 +926,22 @@ mod tests {
         let settings = Settings::new(dirs.settings.clone());
         let mut hacks = all(&settings, &dirs, "snes", &rom, &[("Game/two.zip".into(), "/Game/two.zip".into(), None)]);
         assert_eq!(hacks.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["Game/one.zip", "Game/two.zip/x/A.ips", "Game/two.zip/y/A.ips"]);
-        assert_eq!(rows(&hacks), [Row::Hack(0), Row::Pack(1), Row::Hack(1), Row::Hack(2)]);
+        assert_eq!(rows(&hacks), [Row::Hack(0), Row::Text(0, 0), Row::Pack(1), Row::Hack(1), Row::Hack(2)]);
         let order = |all: &[Hack]| all.iter().map(|h| h.id.chars().rev().nth(6).unwrap()).collect::<String>();
         let mut other = hacks.clone();
         assert_eq!(order(&other), "exy".replace('e', &order(&hacks[..1])));
         let e = order(&hacks[..1]);
-        // The archive goes as a whole, what is in it stays in it.
-        assert_eq!((moved(&mut other, 1, 0), order(&other)), (0, format!("xy{e}")));
+        // The archive goes as a whole, what is in it stays in it. The other one has its text after it.
+        assert_eq!((moved(&mut other, 2, 0), order(&other)), (0, format!("xy{e}")));
         assert_eq!((moved(&mut other, 1, 3), order(&other)), (2, format!("yx{e}")));
         assert_eq!((moved(&mut other, 2, 0), order(&other)), (1, format!("xy{e}")));
         assert_eq!((moved(&mut other, 3, 2), order(&other)), (0, format!("{e}xy")));
-        assert_eq!((moved(&mut other, 0, 1), order(&other)), (3, format!("xy{e}")));
+        assert_eq!((moved(&mut other, 0, 2), order(&other)), (3, format!("xy{e}")));
         hacks[0].on = true;
         hacks[2].on = true;
         save(&settings, "snes", &rom, &hacks).unwrap();
         let on = active(&settings, &dirs, "snes", &rom);
-        let content = patch(Content::of(&rom), "snes", &rom, &on, &dirs.cache).unwrap();
+        let content = patch(Content::of(&rom), "snes", &rom, &on, &dirs.cache).unwrap().0;
         assert_eq!(read(&content.path).unwrap(), b"a1c3");
         drop(content);
         std::fs::remove_dir_all(root).unwrap();

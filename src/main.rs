@@ -26,6 +26,7 @@ mod gamescope;
 mod glyphs;
 mod hacks;
 mod booklet;
+mod cover;
 mod manuals;
 mod home;
 mod input;
@@ -45,6 +46,7 @@ mod qt;
 mod remote;
 mod scheme;
 mod sdl;
+mod saves;
 mod secrets;
 mod settings;
 mod setup;
@@ -173,7 +175,7 @@ fn start(args: Vec<OsString>) -> ExitCode {
         Ok(Next::Leave) => ExitCode::SUCCESS,
         Ok(next) => {
             // Cores are not made to be started twice in one process, so each game gets a new one.
-            let mut env: Vec<(&str, Option<String>)> = vec![(HOW, None), (FROM_HOME, None), (PROBLEM, None)];
+            let mut env: Vec<(&str, Option<String>)> = vec![(HOW, None), (FROM_HOME, None), (PROBLEM, None), (STATE, None)];
             env.push((qt::PRIMARY, Some(qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).clone())));
             env.push((library::SCANNING, library::is_unfinished().then(|| "1".into())));
             if library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -185,14 +187,24 @@ fn start(args: Vec<OsString>) -> ExitCode {
                     if !how.is_empty() {
                         env.push((HOW, Some(how)));
                     }
+                    if let Some(state) = saves::LOAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        env.push((STATE, Some(state.to_string_lossy().into_owned())));
+                    }
                     if from_home {
                         env.push((FROM_HOME, Some("1".into())));
                     }
                     arguments.extend(["--".into(), rom.into_os_string()]);
                 }
-                Next::Home(problem) => env.push((PROBLEM, Some(problem.replace('\0', "")))),
+                Next::Home(problem) => {
+                    env.push((PROBLEM, Some(problem.replace('\0', ""))));
+                    if std::env::var_os(FROM_HOME).is_some() {
+                        env.push((FROM_HOME, Some("1".into())));
+                    }
+                }
                 Next::Leave => {}
             }
+            // Android's activities take turns themselves; there is no display to keep a window on.
+            env.push((cover::COVER, (big_picture && !cfg!(target_os = "android")).then(cover::leave).flatten()));
             let e = restart(arguments, &env);
             eprintln!("rfe: cannot restart: {e:?}");
             ExitCode::FAILURE
@@ -225,7 +237,8 @@ fn restart(arguments: Vec<OsString>, env: &[(&str, Option<String>)]) -> Result<s
     android::restart(arguments, env)
 }
 
-/// Set for a game that was chosen on the main screen: it is where to go afterwards.
+/// Set for a game that was chosen on the main screen: it is where to go afterwards. And then for the main screen, which
+/// begins on the page of that game.
 const FROM_HOME: &str = "RFE_FROM_MAIN_SCREEN";
 /// What the main screen should say first
 const PROBLEM: &str = "RFE_PROBLEM";
@@ -233,6 +246,8 @@ const PROBLEM: &str = "RFE_PROBLEM";
 /// How a game from a server is to be played: `AS_IS`, or `STREAM` and its system. Otherwise its newest version is
 /// fetched first.
 const HOW: &str = "RFE_HOW";
+/// The save state to start with: a file in the folder of its core
+const STATE: &str = "RFE_STATE";
 pub const AS_IS: &str = "as is";
 pub const STREAM: &str = "stream:";
 
@@ -256,7 +271,7 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     let Some(rom) = rom else {
         let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
         let problem = std::env::var(PROBLEM).unwrap_or_default();
-        let chosen = if big_picture { qt.choose_at_home(&dirs, &problem) } else { qt.choose_in_window(&dirs, &problem) };
+        let chosen = if big_picture { qt.choose_at_home(&dirs, &problem, from_home) } else { qt.choose_in_window(&dirs, &problem) };
         return Ok(chosen.map_or(Next::Leave, |rom| Next::Play(rom, true, qt.how)));
     };
     library::go_on(&dirs);
@@ -328,12 +343,16 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
     let mut failed: Vec<&str> = Vec::new();
     let mut problem = String::new();
     let mut choose = false;
+    // It only works with its own core.
+    let mut state = std::env::var_os(STATE).map(PathBuf::from).filter(|s| s.is_file());
+    let its_core = state.as_ref().and_then(|s| known.iter().find(|c| s.parent().is_some_and(|p| p.ends_with(c.id)) && dirs.core_path(c).exists()));
     let settings = settings::Settings::new(dirs.settings.clone());
     let key = settings::game_key(&system.id, rom);
     let file = rom.file_name().unwrap_or_default().to_string_lossy();
     let title = format!("{file}\n{}", system.name);
     'core: loop {
         let installed = cores::for_game(&settings, &system.id, &key, |c| !failed.contains(&c.id) && dirs.core_path(c).exists());
+        let installed = its_core.filter(|_| state.is_some()).or(installed);
         let core = match installed.filter(|_| problem.is_empty() && !std::mem::take(&mut choose)) {
             Some(core) => core,
             None => {
@@ -351,6 +370,12 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                 }
             }
         };
+        match ui.bring_support(dirs, core) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            // Most games work without them.
+            Err(e) => eprintln!("rfe: {e}"),
+        }
         // One in the library is used by itself.
         let trouble = match ui.bring_bios(dirs, core, &system.id, rom) {
             Ok(()) => String::new(),
@@ -380,7 +405,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
             }
         }
         stream::settle(dirs, settings.cache_limits());
-        match game::play(ui, core, rom, &system.id, dirs) {
+        match game::play(ui, core, rom, &system.id, dirs, state.take().filter(|_| its_core.is_some_and(|c| c.id == core.id))) {
             Ok(game::Outcome::Quit) => return Ok(None),
             Ok(game::Outcome::Open(path)) => return Ok(Some(path)),
             Err(e) => {

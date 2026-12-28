@@ -50,8 +50,7 @@ pub fn settled(scheme: Scheme) -> Scheme {
 }
 
 pub fn own(series: &str) -> Option<Scheme> {
-    // Zelda is meant to be that green, and that gold.
-    OWN.iter().find(|s| s.0.eq_ignore_ascii_case(series)).map(|s| if s.0 == "The Legend of Zelda" { s.1 } else { settled(s.1) })
+    OWN.iter().find(|s| crate::tree::same(s.0, series)).map(|s| settled(s.1))
 }
 
 /// The two colours that a picture has the most of, bright ones before dull ones

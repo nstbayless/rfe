@@ -41,6 +41,12 @@ extern "C" char *rfe_disk_usage(bool copiesOnly);
 extern "C" char *rfe_disk_remove(const char *file, bool unkeep);
 extern "C" void rfe_free(char *text);
 /* qt/hacks.rs */
+/* Of the game that rfq_saves is about; changing: to_group below 0 deletes */
+extern "C" char *rfe_saves(void);
+/* Null if there is none */
+extern "C" char *rfe_core_of(const char *path);
+extern "C" char *rfe_saves_of(const char *path);
+extern "C" char *rfe_saves_change(bool state, int group, int line, int to_group, int to_line);
 extern "C" int rfe_hacks(const char *path, int *all);
 /* qt/achievements.rs */
 extern "C" char *rfe_options();
@@ -53,7 +59,7 @@ namespace {
 QJsonObject storedOptions();
 
 enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
-enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL }; /* as in game_page.rs */
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL, DO_SAVES }; /* as in game_page.rs */
 enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
@@ -146,7 +152,7 @@ protected:
     void resizeEvent(QResizeEvent *) override { events.retime = true; }
 };
 
-enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release };
+enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release, Wheel };
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
 int heldArrow = -1, heldKey = -1;
@@ -205,6 +211,9 @@ protected:
             QWidget::keyPressEvent(e);
         }
     }
+
+    /* A notch is 120. */
+    void wheelEvent(QWheelEvent *e) override { menuInput.enqueue({Wheel, -e->angleDelta().y() * 2 / 3, 0}); }
 
     void keyReleaseEvent(QKeyEvent *e) override
     {
@@ -659,7 +668,11 @@ private:
         if (i.data(Can).toInt() & 4 && storedOptions()["achievements"].toBool())
             add("games-achievements", T("&Achievements…"), DO_ACHIEVEMENTS);
         menu.addSeparator();
-        add("cpu", T("Set &Core…"), DO_CORE);
+        if (char *core = rfe_core_of(path.constData())) {
+            add("cpu", QString(T("&Core…")) + "\t" + QString::fromUtf8(core), DO_CORE);
+            rfe_free(core);
+        } else
+            add("cpu", T("Set &Core…"), DO_CORE);
         add("configure", T("&Settings…"), DO_SETTINGS);
         int all = 0;
         if (int hacks = rfe_hacks(path.constData(), &all); hacks >= 0) {
@@ -671,6 +684,10 @@ private:
                 a->setIconVisibleInMenu(true);
                 a->setToolTip(QString(T("Hacks enabled: %1")).arg(hacks));
             }
+        }
+        if (char *saved = rfe_saves_of(path.constData())) {
+            add("document-save", QString(T("Saved &Data…")) + "\t" + QString::fromUtf8(saved), DO_SAVES);
+            rfe_free(saved);
         }
         add("application-pdf", T("Ma&nual…"), DO_MANUAL);
         add("document-edit", T("&Metadata…"), DO_EDIT);
@@ -1257,6 +1274,8 @@ private:
         remove->setToolTip(T("The file on the server is not affected"));
         unkeep->setToolTip(T("May be removed when the cache is full"));
         QJsonArray all;
+        /* Of save data and manuals there may be no other copy. */
+        auto isOwn = [&] { return parts->indexOfTopLevelItem(parts->currentItem()) > 1; };
         auto fill = [&](int part) {
             games->clear();
             QJsonObject o = all[part].toObject();
@@ -1265,10 +1284,14 @@ private:
             for (const QJsonValue &v : o["games"].toArray()) {
                 auto *item = new QTreeWidgetItem(games, {v["name"].toString(), v["about"].toString(), v["size"].toString()});
                 item->setData(0, Qt::UserRole, v["file"].toString());
+                item->setData(0, Qt::UserRole + 1, v["files"].toString());
+                item->setToolTip(0, v["files"].toString());
                 item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
             }
             games->setVisible(lists);
             remove->setVisible(lists);
+            remove->setText(part > 1 ? T("Delete...") : T("Delete Copy"));
+            remove->setToolTip(part > 1 ? "" : T("The file on the server is not affected"));
             unkeep->setVisible(lists && part == 1);
             bar->select(part);
         };
@@ -1297,7 +1320,11 @@ private:
         connect(parts, &QTreeWidget::currentItemChanged, &d, [&](QTreeWidgetItem *now) { if (now) fill(parts->indexOfTopLevelItem(now)); });
         bar->clicked = [&](int part) { parts->setCurrentItem(parts->topLevelItem(part)); };
         auto act = [&](bool keepsNoLonger) {
-            QStringList problems;
+            QStringList problems, files;
+            for (QTreeWidgetItem *item : games->selectedItems())
+                files << item->data(0, Qt::UserRole + 1).toString();
+            if (isOwn() && QMessageBox::question(&d, T("Disk Usage"), QString(T("Delete permanently?")) + "\n\n" + files.join('\n'), QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                return;
             for (QTreeWidgetItem *item : games->selectedItems())
                 if (char *problem = rfe_disk_remove(item->data(0, Qt::UserRole).toString().toLatin1(), keepsNoLonger)) {
                     problems << item->text(0) + ": " + QString::fromUtf8(problem);
@@ -1310,7 +1337,9 @@ private:
         connect(remove, &QPushButton::clicked, &d, [&] { act(false); });
         connect(unkeep, &QPushButton::clicked, &d, [&] { act(true); });
         auto enable = [&] {
-            remove->setEnabled(!games->selectedItems().isEmpty());
+            auto chosen = games->selectedItems();
+            /* Folders of cores hold more than saves. */
+            remove->setEnabled(!chosen.isEmpty() && std::none_of(chosen.begin(), chosen.end(), [](QTreeWidgetItem *i) { return i->data(0, Qt::UserRole).toString().isEmpty(); }));
             unkeep->setEnabled(remove->isEnabled());
         };
         connect(games, &QTreeWidget::itemSelectionChanged, &d, enable);
@@ -1333,6 +1362,179 @@ private:
         d.exec();
     }
 
+public:
+    /* A game's save data and states. chosen: a state?, its group and line, if true is returned */
+    bool saves(const QString &name, const QString &problem, int *chosen)
+    {
+        QDialog d(this);
+        d.setWindowTitle(name + " - " + T("Saved Data"));
+        d.resize(900, 520);
+        auto *whole = new QVBoxLayout(&d);
+        if (!problem.isEmpty()) {
+            auto *label = new QLabel(problem);
+            label->setWordWrap(true);
+            whole->addWidget(label);
+        }
+        auto *tabs = new QTabWidget;
+        whole->addWidget(tabs);
+        QJsonArray all;
+        std::function<void()> load;
+        QTreeWidget *trees[2];
+        for (int states = 0; states < 2; states++) {
+            auto *page = new QWidget;
+            auto *across = new QHBoxLayout(page);
+            auto *tree = trees[states] = new QTreeWidget;
+            tree->setHeaderLabels({T("Name"), T("Size"), T("Last Changed"), states ? T("Core") : QString()});
+            tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+            tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+            tree->header()->setStretchLastSection(false);
+            if (states)
+                tree->setIconSize({64, 48});
+            across->addWidget(tree, 1);
+            auto *side = new QVBoxLayout;
+            across->addLayout(side);
+            auto *picture = new QLabel;
+            picture->setFixedWidth(240);
+            picture->setAlignment(Qt::AlignCenter);
+            picture->setVisible(states);
+            auto *about = new QLabel;
+            about->setFixedWidth(240);
+            about->setWordWrap(true);
+            about->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            side->addWidget(picture);
+            side->addWidget(about);
+            side->addStretch();
+            auto *launch = new QPushButton(states ? T("Launch and Load") : T("Launch"));
+            auto *copy = new QPushButton(T("Copy To…"));
+            auto *remove = new QPushButton(T("Delete…"));
+            for (QPushButton *b : {launch, copy, remove}) {
+                b->setAutoDefault(false);
+                side->addWidget(b);
+            }
+            copy->setVisible(!states);
+            tabs->addTab(page, states ? T("Save States") : T("Save Data"));
+            auto of = [&all, states](const QTreeWidgetItem *item) {
+                return item && item->parent() ? all.at(item->data(0, Qt::UserRole).toInt())[states ? "states" : "slots"][item->data(0, Qt::UserRole + 1).toInt()].toObject() : QJsonObject();
+            };
+            auto place = [](const QTreeWidgetItem *item) { return QPair<int, int>(item->data(0, Qt::UserRole).toInt(), item->data(0, Qt::UserRole + 1).toInt()); };
+            auto called = [&all](QPair<int, int> at) { return all.at(at.first)["name"].toString() + ": " + all.at(at.first)["slots"][at.second]["name"].toString(); };
+            auto change = [&, states](QPair<int, int> from, QPair<int, int> to) {
+                char *failed = rfe_saves_change(states, from.first, from.second, to.first, to.second);
+                QString why = QString::fromUtf8(failed);
+                if (failed)
+                    rfe_free(failed);
+                load();
+                if (!why.isEmpty())
+                    QMessageBox::warning(&d, T("Saved Data"), why);
+            };
+            auto agrees = [&d](const QString &question, const QString &yes) {
+                QMessageBox ask(QMessageBox::Question, T("Saved Data"), question, QMessageBox::Cancel, &d);
+                QPushButton *button = ask.addButton(yes, QMessageBox::AcceptRole);
+                ask.setDefaultButton(QMessageBox::Cancel);
+                ask.exec();
+                return ask.clickedButton() == button;
+            };
+            auto select = [=] {
+                QJsonObject now = of(tree->currentItem());
+                about->setText(now["about"].toString());
+                QPixmap thumbnail(now["picture"].toString());
+                picture->setPixmap(thumbnail.isNull() ? thumbnail : thumbnail.scaled(240, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                bool used = states ? !now.isEmpty() : now["used"].toBool();
+                launch->setEnabled(!now.isEmpty());
+                copy->setEnabled(used);
+                remove->setEnabled(used);
+            };
+            connect(tree, &QTreeWidget::currentItemChanged, &d, select);
+            auto start = [=, &d] {
+                if (!of(tree->currentItem()).isEmpty()) {
+                    auto at = place(tree->currentItem());
+                    chosen[0] = states, chosen[1] = at.first, chosen[2] = at.second;
+                    d.accept();
+                }
+            };
+            connect(launch, &QPushButton::clicked, &d, start);
+            connect(tree, &QTreeWidget::itemDoubleClicked, &d, start);
+            connect(copy, &QPushButton::clicked, &d, [=, &all, &d] {
+                auto from = place(tree->currentItem());
+                QMenu menu(&d);
+                for (int g = 0; g < all.size(); g++) {
+                    menu.addSection(all.at(g)["name"].toString());
+                    QJsonArray slots_ = all.at(g)["slots"].toArray();
+                    for (int s = 0; s < slots_.size(); s++) {
+                        QString about = slots_.at(s)["used"].toBool() ? slots_.at(s)["size"].toString() + ", " + slots_.at(s)["date"].toString() : slots_.at(s)["size"].toString();
+                        QAction *a = menu.addAction(slots_.at(s)["name"].toString() + "\t" + about);
+                        a->setData(QPoint(g, s));
+                        a->setEnabled(qMakePair(g, s) != from);
+                    }
+                }
+                QAction *picked = menu.exec(copy->mapToGlobal(QPoint(0, copy->height())));
+                if (!picked)
+                    return;
+                QPair<int, int> to(picked->data().toPoint().x(), picked->data().toPoint().y());
+                bool over = all.at(to.first)["slots"][to.second]["used"].toBool();
+                QString question = QString(T("Copy save data?\nFrom %1\nTo %2")).arg(called(from), called(to));
+                if (over)
+                    question += QString("\n") + T("The save data there is overwritten. This cannot be undone.");
+                if (agrees(question, over ? T("Overwrite") : T("Copy")))
+                    change(from, to);
+            });
+            connect(remove, &QPushButton::clicked, &d, [=] {
+                auto at = place(tree->currentItem());
+                QString what = described(of(tree->currentItem()), tree->currentItem());
+                if (agrees(QString(states ? T("Delete save state?\n%1\nThis cannot be undone.") : T("Delete save data?\n%1\nThis cannot be undone.")).arg(what), T("Delete")))
+                    change(at, {-1, -1});
+            });
+            select();
+        }
+        load = [&] {
+            char *text = rfe_saves();
+            all = QJsonDocument::fromJson(text).array();
+            rfe_free(text);
+            for (int states = 0; states < 2; states++) {
+                QTreeWidget *tree = trees[states];
+                QVariant group, line;
+                if (tree->currentItem())
+                    group = tree->currentItem()->data(0, Qt::UserRole), line = tree->currentItem()->data(0, Qt::UserRole + 1);
+                tree->clear();
+                QTreeWidgetItem *now = nullptr;
+                for (int g = 0; g < all.size(); g++) {
+                    QJsonArray lines = all.at(g)[states ? "states" : "slots"].toArray();
+                    if (lines.isEmpty())
+                        continue;
+                    auto *head = new QTreeWidgetItem(tree, {all.at(g)["name"].toString()});
+                    head->setFirstColumnSpanned(true);
+                    head->setFlags(Qt::ItemIsEnabled);
+                    QFont bold = tree->font();
+                    bold.setBold(true);
+                    head->setFont(0, bold);
+                    for (int i = 0; i < lines.size(); i++) {
+                        QJsonObject o = lines.at(i).toObject();
+                        auto *item = new QTreeWidgetItem(head, {o["name"].toString(), o["size"].toString(), o["date"].toString(), states ? o["core"].toString() : o["launch"].toBool() ? T("Used by Launch") : QString()});
+                        item->setData(0, Qt::UserRole, g);
+                        item->setData(0, Qt::UserRole + 1, i);
+                        if (states)
+                            item->setIcon(0, QIcon(o["picture"].toString()));
+                        else if (!o["used"].toBool())
+                            for (int c = 0; c < 4; c++)
+                                item->setForeground(c, palette().brush(QPalette::Disabled, QPalette::Text));
+                        if (!now || (group == g && line == i))
+                            now = item;
+                    }
+                }
+                tree->expandAll();
+                tree->setCurrentItem(now);
+            }
+        };
+        load();
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        whole->addWidget(buttons);
+        return d.exec() == QDialog::Accepted;
+    }
+
+    static QString described(const QJsonObject &of, const QTreeWidgetItem *item) { return item->parent()->text(0) + ": " + of["name"].toString() + " (" + of["size"].toString() + ", " + of["date"].toString() + ")"; }
+
+private:
     /* Asks for username and password, until they are right or the user gives up. */
     void signIn(QWidget *parent)
     {
@@ -1480,7 +1682,8 @@ public:
         unplug->setCurrentIndex(std::max(0, unplug->findData(before["unplug"].toString())));
         unplug->setToolTip(T("Single Player: when no player's gamepad remains"));
         form->addRow(T("On gamepad disconnect:"), unplug);
-        form = tab("RetroAchievements");
+        form = tab(T("Integrations"));
+        form->addRow(new QLabel("<b>RetroAchievements</b>"));
         auto *enabled = check("achievements", T("Achievements"), T("Unlock achievements while playing"));
         auto *account = new QLabel;
         auto *sign = new QPushButton;
@@ -1508,7 +1711,7 @@ public:
             box->setEnabled(enabled->isChecked());
             connect(enabled, &QCheckBox::toggled, box, &QWidget::setEnabled);
         }
-        form = tab(T("Integrations"));
+        form->addRow(new QLabel(QString("<b>%1</b>").arg(T("API keys"))));
         auto secret = [&](const char *key, const char *name, const char *from) {
             auto *edit = new QLineEdit(before[key].toString());
             edit->setMinimumWidth(320);
@@ -1572,10 +1775,13 @@ MainWindow *window;
 
 QString str(const char *s) { return QString::fromUtf8(s); }
 
+bool heldBack = false; /* An older window is still there instead of this one, see cover.rs. */
+
 void showPage(QWidget *page)
 {
     window->pages->setCurrentWidget(page);
-    window->show();
+    if (!heldBack)
+        window->show();
 }
 
 } // namespace
@@ -1741,6 +1947,7 @@ void rfq_about(int line, const char *tip, bool grey)
     }
 }
 void rfq_integrations(bool on) { toIntegrations = on; }
+bool rfq_saves(const char *title, const char *problem, int *chosen) { return window->saves(str(title), str(problem), chosen); }
 void rfq_open_settings(void) { window->settings(); }
 void rfq_set_pause_on_blur(bool on) { pauseOnBlur = on; }
 void rfq_item_picture(int line, const char *file)
@@ -1875,6 +2082,23 @@ bool rfq_pads_input(int *what, int *row, int *value)
     return true;
 }
 
+/* Something to read; its title is before the first line break */
+void rfq_text(const char *title, const char *text)
+{
+    QDialog d(window);
+    d.setWindowTitle(str(title).replace('\n', " - "));
+    auto *view = new QPlainTextEdit(str(text), &d);
+    view->setReadOnly(true);
+    view->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &d);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    auto *box = new QVBoxLayout(&d);
+    box->addWidget(view);
+    box->addWidget(buttons);
+    d.resize(760, 560);
+    d.exec();
+}
+
 void rfq_open_file(const char *path) { QDesktopServices::openUrl(QUrl::fromLocalFile(QFile::decodeName(path))); }
 void rfq_open_bios_folder() { QDesktopServices::openUrl(QUrl::fromLocalFile(window->biosFolder)); }
 
@@ -1883,6 +2107,14 @@ int rfq_answer()
     int a = answer;
     answer = -1;
     return a;
+}
+
+void rfq_hold_back() { heldBack = true; }
+
+void rfq_reveal()
+{
+    heldBack = false;
+    window->show();
 }
 
 /* Something else that can be done during a download; empty: nothing. Until the page is left */
@@ -1944,6 +2176,7 @@ bool rfq_view_open(const char *title, float aspect, int api, int major, int mino
         window->resize(int(height * aspect), int(height) + window->menuBar()->sizeHint().height());
     }
     window->setWindowTitle(str(title));
+    heldBack = false;
     showPage(window->container);
     window->container->setFocus();
     /* Contexts can be used once the window is there. */
@@ -2029,7 +2262,8 @@ void rfq_menu_size(uint32_t *width, uint32_t *height)
 {
     if (!window->isVisible())
         showPage(window->menu);
-    QSizeF s = QSizeF(window->menu->size()) * window->menu->devicePixelRatio();
+    /* Nothing is laid out before it is shown, but the menu will be all there is. */
+    QSizeF s = QSizeF(heldBack ? window->size() : window->menu->size()) * window->menu->devicePixelRatio();
     *width = qMax(1, qRound(s.width()));
     *height = qMax(1, qRound(s.height()));
 }

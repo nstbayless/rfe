@@ -2,7 +2,7 @@
 //! through, each a .glsl file. Some come with rfe (assets/shaders), and the user can add more.
 use glow::HasContext;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs")); // BUILT_IN: &[(&str, &[u8])]
@@ -10,6 +10,8 @@ include!(concat!(env!("OUT_DIR"), "/shaders.rs")); // BUILT_IN: &[(&str, &[u8])]
 /// Of shaders: those that come with rfe, their names, and what they look like
 const NAMES: &[(&str, &str, &str)] = &[
     ("crt/newpixie-crt", "NewPixie CRT", mark!("Old TV: interference, rolling lines, ghosting")),
+    ("crt/bayless-crt", "Bayless CRT", mark!("CRT Royale: shadow mask, soft bloom")),
+    ("crt/bayless-crt-seattle", "Bayless CRT Seattle", mark!("CRT Royale: fine aperture grille, bright")),
     ("crt/crt-geom", "CRT Geom", mark!("Curved CRT with scanlines")),
     ("crt/crt-lottes", "CRT Lottes", mark!("Arcade CRT with mask and glow")),
     ("crt/crt-hyllian", "CRT Hyllian", mark!("Sharp, flat professional monitor")),
@@ -62,27 +64,54 @@ impl Library {
         };
         all.sort_by_key(|e| (e.id.starts_with("handheld/") != has_lcd(system), e.id != own));
         let mut found = Vec::new();
-        self.search(PathBuf::new(), 0, &mut found);
+        self.search(PathBuf::new(), 0, "glslp", &mut found);
         found.sort();
         found.retain(|id| !all.iter().any(|e| e.id == *id));
         // The user went to the trouble of adding them.
-        let mut mine: Vec<Entry> = found.into_iter().map(|id| Entry { name: id.clone(), id, about: t!("From shaders folder").into() }).collect();
+        let mut mine: Vec<Entry> = found.into_iter().map(|id| if id.starts_with(CUSTOM) { Entry { name: t!("Custom: {name}", name = &id[CUSTOM.len()..]), id, about: t!("Edited passes").into() } } else { Entry { name: id.clone(), id, about: t!("From shaders folder").into() } }).collect();
         mine.append(&mut all);
         mine
     }
 
-    fn search(&self, inside: PathBuf, depth: usize, found: &mut Vec<String>) {
+    fn search(&self, inside: PathBuf, depth: usize, kind: &str, found: &mut Vec<String>) {
         let Ok(files) = std::fs::read_dir(self.folder.join(&inside)) else { return };
         for file in files.flatten() {
             let path = inside.join(file.file_name());
             if file.path().is_dir() {
                 if depth < 6 {
-                    self.search(path, depth + 1, found);
+                    self.search(path, depth + 1, kind, found);
                 }
-            } else if path.extension().is_some_and(|e| e == "glslp") {
+            } else if path.extension().is_some_and(|e| e == kind) {
                 found.extend(path.with_extension("").to_str().map(String::from));
             }
         }
+    }
+
+    /// Everything that a pass can be: paths without the extension
+    pub fn files(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        self.search(PathBuf::new(), 0, "glsl", &mut all);
+        all.extend(BUILT_IN.iter().filter_map(|f| f.0.strip_suffix(".glsl")).map(String::from));
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    pub fn recipe(&self, id: &str) -> Result<Recipe, String> {
+        let file = format!("{id}.glslp");
+        Ok(Recipe::parse(&file, &self.text(&file)?))
+    }
+
+    pub fn file(&self, id: &str) -> PathBuf {
+        self.folder.join(format!("{id}.glslp"))
+    }
+
+    /// Into the user's folder
+    pub fn save(&self, id: &str, recipe: &Recipe) -> Result<(), String> {
+        let file = self.file(id);
+        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+        std::fs::create_dir_all(file.parent().unwrap_or(&self.folder)).map_err(failed)?;
+        crate::cores::write_atomic(&file, recipe.text(id).as_bytes()).map_err(failed)
     }
 
     fn read(&self, path: &str) -> Result<Cow<'static, [u8]>, String> {
@@ -144,6 +173,156 @@ impl Library {
             }
         }
         Ok(preset)
+    }
+}
+
+/// Presets whose passes were edited, and which have not got a name yet
+pub const CUSTOM: &str = "custom/";
+
+/// What a preset says of each of its passes, with its number after it
+const OF_PASS: [&str; 14] = [
+    "shader", "filter_linear", "scale_type", "scale_type_x", "scale_type_y", "scale", "scale_x", "scale_y", "wrap_mode", "mipmap_input", "srgb_framebuffer",
+    "float_framebuffer", "alias", "frame_count_mod",
+];
+/// The scales that can be chosen
+pub const MOST_SCALE: u32 = 6;
+
+/// A preset to be edited: its lines, those of each pass apart. Paths in it start from the shaders folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recipe {
+    passes: Vec<BTreeMap<String, String>>,
+    rest: BTreeMap<String, String>,
+}
+
+impl Recipe {
+    fn parse(file: &str, text: &str) -> Recipe {
+        let all = settings(text);
+        let count = all.get("shaders").and_then(|n| n.parse().ok()).unwrap_or(0).min(32);
+        let mut recipe = Recipe { passes: vec![BTreeMap::new(); count], rest: BTreeMap::new() };
+        for (key, value) in all.into_iter().filter(|(k, _)| k != "shaders") {
+            let name = key.trim_end_matches(|c: char| c.is_ascii_digit());
+            match key[name.len()..].parse::<usize>().ok().filter(|_| OF_PASS.contains(&name)) {
+                Some(n) if n < count => drop(recipe.passes[n].insert(name.into(), if name == "shader" { beside(file, &value) } else { value })),
+                Some(_) => {}
+                None => drop(recipe.rest.insert(key, value)),
+            }
+        }
+        for name in recipe.names("textures") {
+            if let Some(path) = recipe.rest.get_mut(&name) {
+                *path = beside(file, path);
+            }
+        }
+        recipe
+    }
+
+    /// A list in it: "textures", "parameters"
+    fn names(&self, list: &str) -> Vec<String> {
+        self.rest.get(list).map_or("", |l| l).split(';').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
+    }
+
+    fn text(&self, id: &str) -> String {
+        let up = "../".repeat(id.matches('/').count());
+        let textures = self.names("textures");
+        let mut text = format!("shaders = \"{}\"\n", self.passes.len());
+        for (i, pass) in self.passes.iter().enumerate() {
+            text.push('\n');
+            pass.iter().for_each(|(key, value)| text += &format!("{key}{i} = \"{}{value}\"\n", if key == "shader" { &up } else { "" }));
+        }
+        text.push('\n');
+        self.rest.iter().for_each(|(key, value)| text += &format!("{key} = \"{}{value}\"\n", if textures.contains(key) { &up } else { "" }));
+        text
+    }
+
+    pub fn len(&self) -> usize {
+        self.passes.len()
+    }
+
+    /// A pass's file, without the extension
+    pub fn shader(&self, pass: usize) -> &str {
+        self.passes.get(pass).and_then(|p| p.get("shader")).map_or("", |s| s.trim_end_matches(".glsl"))
+    }
+
+    /// `pass`: at the end if there is none yet
+    pub fn set_shader(&mut self, pass: usize, file: &str) {
+        if pass >= self.passes.len() {
+            self.passes.push(BTreeMap::new());
+        }
+        let pass = pass.min(self.passes.len() - 1);
+        self.passes[pass].insert("shader".into(), format!("{file}.glsl"));
+    }
+
+    /// None: not said
+    pub fn linear(&self, pass: usize) -> Option<bool> {
+        self.passes.get(pass)?.get("filter_linear").filter(|v| !v.is_empty()).map(|v| matches!(v.as_str(), "true" | "1"))
+    }
+
+    pub fn set_linear(&mut self, pass: usize, linear: Option<bool>) {
+        self.passes[pass].remove("filter_linear");
+        linear.into_iter().for_each(|l| drop(self.passes[pass].insert("filter_linear".into(), l.to_string())));
+    }
+
+    /// None: not said. Err: something else than so many times what goes in
+    pub fn scale(&self, pass: usize) -> Option<Result<u32, String>> {
+        let get = |key: &str| self.passes.get(pass)?.get(key).filter(|v| !v.is_empty()).cloned();
+        let all: Vec<String> = OF_PASS[2..8].iter().filter_map(|k| get(k)).collect();
+        if all.is_empty() {
+            return None;
+        }
+        let simple = get("scale_type").is_none_or(|t| t == "source") && OF_PASS[3..5].iter().chain(&OF_PASS[6..8]).all(|k| get(k).is_none());
+        let by = get("scale").map_or(Some(1.0), |s| s.parse::<f32>().ok());
+        Some(by.filter(|b| simple && b.fract() == 0.0 && *b >= 1.0).map(|b| b as u32).ok_or_else(|| all.join(" ")))
+    }
+
+    pub fn set_scale(&mut self, pass: usize, scale: Option<u32>) {
+        OF_PASS[2..8].iter().for_each(|k| drop(self.passes[pass].remove(*k)));
+        if let Some(scale) = scale {
+            self.passes[pass].extend([("scale_type".to_string(), "source".to_string()), ("scale".into(), format!("{scale}.0"))]);
+        }
+    }
+
+    fn feedback(&self) -> Option<usize> {
+        self.rest.get("feedback_pass")?.parse().ok()
+    }
+
+    pub fn remove(&mut self, pass: usize) {
+        self.passes.remove(pass);
+        match self.feedback() {
+            Some(f) if f == pass => drop(self.rest.remove("feedback_pass")),
+            Some(f) if f > pass => drop(self.rest.insert("feedback_pass".into(), (f - 1).to_string())),
+            _ => {}
+        }
+    }
+
+    /// Puts another one's passes after these.
+    pub fn append(&mut self, other: Recipe) {
+        let lists = ["textures", "parameters"].map(|list| {
+            let mut all = self.names(list);
+            all.extend(other.names(list).into_iter().filter(|n| !self.names(list).contains(n)));
+            (list, all.join(";"))
+        });
+        // Only one pass can have that.
+        if let Some(feedback) = other.feedback().filter(|_| self.feedback().is_none()) {
+            self.rest.insert("feedback_pass".into(), (feedback + self.len()).to_string());
+        }
+        for (key, value) in other.rest.into_iter().filter(|(k, _)| k != "feedback_pass") {
+            self.rest.entry(key).or_insert(value);
+        }
+        self.rest.extend(lists.into_iter().filter(|l| !l.1.is_empty()).map(|(k, v)| (k.to_string(), v)));
+        self.passes.extend(other.passes);
+    }
+
+    /// Makes the values of these part of it.
+    pub fn bake(&mut self, parameters: &[Parameter]) {
+        let mut names = self.names("parameters");
+        for p in parameters.iter().filter(|p| p.value != p.usual) {
+            self.rest.insert(p.id.clone(), p.value.to_string());
+            if !names.contains(&p.id) {
+                names.push(p.id.clone());
+            }
+        }
+        if !names.is_empty() {
+            self.rest.insert("parameters".into(), names.join(";"));
+        }
     }
 }
 
@@ -675,6 +854,40 @@ mod tests {
         assert_eq!(beside("crt/x.glslp", "../stock.glsl"), "stock.glsl");
         assert_eq!(beside("crt/x.glslp", "./shaders\\y.glsl"), "crt/shaders/y.glsl");
         assert_eq!((Scale::Source(2.0).of(256, 900), Scale::Viewport(0.5).of(256, 900), Scale::Absolute(7).of(1, 1)), (512, 450, 7));
+    }
+
+    #[test]
+    fn editing() {
+        let folder = std::env::temp_dir().join(format!("rfe-recipes-{}", std::process::id()));
+        let mine = Library { folder: folder.clone() };
+        // Every preset is the same after it was written somewhere else.
+        for (id, ..) in NAMES {
+            mine.save("custom/x", &mine.recipe(id).unwrap()).unwrap();
+            assert_eq!(mine.recipe("custom/x").unwrap(), mine.recipe(id).unwrap(), "{id}");
+            let [a, b] = [id, "custom/x"].map(|i| mine.load(i).unwrap());
+            assert!(a.parameters == b.parameters && a.images.len() == b.images.len() && a.passes.iter().zip(&b.passes).all(|(a, b)| a.source == b.source && a.scale == b.scale && a.linear == b.linear));
+        }
+        let mut r = mine.recipe("crt/crt-pi").unwrap();
+        let alone = r.len();
+        r.append(mine.recipe("crt/newpixie-crt").unwrap());
+        assert_eq!((r.len(), r.feedback(), r.names("textures")), (alone + 4, Some(alone), vec!["frametexture".to_string()]));
+        r.remove(0);
+        assert_eq!((r.feedback(), r.shader(alone - 1)), (Some(alone - 1), "crt/shaders/newpixie/accumulate"));
+        r.set_scale(0, Some(3));
+        r.set_linear(0, Some(false));
+        assert_eq!((r.scale(0), r.linear(0), r.scale(r.len() - 1)), (Some(Ok(3)), Some(false), Some(Err("viewport".into()))));
+        r.set_scale(0, None);
+        r.set_linear(0, None);
+        assert_eq!((r.scale(0), r.linear(0)), (None, None));
+        r.set_shader(99, "crt/shaders/crt-pi");
+        let mut p = mine.load("crt/newpixie-crt").unwrap().parameters;
+        p[0].value = p[0].most;
+        r.bake(&p[..1]);
+        mine.save("Mine", &r).unwrap();
+        let read = mine.load("Mine").unwrap();
+        assert_eq!((read.passes.len(), read.parameters.iter().find(|q| q.id == p[0].id).unwrap().usual), (r.len(), p[0].most));
+        assert!(mine.list("snes").iter().any(|e| e.id == "Mine") && mine.files().contains(&"crt/shaders/newpixie/accumulate".to_string()));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

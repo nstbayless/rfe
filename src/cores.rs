@@ -344,6 +344,56 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
     write_atomic(dest, &library).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
+/// What a core needs besides itself and does not come with: an archive on the server, and the last of its files, which
+/// is there if all of them are. Without them Dolphin has neither fonts nor what it knows about single games.
+const SUPPORT: &[(&str, &str, &str)] = &[("dolphin", "Dolphin.zip", "dolphin-emu/Sys/codehandler.bin"), ("ppsspp", "PPSSPP.zip", "PPSSPP/ppge_atlas.zim")];
+
+pub fn lacks_support(dirs: &Dirs, core: &str) -> bool {
+    SUPPORT.iter().any(|s| s.0 == core && !dirs.system.join(s.2).is_file())
+}
+
+pub fn download_support(system: &Path, core: &str, progress: &Progress) -> Result<(), String> {
+    let Some((_, file, last)) = SUPPORT.iter().find(|s| s.0 == core) else { return Ok(()) };
+    let response = agent().get(format!("https://buildbot.libretro.com/assets/system/{file}")).call().map_err(|e| format!("{file}: {e}"))?;
+    unpack_support(system, receive(response, progress, 256 << 20)?, last, progress).map_err(|e| format!("{file}: {e}"))
+}
+
+/// Files that are there already stay as they are.
+fn unpack_support(system: &Path, packed: Vec<u8>, last: &str, progress: &Progress) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|e| e.to_string())?;
+    let folder = Path::new(last).iter().next().unwrap_or_default();
+    let mut end = None;
+    for i in 0..archive.len() {
+        if progress.cancel.load(Relaxed) {
+            return Err(t!("cancelled").into());
+        }
+        let mut member = archive.by_index(i).map_err(|e| e.to_string())?;
+        // Nothing gets outside of its folder.
+        let Some(name) = member.enclosed_name().filter(|n| n.starts_with(folder) && member.is_file()) else { continue };
+        let to = system.join(&name);
+        let is_last = name == Path::new(last);
+        if to.exists() && !is_last {
+            continue;
+        }
+        let mut data = Vec::new();
+        (&mut member).take(256 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if is_last {
+            end = Some((to, data));
+            continue;
+        }
+        let failed = |e: std::io::Error| format!("{}: {e}", to.display());
+        std::fs::create_dir_all(to.parent().unwrap_or(system)).map_err(failed)?;
+        // One that is only partly there must not count.
+        let result = std::fs::write(&to, &data);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&to);
+        }
+        result.map_err(failed)?;
+    }
+    let (to, data) = end.ok_or_else(|| format!("{last}?"))?;
+    std::fs::create_dir_all(to.parent().unwrap_or(system)).and_then(|()| write_atomic(&to, &data)).map_err(|e| format!("{}: {e}", to.display()))
+}
+
 pub fn write_atomic(dest: &Path, data: &[u8]) -> std::io::Result<()> {
     write_atomic_as(dest, data, 0o644)
 }
@@ -368,6 +418,25 @@ pub fn write_atomic_as(dest: &Path, data: &[u8], mode: u32) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_files() {
+        let system = std::env::temp_dir().join(format!("rfe-support-{}", std::process::id()));
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["A/last", "A/b/c", "A/mine", "../out", "other/x"] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(name.as_bytes()).unwrap();
+        }
+        let packed = z.finish().unwrap().into_inner();
+        std::fs::create_dir_all(system.join("A")).unwrap();
+        std::fs::write(system.join("A/mine"), "mine").unwrap();
+        unpack_support(&system, packed.clone(), "A/last", &Progress::default()).unwrap();
+        let read = |name: &str| std::fs::read_to_string(system.join(name)).ok();
+        assert_eq!((read("A/last"), read("A/b/c"), read("A/mine")), (Some("A/last".into()), Some("A/b/c".into()), Some("mine".into())));
+        assert!(read("../out").is_none() && read("other/x").is_none());
+        assert!(unpack_support(&system, packed, "A/none", &Progress::default()).is_err());
+        std::fs::remove_dir_all(&system).unwrap();
+    }
 
     #[test]
     fn core_of_a_game() {

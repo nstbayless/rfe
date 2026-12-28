@@ -84,7 +84,7 @@ impl Qt {
         let account = Account::load(&self.secrets);
         let mut lines = vec![line(Ra::Enabled, t!("Achievements"), on_off(on), if on && account.is_none() { t!("Sign-in required") } else { t!("Unlock achievements while playing") })];
         lines.push(match account {
-            Some(account) => line(Ra::Account, t!("Account"), account.user, t!("Signed in")),
+            Some(account) => line(Ra::Account, t!("Account..."), account.user, t!("Signed in")),
             None => line(Ra::Account, t!("Sign in..."), String::new(), t!("RetroAchievements username and password")),
         });
         if on {

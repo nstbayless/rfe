@@ -25,6 +25,37 @@ pub struct Events {
     pub input: Input,
 }
 
+/// A page about shaders, in the pause menu
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shading {
+    Main,
+    Presets(Preset),
+    Parameters,
+    Passes,
+    /// By its number
+    Pass(usize),
+    /// Which file a pass is to be. None: a new pass
+    Files(Option<usize>),
+    /// For which games it is
+    Apply,
+}
+
+/// What a preset is chosen for
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preset {
+    Use,
+    Append,
+    Prepend,
+}
+
+/// Where a shader is used
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    Game,
+    System,
+    All,
+}
+
 /// A page of the pause menu
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
@@ -33,9 +64,7 @@ pub enum Place {
     Load,
     /// Of a category, by its key. None: those outside of any, and the categories
     Options(Option<String>),
-    Shaders,
-    /// What can be changed about the one in use
-    Shader,
+    Shaders(Shading),
     Settings,
     Achievements,
     Manual,
@@ -62,7 +91,8 @@ pub trait Game {
     fn core(&self) -> &str;
     /// When each slot was saved, if it was
     fn states(&self) -> Vec<Option<SystemTime>>;
-    fn save_state(&mut self, slot: usize) -> Result<(), String>;
+    /// `picture`: what is seen, as a PNG
+    fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String>;
     fn load_state(&mut self, slot: usize) -> Result<(), String>;
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
@@ -92,6 +122,8 @@ pub trait Ui {
     /// Puts what the core needs into the BIOS folder, as far as the library has it. That may have to be
     /// downloaded, which the user can cancel.
     fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String>;
+    /// Downloads the files that the core needs besides itself. False: the user does not want to wait.
+    fn bring_support(&mut self, dirs: &Dirs, core: &CoreInfo) -> Result<bool, String>;
     /// Lets the user choose one of `lines` for getting on without a BIOS file. The first is also
     /// taken as soon as `there` says that the file has come.
     fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize>;

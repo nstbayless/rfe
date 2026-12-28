@@ -2736,6 +2736,7 @@ dependencies = [
  "ssh-key",
  "ssh2",
  "symphonia",
+ "unicode-normalization",
  "ureq",
  "zip",
 ]
