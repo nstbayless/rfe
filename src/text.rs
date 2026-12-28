@@ -225,7 +225,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files: Vec<PathBuf> = ["src", "src/qt"].iter().flat_map(|d| std::fs::read_dir(root.join(d)).unwrap()).map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "rs" || e == "cpp") && !p.ends_with("text.rs")).collect();
-        files.push(root.join("misc/gamechecker/src/inspect.rs"));
+        files.push(root.join("gamechecker/src/inspect.rs"));
         files.sort();
         let mut all: Vec<Entry> = Vec::new();
         for file in files {

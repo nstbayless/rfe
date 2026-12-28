@@ -13,1042 +13,1042 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Product code"
 msgstr "Product code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Region"
 msgstr "Region"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Format"
 msgstr "Format"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG ROM"
 msgstr "PRG ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR ROM"
 msgstr "CHR ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mapper"
 msgstr "Mapper"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Submapper"
 msgstr "Submapper"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mirroring"
 msgstr "Mirroring"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Battery"
 msgstr "Battery"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trainer (512 bytes)"
 msgstr "Trainer (512 bytes)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG RAM"
 msgstr "PRG RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG NVRAM"
 msgstr "PRG NVRAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR RAM"
 msgstr "CHR RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR NVRAM"
 msgstr "CHR NVRAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Timing"
 msgstr "Timing"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Console"
 msgstr "Console"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System PPU"
 msgstr "Vs. System PPU"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System hardware"
 msgstr "Vs. System hardware"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Other ROMs"
 msgstr "Other ROMs"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Default expansion device"
 msgstr "Default expansion device"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System"
 msgstr "Vs. System"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PlayChoice-10"
 msgstr "PlayChoice-10"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "TV system"
 msgstr "TV system"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Flags 10 (unofficial)"
 msgstr "Flags 10 (unofficial)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Byte 11 (unused)"
 msgstr "Byte 11 (unused)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Text in unused bytes"
 msgstr "Text in unused bytes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trailing data"
 msgstr "Trailing data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Raw bytes"
 msgstr "Raw bytes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk sides"
 msgstr "Disk sides"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Maker"
 msgstr "Maker"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game name"
 msgstr "Game name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Kind"
 msgstr "Kind"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Version"
 msgstr "Version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Side"
 msgstr "Side"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk number"
 msgstr "Disk number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk type"
 msgstr "Disk type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot file ID"
 msgstr "Boot file ID"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Manufacturing date"
 msgstr "Manufacturing date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Country"
 msgstr "Country"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rewrite date"
 msgstr "Rewrite date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk Writer serial number"
 msgstr "Disk Writer serial number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rewrite count"
 msgstr "Rewrite count"
 
-#: misc/gamechecker/src/inspect.rs src/library.rs
+#: gamechecker/src/inspect.rs src/library.rs
 #, fuzzy
 msgid "Title"
 msgstr "Title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game Boy Color"
 msgstr "Game Boy Color"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Super Game Boy"
 msgstr "Super Game Boy"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Cartridge type"
 msgstr "Cartridge type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ROM"
 msgstr "ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "RAM"
 msgstr "RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Destination"
 msgstr "Destination"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Licensee"
 msgstr "Licensee"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Licensee (old code)"
 msgstr "Licensee (old code)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Header checksum"
 msgstr "Header checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Global checksum"
 msgstr "Global checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Nintendo logo valid"
 msgstr "Nintendo logo valid"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Entry point"
 msgstr "Entry point"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Unit code"
 msgstr "Unit code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Device type"
 msgstr "Device type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Fixed byte valid (0x96)"
 msgstr "Fixed byte valid (0x96)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Japanese)"
 msgstr "Title in the menu (Japanese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (English)"
 msgstr "Title in the menu (English)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (French)"
 msgstr "Title in the menu (French)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (German)"
 msgstr "Title in the menu (German)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Italian)"
 msgstr "Title in the menu (Italian)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Spanish)"
 msgstr "Title in the menu (Spanish)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Cartridge size"
 msgstr "Cartridge size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Region lock"
 msgstr "Region lock"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Autostart"
 msgstr "Autostart"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Encryption seed"
 msgstr "Encryption seed"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM9 program"
 msgstr "ARM9 program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM7 program"
 msgstr "ARM7 program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "File names"
 msgstr "File names"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "File table"
 msgstr "File table"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM9 overlays"
 msgstr "ARM9 overlays"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM7 overlays"
 msgstr "ARM7 overlays"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Icon/title offset"
 msgstr "Icon/title offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Used ROM size"
 msgstr "Used ROM size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Secure area checksum"
 msgstr "Secure area checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Logo checksum"
 msgstr "Logo checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Media id"
 msgstr "Media id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Partition"
 msgstr "Partition"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Program id"
 msgstr "Program id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Format version"
 msgstr "Format version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Encryption"
 msgstr "Encryption"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Byte order"
 msgstr "Byte order"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Medium"
 msgstr "Medium"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksums"
 msgstr "Checksums"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copy protection chip (CIC)"
 msgstr "Copy protection chip (CIC)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Library version"
 msgstr "Library version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Clock rate"
 msgstr "Clock rate"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bus settings"
 msgstr "Bus settings"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Memory map"
 msgstr "Memory map"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Speed"
 msgstr "Speed"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Chips"
 msgstr "Chips"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expansion RAM"
 msgstr "Expansion RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Special version"
 msgstr "Special version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksum"
 msgstr "Checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksum complement"
 msgstr "Checksum complement"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Header offset"
 msgstr "Header offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copier header (512 bytes)"
 msgstr "Copier header (512 bytes)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Maker mark"
 msgstr "Maker mark"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Start of the header"
 msgstr "Start of the header"
 
-#: misc/gamechecker/src/inspect.rs src/qt.cpp
+#: gamechecker/src/inspect.rs src/qt.cpp
 #, fuzzy
 msgid "System"
 msgstr "System"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copyright and date"
 msgstr "Copyright and date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Domestic title"
 msgstr "Domestic title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Overseas title"
 msgstr "Overseas title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Serial number"
 msgstr "Serial number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Devices"
 msgstr "Devices"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Regions"
 msgstr "Regions"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Extra RAM"
 msgstr "Extra RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Modem"
 msgstr "Modem"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Notes"
 msgstr "Notes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X module name"
 msgstr "32X module name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X module version"
 msgstr "32X module version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X program"
 msgstr "32X program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SH-2 entry points"
 msgstr "SH-2 entry points"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mark"
 msgstr "Mark"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System and region"
 msgstr "System and region"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC version"
 msgstr "SDSC version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC date"
 msgstr "SDSC date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC author"
 msgstr "SDSC author"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC name"
 msgstr "SDSC name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC notes"
 msgstr "SDSC notes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bank 0"
 msgstr "Bank 0"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bank 1"
 msgstr "Bank 1"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Orientation"
 msgstr "Orientation"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "AUDIN"
 msgstr "AUDIN"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "EEPROM"
 msgstr "EEPROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Port 1"
 msgstr "Port 1"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Port 2"
 msgstr "Port 2"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Save device"
 msgstr "Save device"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expansion module"
 msgstr "Expansion module"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "License"
 msgstr "License"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game number"
 msgstr "Game number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Save memory"
 msgstr "Save memory"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Clock"
 msgstr "Clock"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title id"
 msgstr "Title id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Age rating"
 msgstr "Age rating"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Required IOS"
 msgstr "Required IOS"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hardware access"
 msgstr "Hardware access"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Contents"
 msgstr "Contents"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Installed size"
 msgstr "Installed size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot content"
 msgstr "Boot content"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "TMD signature"
 msgstr "TMD signature"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Ticket signature"
 msgstr "Ticket signature"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Ticket id"
 msgstr "Ticket id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bound to console"
 msgstr "Bound to console"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trial limit"
 msgstr "Trial limit"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Certificates"
 msgstr "Certificates"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Data"
 msgstr "Data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Japanese)"
 msgstr "Title (Japanese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (English)"
 msgstr "Title (English)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (German)"
 msgstr "Title (German)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (French)"
 msgstr "Title (French)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Spanish)"
 msgstr "Title (Spanish)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Italian)"
 msgstr "Title (Italian)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Dutch)"
 msgstr "Title (Dutch)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Simplified Chinese)"
 msgstr "Title (Simplified Chinese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Traditional Chinese)"
 msgstr "Title (Traditional Chinese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Korean)"
 msgstr "Title (Korean)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Build"
 msgstr "Build"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Icon"
 msgstr "Icon"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Banner"
 msgstr "Banner"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Banner sound"
 msgstr "Banner sound"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Description"
 msgstr "Description"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disc"
 msgstr "Disc"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Audio streaming"
 msgstr "Audio streaming"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mastering date"
 msgstr "Mastering date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game partition offset"
 msgstr "Game partition offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Date"
 msgstr "Date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Allowed media"
 msgstr "Allowed media"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rating"
 msgstr "Rating"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System identifier"
 msgstr "System identifier"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume identifier"
 msgstr "Volume identifier"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume size"
 msgstr "Volume size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disc number"
 msgstr "Disc number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume set"
 msgstr "Volume set"
 
-#: misc/gamechecker/src/inspect.rs src/library.rs src/qt.cpp
+#: gamechecker/src/inspect.rs src/library.rs src/qt.cpp
 #, fuzzy
 msgid "Publisher"
 msgstr "Publisher"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Data preparer"
 msgstr "Data preparer"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Application"
 msgstr "Application"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copyright file"
 msgstr "Copyright file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Abstract file"
 msgstr "Abstract file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bibliography file"
 msgstr "Bibliography file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Created"
 msgstr "Created"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Modified"
 msgstr "Modified"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expires"
 msgstr "Expires"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Effective"
 msgstr "Effective"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System name"
 msgstr "System name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Main program"
 msgstr "Main program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Sub program"
 msgstr "Sub program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Build date"
 msgstr "Build date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hardware"
 msgstr "Hardware"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot code"
 msgstr "Boot code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Master SH-2 stack"
 msgstr "Master SH-2 stack"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "First program load address"
 msgstr "First program load address"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rights"
 msgstr "Rights"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "First program"
 msgstr "First program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Program"
 msgstr "Program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Threads (TCB)"
 msgstr "Threads (TCB)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Events"
 msgstr "Events"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Stack"
 msgstr "Stack"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hard disk"
 msgstr "Hard disk"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Required firmware"
 msgstr "Required firmware"
 
-#: misc/gamechecker/src/inspect.rs src/qt/inspect.rs
+#: gamechecker/src/inspect.rs src/qt/inspect.rs
 #, fuzzy
 msgid "Discs"
 msgstr "Discs"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Parental level"
 msgstr "Parental level"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bootable"
 msgstr "Bootable"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "UMD data"
 msgstr "UMD data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume number"
 msgstr "Volume number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Block size"
 msgstr "Block size"

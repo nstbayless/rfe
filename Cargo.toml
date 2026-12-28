@@ -14,7 +14,7 @@ fake-pads = []
 
 [dependencies]
 # Its databases' downloads too (src/databases.rs)
-gamechecker = { path = "misc/gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
+gamechecker = { path = "gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
 # To search for titles without their accents; gamechecker has it already.
 unicode-normalization = "0.1"
 # Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro

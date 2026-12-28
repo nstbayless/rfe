@@ -1,0 +1,3 @@
+[submodule "gamechecker"]
+	path = gamechecker
+	url = ../gamechecker
