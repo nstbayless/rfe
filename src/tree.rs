@@ -126,6 +126,13 @@ pub fn order(a: &str, b: &str) -> Ordering {
     parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
 }
 
+/// What a name is filed under: a letter, or '0' for all digits
+pub fn letter(name: &str) -> char {
+    let name = name.to_lowercase();
+    let first = name.strip_prefix("the ").unwrap_or(&name).nfkd().next().unwrap_or(' ');
+    if first.is_numeric() { '0' } else { first }
+}
+
 fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
     nodes.sort_by(|a, b| order(&a.name, &b.name));
     nodes
@@ -205,8 +212,9 @@ pub fn build(games: &[Tags]) -> Node {
     // Those of a series count here as well: all of Disney's games are under Disney.
     let (licensed, no_license) = groups(&all, 2, |i| games[i].licenses.iter().map(String::as_str).collect());
     let left: Vec<usize> = no_series.into_iter().filter(|i| no_license.contains(i)).collect();
-    let mut top = sorted(in_series.into_iter().map(|(name, members)| series(name, &members, games)).collect());
-    top.extend(sorted(licensed.into_iter().map(|(name, members)| Node::category(Kind::License, name, level(Vec::new(), &members, games))).collect()));
+    // One list of both, by name. Only what is in neither comes after them.
+    let licensed = licensed.into_iter().map(|(name, members)| Node::category(Kind::License, name, level(Vec::new(), &members, games)));
+    let mut top = sorted(in_series.into_iter().map(|(name, members)| series(name, &members, games)).chain(licensed).collect());
     if !left.is_empty() {
         let (consoles, _) = groups(&left, 1, |i| vec![games[i].console.as_str()]);
         // One with a single game comes to nothing but that game, which then goes after the others.
@@ -429,7 +437,7 @@ pub mod tests {
         games.extend((1..=6).map(|i| Tags { publisher: Some("Konami".into()), ..game(&format!("Game {i}"), "SNES") }));
         games.push(game("Zoop", "SNES"));
         let tree = build(&games);
-        assert_eq!(names(&tree.children), ["Mario", "Disney", "Misc"]);
+        assert_eq!(names(&tree.children), ["Disney", "Mario", "Misc"]);
         assert_eq!(names(&child(&tree, "Mario").children), ["Paper Mario", "Mario Kart", "Super Mario World"]);
         assert_eq!(names(&child(child(&tree, "Mario"), "Paper Mario").children), ["Paper Mario", "Paper Mario 2"]);
         assert_eq!(names(&child(&tree, "Disney").children), ["Aladdin", "The Lion King"]);

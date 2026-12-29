@@ -7,9 +7,12 @@ use std::time::SystemTime;
 
 /// While a shader is chosen or adjusted, it moves in the background this often.
 const PREVIEW: Duration = Duration::from_millis(180);
+/// A game that is not paused moves behind the menu this often. It takes time that the game needs too.
+const GOING: Duration = Duration::from_millis(500);
 
-const MAIN: [(&str, &str); 11] = [
+const MAIN: [(&str, &str); 12] = [
     (mark!("Resume"), ""),
+    (mark!("Console"), mark!("The one with input, picture and sound")),
     (mark!("Save State"), mark!("Save to a slot")),
     (mark!("Load State"), mark!("Load from a slot")),
     (mark!("Achievements"), mark!("RetroAchievements")),
@@ -146,8 +149,10 @@ impl Qt {
         let (Some(menu), Some(video)) = (&mut self.menu, &mut self.video) else { return };
         let mut size = (1, 1);
         unsafe { rfq_menu_size(&mut size.0, &mut size.1) };
-        let s = state();
-        match video.snapshot(&Picture::of(&s, &s.frame, false), size, !moving) {
+        let mut s = state();
+        // There is a new one if the game goes on.
+        let fresh = std::mem::take(&mut s.frame.fresh);
+        match video.snapshot(&Picture::of(&s, &s.frame, fresh), size, !moving) {
             Ok(rgba) => menu.set_game_backdrop(rgba, size),
             Err(e) => eprintln!("{e}"),
         }
@@ -161,11 +166,14 @@ impl Qt {
         let (mut turns, mut beside) = (false, false);
         let lines: Vec<Line> = match place {
             Place::Main => {
-                subtitle = t!("Paused").into();
+                subtitle = if crate::netplay::play::goes_on() { t!("The game goes on.") } else { t!("Paused") }.into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
                 let manual = manual::count(game.dirs(), game.rom());
+                let console = game.consoles().map_or(String::new(), |(shown, count)| t!("{n} of {count}", n = shown + 1, count));
+                turns = self.several;
                 let value = |name| match name {
+                    "Console" => &console,
                     "Shader" => shader.as_str(),
                     "Achievements" => &status,
                     "Manual..." => &manual,
@@ -226,12 +234,12 @@ impl Qt {
             // The desktop window has the value next to the name.
             let names: Vec<String> = lines.iter().map(|l| if l.value.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.value) }).collect();
             let items = lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.note.clone(), ..Default::default() }).collect();
-            let button = if matches!(place, Place::Shaders(Shading::Presets(_) | Shading::Files(_))) { t!("Use") } else if turns { t!("Next Value") } else { t!("Choose") };
+            let button = if matches!(place, Place::Shaders(Shading::Presets(_) | Shading::Files(_))) { t!("Use") } else if turns && *place != Place::Main { t!("Next Value") } else { t!("Choose") };
             self.show(&format!("{}\n{subtitle}", self.title), text, problem, items, Some(button));
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), still: *place == Place::Main && l.name != t!("Console"), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
             menu.point_at(line.min(lines.len().saturating_sub(1)));
         }
@@ -239,8 +247,8 @@ impl Qt {
 
     /// The desktop window has its settings in a window of their own.
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        let (desktop, achieving) = (self.menu.is_none(), self.achieving);
-        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings..." || !achieving && l.0 == "Achievements"))
+        let (desktop, achieving, several) = (self.menu.is_none(), self.achieving, self.several);
+        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings..." || !achieving && l.0 == "Achievements" || !several && l.0 == "Console"))
     }
 
     /// `name`: as in `secrets`
@@ -257,6 +265,13 @@ impl Qt {
         let system = game.system().to_string();
         Ok(match place {
             Place::Main => match self.main_lines().nth(line).map_or("", |l| l.0) {
+                "Console" => {
+                    game.turn_console(turn.unwrap_or(true));
+                    self.backdrop(false);
+                    Step::Show(Place::Main, line)
+                }
+                // Only that one has a value.
+                _ if turn.is_some() => Step::Show(Place::Main, line),
                 "Save State" => Step::Show(Place::Save, 0),
                 // Where the newest is
                 "Load State" => {
@@ -360,7 +375,7 @@ impl Qt {
 
     pub(super) fn run_pause(&mut self, game: &mut dyn Game, mut start: Place) -> Choice<After> {
         let mut place = start.clone();
-        self.achieving = game.achievements().is_some();
+        (self.achieving, self.several) = (game.achievements().is_some(), game.consoles().is_some());
         self.passed_on = None;
         self.backdrop(false);
         self.show_place(game, &place, 0, "");
@@ -408,7 +423,10 @@ impl Qt {
             if std::mem::take(&mut self.guide) {
                 return Choice::Picked(After::Resume);
             }
-            if matches!(place, Place::Shaders(_)) && self.menu.is_some() && previewed.elapsed() > PREVIEW {
+            let beside = matches!(place, Place::Shaders(_));
+            // Also of a game that others go on with
+            let every = if beside { Some(PREVIEW) } else { crate::netplay::play::goes_on().then_some(GOING) };
+            if self.menu.is_some() && every.is_some_and(|e| previewed.elapsed() > e) {
                 self.backdrop(true);
                 previewed = Instant::now();
             }

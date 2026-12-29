@@ -12,7 +12,7 @@ use crate::secrets::{Secrets, RETROACHIEVEMENTS, ROMHACK_PLAZA, SCREENSCRAPER};
 use crate::settings::Settings;
 use crate::mappings::{self, mappings, shortcomings};
 use crate::setup::{lines, Layouts, Setup};
-use crate::stage::{Pressed, DIAL, Cell, Stage};
+use crate::stage::{Pressed, DIAL, Cell, Far, Stage};
 use crate::ui::{self, After, Choice, Events, Game, Place, Question, Ui};
 use crate::video::{Api, Context, GlRequest, Picture, ProcAddress, Surface, Video};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -253,6 +253,8 @@ pub struct Qt {
     /// Which targets the keyboard presses, as bits
     keys: u32,
     video: Option<Video>,
+    /// The picture's width by its height, as the core said when the game began
+    shape: f32,
     /// Only in big picture mode.
     menu: Option<Menu>,
     /// The main screen, while a game is chosen there
@@ -329,12 +331,16 @@ pub struct Qt {
     passed_on: Option<Events>,
     /// The game that is paused has a session with RetroAchievements.
     achieving: bool,
+    /// Consoles, in a stress test
+    several: bool,
     book: Option<crate::booklet::Booklet>,
     shaders: crate::shader::Library,
     /// The pause menu is open.
     pausing: bool,
     /// The Guide button was pressed, and is ours.
     guide: bool,
+    /// Who wanted the pause menu last, if it was somebody
+    opener: Option<u32>,
     from_steam: bool,
     secrets: Secrets,
     mode: Mode,
@@ -424,7 +430,7 @@ fn is_fine(model: Model, down: impl Fn(Source) -> bool) -> bool {
 fn shift(model: Model) -> Option<Source> {
     let all = [Source::Axis(Axis::TriggerLeft, false), Source::Button(Button::LeftShoulder)].into_iter().filter(|s| model.has(*s));
     // An N64 pad has Z where others have that trigger.
-    all.clone().find(|s| s.label(model).contains('L')).or(all.clone().next()).filter(|_| model.kind != Kind::Keyboard)
+    all.clone().find(|s| s.label(model).contains('L')).or(all.clone().next()).filter(|_| model.kind.is_mapped())
 }
 
 /// Those for the pages of the menu
@@ -510,10 +516,10 @@ impl Qt {
             LAST_USED.lock().map(|mut l| if l.is_empty() { *l = last }).unwrap_or_default();
         }
         Ok(Qt {
-            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
-            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, book: None,
+            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: false, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
-            pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
+            pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
             pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,
         })
     }
@@ -621,7 +627,7 @@ impl Qt {
             Mode::Menu | Mode::Book => true,
             Mode::Pads => self.listing && matches!(held.way, Action::Up | Action::Down),
             // Up and down lead into categories and out again there: one step at a time.
-            Mode::Home => matches!(held.way, Action::Left | Action::Right) || self.home.as_ref().is_some_and(|h| h.is_on_page()),
+            Mode::Home => matches!(held.way, Action::Left | Action::Right | Action::PageUp | Action::PageDown) || self.home.as_ref().is_some_and(|h| h.is_on_page()),
         };
         if held.is_due(Instant::now()) && wanted {
             match held.by {
@@ -629,6 +635,23 @@ impl Qt {
                 Some(by) if self.mode == Mode::Pads => self.pressed.push(by),
                 _ => actions.push(held.way),
             }
+        }
+    }
+
+    /// The gamepad on the touch screen, if there is one, as the one that its player has in the game
+    #[cfg(target_os = "android")]
+    fn show_touchpad(&mut self) {
+        use crate::touchpad::Face;
+        let Some(video) = &mut self.video else { return };
+        let (_, _, w, h) = video.viewport;
+        // As the last frame was, which may be another shape than the core said at first
+        let shape = if w > 1 && h > 1 { (w as f32 / h as f32 * 50.0).round() / 50.0 } else { self.shape };
+        let player = self.pads.players.iter().find(|p| p.host.model.kind == Kind::Touch);
+        let pad = player.and_then(|p| self.lobby.as_ref().map(|l| l.pad(p.port).clone()));
+        let face = pad.map_or(Face::Bare(shape), |p| Face::Game(p, shape));
+        match crate::android::touchpad_in_game(&face) {
+            Some((room, layers)) => video.set_touchpad(Some(room), layers),
+            None => video.set_touchpad(None, Vec::new()),
         }
     }
 
@@ -654,14 +677,23 @@ impl Qt {
             actions.push([
                 Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
                 Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase, Action::Release,
+                // That was the wheel.
+                Action::Release, Action::PageUp, Action::PageDown,
             ][what as usize]);
+            // Keys, but not the mouse
+            if !matches!(what, 6 | 7 | 10) && self.pads.is_quiet(KEYBOARD) {
+                actions.pop();
+                continue;
+            }
             typed |= what != 6;
             if let Some(way) = actions.last().filter(|a| is_way(a)) {
                 self.held = Some(Held::new(None, *way));
             }
         }
         if typed {
-            self.used(KEYBOARD);
+            // Where there are buttons on the screen, there is no keyboard: it was a finger, or Android's Back.
+            let touch = self.pads.hosts().iter().find(|h| h.model.kind == Kind::Touch).map(|h| h.id);
+            self.used(touch.unwrap_or(KEYBOARD));
         }
         self.repeat(&mut actions);
         let model = self.primary();
@@ -688,6 +720,7 @@ impl Qt {
         };
         if let Some(pixels) = drawn {
             unsafe { rfq_menu_show(pixels.as_ptr(), width, height) };
+            self.pads.begin_quiet();
         }
     }
 
@@ -709,6 +742,19 @@ struct Held {
 
 fn is_way(action: &Action) -> bool {
     matches!(action, Action::Up | Action::Down | Action::Left | Action::Right)
+}
+
+fn is_page(action: &Action) -> bool {
+    matches!(action, Action::PageUp | Action::PageDown)
+}
+
+/// The buttons L and R, or the triggers of gamepads that have only these. Neither is needed anywhere, so no prompt says so.
+fn pages(model: Model) -> Option<[Source; 2]> {
+    let buttons = [Button::LeftShoulder, Button::RightShoulder].map(Source::Button);
+    let triggers = [Axis::TriggerLeft, Axis::TriggerRight].map(|t| Source::Axis(t, false));
+    // Some have other buttons in their place: a GameCube pad's Z, or a Mega Drive pad's C and Z.
+    let named = |[left, right]: &[Source; 2]| model.has(*left) && model.has(*right) && left.label(model).contains('L') && right.label(model).contains('R');
+    [buttons, triggers].into_iter().find(named).filter(|_| model.kind.is_mapped())
 }
 
 impl Held {
@@ -738,7 +784,7 @@ fn action(model: Model, source: Source) -> Option<Action> {
         _ if ui.cancel.contains(&source) => Action::Back,
         _ if ui.alt.contains(&source) => Action::Alt,
         _ if ui.delete.contains(&source) => Action::Erase,
-        _ => return None,
+        _ => return pages(model).and_then(|p| p.iter().position(|s| *s == source)).map(|n| [Action::PageUp, Action::PageDown][n]),
     })
 }
 
@@ -816,30 +862,34 @@ fn part(lobby: &Lobby, seat: &Seat) -> PlayerPart {
     if lobby.testing {
         return PlayerPart { choice, ready: seat.step == Step::Ready, testing: Some(back), ..Default::default() };
     }
+    let touch = model.kind == Kind::Touch;
     let mut prompts = vec![(accept, t!("OK")), (back, if seat.step == Step::Port && !lobby.is_way_out(seat.host.id) { t!("leave") } else { t!("back") })];
     match seat.step {
-        Step::Mapping => prompts.insert(0, (customize, t!("customize"))),
+        Step::Mapping if !touch => prompts.insert(0, (customize, t!("customize"))),
         Step::Ready if lobby.ready() => {
             prompts[0].1 = if lobby.setup.in_game { t!("back to the game") } else { t!("start the game") };
             // On Test, unless it has none
             let test = mappings::ui(model).alt2.first().map(|s| glyph(*s, "Del")).filter(|_| !keyboard).unwrap_or(if keyboard { Glyph::Framed("Del".into()) } else { customize.clone() });
-            prompts.insert(0, (test, t!("test inputs")));
+            if !touch {
+                prompts.insert(0, (test, t!("test inputs")));
+            }
         }
         Step::Ready => drop(prompts.remove(0)),
         _ => {}
     }
-    if let Some(own) = mappings::ui(model).alt2.first().filter(|_| seat.step < Step::Ready) {
+    if let Some(own) = mappings::ui(model).alt2.first().filter(|_| seat.step < Step::Ready && !touch) {
         prompts.push((glyph(*own, "Del"), t!("test")));
     }
     if seat.step == Step::Ready && lobby.choosing_tap() {
         prompts.insert(0, (Glyph::Framed("◀ ▶".into()), t!("multitap")));
     }
     let (mapping, warnings) = match seat.step {
-        Step::Mapping => (lines(model, pad, &seat.mapping().layout, &key_name), seat.mapping().warnings.clone()),
+        Step::Mapping if !touch => (lines(model, pad, &seat.mapping().layout, &key_name), seat.mapping().warnings.clone()),
         _ => Default::default(),
     };
     let Some(edit) = &seat.edit else {
-        return PlayerPart { choice, more, ready: seat.step == Step::Ready, prompts, mapping, warnings, ..Default::default() };
+        let preview = (touch && seat.step == Step::Mapping).then(|| crate::touchpad::preview(pad));
+        return PlayerPart { preview, choice, more, ready: seat.step == Step::Ready, prompts, mapping, warnings, ..Default::default() };
     };
     let layout = &seat.mapping().layout;
     let rows = pad.targets.iter().map(|(target, name)| {
@@ -863,6 +913,14 @@ const ESCAPE: i32 = 0x0100_0000;
 const GIVE_UP: Duration = Duration::from_millis(1200);
 
 type Devices = Choice<Plugged>;
+
+/// So soon the key for going back has to be pressed again, where it takes more than one press.
+const TWICE: Duration = Duration::from_secs(2);
+
+/// Is this netplay with several consoles? Then one is chosen before the slots at it.
+fn has_consoles() -> bool {
+    seats::with(|t| !t.shares()).unwrap_or(false)
+}
 
 /// See `Qt::agree`.
 #[derive(Default)]
@@ -895,11 +953,11 @@ impl Qt {
         seats::with(|t| {
             t.take(lobby.taken(ready));
             let mut show = t.news();
-            if t.shares() && t.seconds().is_none() {
-                show |= lobby.agree(t.others().into_iter().flat_map(|o| o.taken.ports).collect(), (!t.leads()).then(|| t.tap()));
+            if t.seconds().is_none() {
+                show |= lobby.agree(t.beside().into_iter().flat_map(|o| o.taken.ports).collect(), (!t.leads()).then(|| t.tap()));
             }
             let over = t.seconds() == Some(0);
-            if over && t.shares() {
+            if over {
                 lobby.conclude(&t.ports(), t.tap());
             }
             Agreed { show, counting: t.seconds().is_some(), over, called_off: t.is_called_off() }
@@ -919,23 +977,36 @@ impl Qt {
         let model = self.primary();
         let (keyboard, back) = (model.kind == Kind::Keyboard, prompt(model, 1));
         let Some(menu) = &mut self.menu else { return };
+        let others = seats::with(|t| t.beside()).unwrap_or_default();
+        let others: Vec<_> = others.into_iter().flat_map(|o| o.taken.ports.into_iter().map(move |p| (p, o.name.clone(), o.taken.ready))).filter(|o| o.0.0 < lobby.open()).collect();
+        let at = |port: usize| (lobby.seats.iter().filter(|s| s.port == port).count(), others.iter().filter(|o| o.0.0 == port).count());
+        let far = others.iter().enumerate().map(|(i, o)| {
+            let ((here, there), before) = (at(o.0.0), others[..i].iter().filter(|b| b.0.0 == o.0.0).count());
+            Far { port: o.0.0, place: (here + before, here + there) }
+        }).collect();
         let cells = lobby.seats.iter().enumerate().map(|(i, s)| {
             let before = lobby.seats[..i].iter().filter(|o| o.port == s.port).count();
-            let all = lobby.seats.iter().filter(|o| o.port == s.port).count();
-            Cell { host: s.host.clone(), port: s.port, place: (before, all) }
+            let (here, there) = at(s.port);
+            Cell { host: s.host.clone(), port: s.port, place: (before, here + there), covered: s.host.model.kind == Kind::Touch && s.step == Step::Mapping }
         }).collect();
         let next = lobby.next_port();
         let ports = 0..next.map_or(lobby.open(), |p| p + 1);
         let drawings: Vec<_> = ports.clone().map(|p| lobby.pad(p).drawing).collect();
         // Its name, if there are others; a player choosing it has it in front of them already.
-        let name = |p: usize| if lobby.setup.ports[p].len() > 1 && lobby.seats.iter().any(|s| s.port == p && s.step > Step::Type) { crate::text::shown(&lobby.pad(p).name) } else { String::new() };
+        let name = |p: usize| if lobby.setup.ports[p].len() > 1 && (lobby.seats.iter().any(|s| s.port == p && s.step > Step::Type) || others.iter().any(|o| o.0.0 == p && o.0.1.is_some())) { crate::text::shown(&lobby.pad(p).name) } else { String::new() };
         // Going back a step may be what undoes the last slot; the button is still held then.
-        let hold = !keyboard && (holding || lobby.setup.in_game || lobby.is_settled());
+        let hold = !keyboard && (holding || lobby.setup.in_game || lobby.holds_out || lobby.is_settled());
         let back = if hold { crate::menu::held_glyph(&back) } else { crate::menu::glyph(&back) };
         let help = match (lobby.setup.in_game, keyboard) {
             _ if lobby.testing => String::new(),
             (true, true) => t!("Press any button to join. {back}: back to the game.", back),
             (true, false) => t!("Press any button to join. Hold {back}: back to the game.", back),
+            _ if lobby.holds_out => match (has_consoles(), keyboard) {
+                (true, true) => t!("Press any button to join. Press {back} twice to select a console.", back),
+                (true, false) => t!("Press any button to join. Hold {back} to select a console.", back),
+                (false, true) => t!("Press any button to join. Press {back} twice to leave.", back),
+                (false, false) => t!("Press any button to join. Hold {back} to leave.", back),
+            },
             // Where there is nothing to go back to, it is the end.
             (false, _) => match (!hold, self.from_home) {
                 (true, true) => t!("Press any button to join. Press {back} to go back.", back),
@@ -944,11 +1015,9 @@ impl Qt {
                 (false, false) => t!("Press any button to join. Hold {back} to quit.", back),
             },
         };
-        let others = seats::with(|t| if t.shares() { t.others() } else { Vec::new() }).unwrap_or_default();
-        let others = others.iter().flat_map(|o| o.taken.ports.iter().map(|p| (p.0, o.name.clone(), o.colour, o.taken.ready))).collect();
         let tap = lobby.tapped().then(|| (lobby.setup.taps[lobby.tap].name.clone(), lobby.choosing_tap()));
-        let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, menu.take_stage());
-        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others, waiting });
+        let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, far, menu.take_stage());
+        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others: others.into_iter().map(|o| (o.1, o.2)).collect(), waiting });
     }
 
     /// Shows on the emulated pads what everyone presses.
@@ -973,8 +1042,15 @@ impl Qt {
         menu.light(all);
     }
 
-    /// Big picture mode's: everyone goes through the steps with their own gamepad.
-    fn run_lobby(&mut self, lobby: &mut Lobby) -> Devices {
+    /// Big picture mode's: everyone goes through the steps with their own gamepad. None: to another console
+    fn run_lobby(&mut self, lobby: &mut Lobby) -> Option<Devices> {
+        let mut up = false;
+        let choice = self.run_slots(lobby, &mut up);
+        (!up).then_some(choice)
+    }
+
+    /// `up`: set if another console is wanted
+    fn run_slots(&mut self, lobby: &mut Lobby, up: &mut bool) -> Devices {
         let (seats, types) = (lobby.seats.clone(), lobby.types.clone());
         // As it was, except for those who are gone
         let back_to_game = |lobby: &mut Lobby, hosts: &[Host]| {
@@ -997,6 +1073,8 @@ impl Qt {
         // In netplay: everyone here is ready, and the others are awaited.
         let mut done = false;
         let is_netplay = seats::with(|_| ()).is_some();
+        // A key cannot be held on every device: it has to be pressed twice.
+        let mut once: Option<Instant> = None;
         loop {
             done &= lobby.ready();
             let agreed = Qt::agree(lobby, done);
@@ -1088,10 +1166,14 @@ impl Qt {
                     continue;
                 }
                 if press == Press::Back && lobby.seat(KEYBOARD).is_none() {
-                    if !lobby.setup.in_game {
-                        return Choice::Quit;
+                    if lobby.setup.in_game {
+                        return back_to_game(lobby, &hosts);
                     }
-                    return back_to_game(lobby, &hosts);
+                    if lobby.holds_out && once.replace(Instant::now()).is_none_or(|o| o.elapsed() > TWICE) || agreed.counting && has_consoles() {
+                        continue;
+                    }
+                    *up = has_consoles();
+                    return Choice::Quit;
                 }
                 presses.push((Host::keyboard(), press));
             }
@@ -1115,7 +1197,17 @@ impl Qt {
                     (lobby.testing, show) = (false, true);
                     continue;
                 }
-                return if lobby.setup.in_game { back_to_game(lobby, &hosts) } else { Choice::Quit };
+                if lobby.setup.in_game {
+                    return back_to_game(lobby, &hosts);
+                }
+                if agreed.counting && has_consoles() {
+                    // It is too late for another one.
+                    left.extend(leaving.drain(..).map(|l| l.0));
+                    show = true;
+                    continue;
+                }
+                *up = has_consoles();
+                return Choice::Quit;
             }
             for seat in lobby.seats.iter().filter(|s| s.step == Step::Mapping && s.edit.is_none()) {
                 let ways = mappings::ui(seat.host.model).ways;
@@ -1207,7 +1299,8 @@ impl Qt {
     fn show_others(&self, done: bool) {
         let lines = seats::with(|t| t.others().iter().map(|o| {
             let ports = o.taken.ports.iter().map(|p| t!("Player {n}", n = p.0 + 1)).collect::<Vec<_>>().join(", ");
-            let what = [Some(ports).filter(|p| t.shares() && !p.is_empty()), o.taken.ready.then(|| t!("ready").to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let ports = if t.shares() { ports } else { t.places().iter().position(|p| Some(p.owner) == o.taken.console).map_or(String::new(), |n| t!("Console {n}", n = n + 1)) };
+            let what = [Some(ports).filter(|p| !p.is_empty()), o.taken.ready.then(|| t!("ready").to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ");
             if what.is_empty() { o.name.clone() } else { format!("{}: {what}", o.name) }
         }).collect::<Vec<_>>().join("\n")).unwrap_or_default();
         unsafe { rfq_pads_others(c(&lines).as_ptr(), c(&Qt::awaited(done).unwrap_or_default()).as_ptr(), done) };
@@ -1219,7 +1312,8 @@ impl Qt {
     }
 
     /// The desktop window's: a table of the gamepads, whose rows light up when they are used.
-    fn run_table(&mut self, lobby: &mut Lobby) -> Devices {
+    /// None: to another console
+    fn run_table(&mut self, lobby: &mut Lobby) -> Option<Devices> {
         let mut known: Vec<Host> = lobby.seats.iter().map(|s| s.host.clone()).collect();
         // The keyboard plays until a gamepad comes.
         let mut stand_in = !lobby.setup.in_game;
@@ -1237,20 +1331,20 @@ impl Qt {
         loop {
             let agreed = Qt::agree(lobby, done);
             if agreed.over {
-                return Choice::Picked(lobby.plugged());
+                return Some(Choice::Picked(lobby.plugged()));
             }
             if agreed.called_off {
-                return Choice::Quit;
+                return Some(Choice::Quit);
             }
             if agreed.show {
                 self.show_others(done);
             }
             let events = self.poll();
             if events.quit {
-                return Choice::Quit;
+                return Some(Choice::Quit);
             }
             if let Some(path) = events.open {
-                return Choice::Open(path);
+                return Some(Choice::Open(path));
             }
             let hosts = self.pads.hosts();
             let mut show = agreed.show;
@@ -1291,8 +1385,13 @@ impl Qt {
                         done = !done || agreed.counting;
                         self.show_others(done);
                     }
-                    (0, ..) => return Choice::Picked(lobby.plugged()),
-                    (1, ..) => return Choice::Quit,
+                    (0, ..) => return Some(Choice::Picked(lobby.plugged())),
+                    (1, ..) if has_consoles() => {
+                        if !agreed.counting {
+                            return None;
+                        }
+                    }
+                    (1, ..) => return Some(Choice::Quit),
                     // They said that they are ready.
                     (2 | 3 | 4 | 5 | 7, ..) if done => {}
                     (2, Some(host), _) => {
@@ -1303,7 +1402,7 @@ impl Qt {
                     (4, _, Some(at)) => lobby.seats[at].mapping = (value as usize).min(lobby.seats[at].mappings.len() - 1),
                     (5, Some(host), Some(_)) => {
                         if let Some(choice) = self.customize(lobby, host.id) {
-                            return choice;
+                            return Some(choice);
                         }
                         self.open_table(&lobby.setup);
                         break;
@@ -1532,6 +1631,7 @@ impl Ui for Qt {
         match Video::new(Box::new(QtSurface), &request) {
             Ok(mut video) => {
                 video.split = matches!(system, "nds" | "3ds");
+                self.shape = aspect;
                 self.video = Some(video);
                 self.start_with_shader(system);
             }
@@ -1561,7 +1661,22 @@ impl Ui for Qt {
             }
         }
         (self.mode, self.over_game) = (Mode::Pads, true);
-        let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
+        lobby.holds_out = seats::with(|_| ()).is_some();
+        let choice = loop {
+            if has_consoles() {
+                self.mode = Mode::Menu;
+                let left = self.choose_console();
+                self.mode = Mode::Pads;
+                if let Some(choice) = left {
+                    break choice;
+                }
+            }
+            let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
+            if let Some(choice) = choice {
+                break choice;
+            }
+        };
+        lobby.holds_out = false;
         unsafe {
             rfq_capture_key(false);
             rfq_watch_keys(false);
@@ -1581,6 +1696,10 @@ impl Ui for Qt {
 
     fn pause(&mut self, game: &mut dyn Game, place: Place) -> Choice<After> {
         (self.over_game, self.pausing, self.guide) = (true, true, false);
+        // The desktop window's is for the mouse and the keyboard.
+        if self.menu.is_some() {
+            self.pads.hush(self.opener.take());
+        }
         let choice = self.run_pause(game, place);
         // What was pressed for this is not for the game.
         (self.over_game, self.pausing, self.guide, self.swallow) = (false, false, false, true);
@@ -1604,6 +1723,11 @@ impl Ui for Qt {
 
     fn poll(&mut self) -> Events {
         let closes = self.tend_netplay();
+        if let Some(video) = self.video.as_ref().filter(|_| crate::netplay::play::goes_on()) {
+            if let Err(e) = video.enter_core() {
+                eprintln!("{e}");
+            }
+        }
         crate::netplay::play::meanwhile();
         seats::meanwhile();
         let changes = crate::settings::changes();
@@ -1613,6 +1737,7 @@ impl Ui for Qt {
         }
         let by = self.pause_by.0;
         let mut quit = false;
+        let mut guide = None;
         let mut pressed = Vec::new();
         while let Some(event) = self.sdl.poll() {
             quit |= event == Event::Quit;
@@ -1621,10 +1746,12 @@ impl Ui for Qt {
             if self.mode == Mode::Menu && self.scrolls(id, source) {
                 continue;
             }
-            if let Some(way) = self.pads.host(id).and_then(|h| action(h.model, source)).filter(is_way) {
+            if let Some(way) = self.pads.host(id).and_then(|h| action(h.model, source)).filter(|a| is_way(a) || is_page(a)) {
                 self.held = Some(Held::new(Some((id, source)), way));
             }
-            self.guide |= source == Source::Button(Button::Guide) && by.guide && !self.from_steam && self.mode == Mode::Menu;
+            if source == Source::Button(Button::Guide) && by.guide && !self.from_steam && self.mode == Mode::Menu {
+                (self.guide, guide) = (true, Some(id));
+            }
             if self.mode != Mode::Menu {
                 self.pressed.push((id, source));
             } else if let Some(host) = self.pads.host(id) {
@@ -1679,6 +1806,8 @@ impl Ui for Qt {
             self.run_menu(pressed);
         } else {
             self.held = None;
+            #[cfg(target_os = "android")]
+            self.show_touchpad();
         }
         let held = by.hold > 0 && self.pads.wants_menu(Duration::from_secs(by.hold.into())) && !self.swallow;
         let mut menu = match e.page {
@@ -1693,8 +1822,12 @@ impl Ui for Qt {
         };
         let covered = crate::gamescope::taken() && self.menu.is_some() && by.focus;
         let unplugged = self.pads.lost().is_some_and(|(left, gone)| by.unplug.pauses(left, gone));
+        if menu.is_some() {
+            self.opener = Some(KEYBOARD);
+        }
         if !in_menu && (std::mem::take(&mut self.guide) || held || covered || unplugged) {
             menu = Some(Place::Main);
+            self.opener = guide.or(self.pads.holder().filter(|_| held));
         } else if in_menu && !self.pausing {
             (menu, self.guide) = (None, false);
         }
@@ -1704,9 +1837,10 @@ impl Ui for Qt {
         }
         self.uncover();
         if let Some(video) = &self.video {
-            // The mouse belongs to whoever has the keyboard, unless a gamepad does the aiming.
-            let port = self.pads.players.iter().find(|p| p.host.id == KEYBOARD).map_or(0, |p| p.port);
-            if !self.pads.players.iter().any(|p| p.port == port && p.aims && p.host.id != KEYBOARD) {
+            // The mouse belongs to whoever has the keyboard, and a finger to whoever has the buttons beside it, unless a gamepad does the aiming.
+            let points = |p: &&crate::input::Player| !p.host.model.kind.is_mapped();
+            let port = self.pads.players.iter().find(points).map_or(0, |p| p.port);
+            if !self.pads.players.iter().any(|p| p.port == port && p.aims && !points(&p)) {
                 add_qt_input(&mut input, port, &e, video);
             }
         }
@@ -1728,13 +1862,13 @@ impl Ui for Qt {
 fn add_qt_input(input: &mut Input, port: usize, e: &ZqEvents, video: &Video) {
     let point = &mut input.points[port];
     point.at = e.mouse_inside.then(|| pointer(e.mouse_x as f32, e.mouse_y as f32, video.viewport)).flatten().map(|at| crate::video::in_rows(at, video.rows));
-    point.left = e.mouse_left;
+    point.left |= e.mouse_left;
     // A finger on the second screen, which is the lower one of DS and 3DS games
     #[cfg(target_os = "android")]
     if let Some(at) = crate::android::second_touch().and_then(|(x, y)| video.second_pointer(x, y)) {
         (point.at, point.left) = (Some(at), true);
     }
-    point.right = e.mouse_right;
+    point.right |= e.mouse_right;
     point.moved = (e.moved_x.clamp(-0x7fff, 0x7fff) as i16, e.moved_y.clamp(-0x7fff, 0x7fff) as i16);
 }
 
@@ -1749,6 +1883,21 @@ mod tests {
         let due: Vec<u64> = (0..3000).filter(|ms| held.is_due(start + Duration::from_millis(*ms))).collect();
         assert!((375..=385).contains(&due[0]) && due[1] - due[0] == 110 && due[due.len() - 1] - due[due.len() - 2] == 45, "{due:?}");
         assert!(is_way(&Action::Left) && !is_way(&Action::Accept));
+    }
+
+    #[test]
+    fn pages_on_gamepads() {
+        let (buttons, triggers) = ([Button::LeftShoulder, Button::RightShoulder].map(Source::Button), [Axis::TriggerLeft, Axis::TriggerRight].map(|t| Source::Axis(t, false)));
+        for kind in [Kind::Snes, Kind::Xbox360, Kind::Ps4, Kind::N64, Kind::SwitchPro] {
+            assert_eq!(pages(kind.into()), Some(buttons), "{kind:?}");
+        }
+        for kind in [Kind::GameCube, Kind::Dreamcast, Kind::Xbox] {
+            assert_eq!(pages(kind.into()), Some(triggers), "{kind:?}");
+        }
+        for kind in [Kind::Nes, Kind::Genesis, Kind::Keyboard] {
+            assert_eq!(pages(kind.into()), None, "{kind:?}");
+        }
+        assert_eq!((action(Kind::Snes.into(), buttons[1]), action(Kind::Xbox360.into(), triggers[1])), (Some(Action::PageDown), None));
     }
 
     #[test]

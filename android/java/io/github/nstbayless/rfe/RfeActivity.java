@@ -2,6 +2,9 @@ package io.github.nstbayless.rfe;
 
 import android.app.Presentation;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -47,6 +50,7 @@ public abstract class RfeActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle saved) {
+        fixed = getSharedPreferences(SCREEN, MODE_PRIVATE).getString(ORIENTATION, "");
         // rfe's folders, as XDG would have them on the desktop
         File files = getFilesDir();
         try {
@@ -68,6 +72,7 @@ public abstract class RfeActivity extends SDLActivity {
             Log.e("rfe", "cannot set the environment", e);
         }
         super.onCreate(saved);
+        turn();
         getSystemService(DisplayManager.class).registerDisplayListener(displays, new Handler(Looper.getMainLooper()));
     }
 
@@ -93,6 +98,58 @@ public abstract class RfeActivity extends SDLActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** Is there anything to put buttons on, and no keyboard with letters to play with instead? */
+    public boolean wantsTouchpad() {
+        Configuration now = getResources().getConfiguration();
+        boolean keyboard = now.keyboard == Configuration.KEYBOARD_QWERTY && now.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
+        return !keyboard && getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+    }
+
+    /** A game is shown that is larger on a wide screen. */
+    private volatile boolean wide;
+
+    private static final String SCREEN = "screen", ORIENTATION = "orientation";
+    /** What the user has set: "landscape" or "portrait", else it depends. It is kept here, so that a new activity begins with it. */
+    private volatile String fixed = "";
+
+    /** From rfe, on any thread: sets it, if there is something to set, and returns it. */
+    public String orientation(String[] to) {
+        if (to.length > 0) {
+            fixed = to[0];
+            getSharedPreferences(SCREEN, MODE_PRIVATE).edit().putString(ORIENTATION, fixed).commit();
+            runOnUiThread(this::turn);
+        }
+        return fixed;
+    }
+
+    /** From rfe, on SDL's thread: a game begins, whose picture is wider than it is high. */
+    public void turnWide() {
+        wide = true;
+        turn();
+    }
+
+    /** SDL's own idea of it, whenever something about its window changes */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        turn();
+    }
+
+    /**
+     * The menus, and games that are higher than wide, are as the device is held, if its owner lets
+     * the screen turn. A wide game is always on its side, and turns over with the device even if the
+     * owner does not: that lock is about upright or not. A device with a second screen is no phone:
+     * its own settings know how it is held. What the user has set in rfe goes before all this.
+     */
+    private void turn() {
+        boolean two = getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length > 0;
+        if (fixed.equals("portrait")) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            return;
+        }
+        setRequestedOrientation(!wide && !fixed.equals("landscape") ? ActivityInfo.SCREEN_ORIENTATION_USER
+            : two ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
     @Override
@@ -151,11 +208,29 @@ public abstract class RfeActivity extends SDLActivity {
         return near.ask(what);
     }
 
+    private final Folders folders = new Folders(this);
+
+    /** From rfe, on any thread: see Folders. */
+    public String folders(String[] what) {
+        return folders.ask(what);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == Folders.CHOOSE)
+            folders.chosen(result, data);
+        else if (code == Folders.ALLOW)
+            folders.answered();
+    }
+
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == Near.PERMISSION)
             near.answered(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        else if (code == Folders.ALLOW)
+            folders.answered();
     }
 
     private static void set(String name, String value) throws ErrnoException {

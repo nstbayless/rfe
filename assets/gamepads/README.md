@@ -38,6 +38,7 @@ The comment in each says where its buttons are, for the input test; see `Spot` i
   trademark. Changed: made into a white PNG.
 - `8bitdomicro`: [8BitDo Micro.jpg](https://commons.wikimedia.org/wiki/File:8BitDo_Micro.jpg) by NegiEion,
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changed: cut out, made brighter and into a PNG.
+- `touch`: rfe's own, with `touch_app` from Google's [Material icons](https://fonts.google.com/icons), Apache 2.0
 - `keyboard`: `input-keyboard` from KDE's [Breeze icons](https://invent.kde.org/frameworks/breeze-icons),
   LGPL 3 or later. Changed: made into a PNG.
 
@@ -49,7 +50,8 @@ SIL Open Font License 1.1, see `glyphs/LICENSE.txt`. Unchanged.
 `kenney.ttf`: D-pads that are not PlayStation's, and buttons of Steam's and the Xbox 360's gamepads, from the
 fonts in [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) 1.5A, CC0 (by way of
 [a mirror](https://github.com/Maaack/Kenney-Input-Prompts), commit 68c6f1b). Changed: put into one font, with
-other character codes (from U+F100), and in PromptFont's size.
+other character codes (from U+F100), and in PromptFont's size. OK (U+F130) and the arrow back (U+F131), for
+touch screens, are rfe's own.
 
 # mappings.json
 
@@ -97,7 +99,8 @@ use the system's list. Each is one of these:
 
 - `{ "name", "buttons", "warning" }`. `buttons` has the emulated button first and yours second. Of a
   list, the first that the gamepad has and that is still free is used. `null` is nothing. Whole
-  crosses and sticks work too: `"C": "Right stick"`. Buttons left out are filled in. `warning` is an
+  crosses and sticks work too: `"C": "Right stick"`. Buttons left out are filled in, and if both
+  shoulder buttons do something and neither trigger does, the triggers do the same as those. `warning` is an
   additional one of your own; most are found by themselves.
   With `"letters": "xbox"`, a gamepad with Nintendo's letters has it last and as "transposed".
 - `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.

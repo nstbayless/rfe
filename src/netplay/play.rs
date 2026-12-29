@@ -184,6 +184,8 @@ pub struct Playing {
     how: How,
     /// What there is to say to the user
     news: VecDeque<String>,
+    /// Which of `news` is over when the game goes on
+    said_paused: String,
     since: Option<Instant>,
     said_so: bool,
     paused: bool,
@@ -199,6 +201,10 @@ pub struct Playing {
     alone: bool,
     ticked: Instant,
     speed: Speed,
+    /// Somebody may still be opening their console: see `seats::Taking::done`.
+    patient: bool,
+    /// While something else has the thread the game goes on: when its next frame is due, and what the options were before it
+    going: Option<(Instant, BTreeMap<String, Option<String>>)>,
 }
 
 /// No machine is larger than that, and what others send is not to fill the memory.
@@ -227,12 +233,14 @@ impl Playing {
     }
 
     /// Once everyone has their gamepads
-    pub fn begin(settled: super::seats::Settled, core: &Core, consoles: Option<Consoles>) -> Result<Playing, String> {
-        if let Some(consoles) = &consoles {
+    pub fn begin(settled: super::seats::Settled, core: &Core, mut consoles: Option<Consoles>) -> Result<Playing, String> {
+        if let Some(consoles) = &mut consoles {
+            consoles.keep(&settled.used);
             consoles.connect(core, &settled.each_saved)?;
         }
         let mut playing = Playing::with(settled.start, settled.link, settled.early, core, consoles)?;
         playing.news.extend(settled.left.into_iter().map(|player| t!("{player} left.", player)));
+        playing.patient = true;
         playing.alone = playing.start.players.len() == 1;
         Ok(playing)
     }
@@ -263,12 +271,17 @@ impl Playing {
             How::Together { link, session: Box::new(session) }
         };
         Ok(Playing {
-            start, consoles, how, news: VecDeque::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, frames: 0, skipped: 0, drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()),
+            start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, frames: 0, skipped: 0, drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
         })
     }
 
     fn name(&self, id: u8) -> String {
         self.start.players.iter().find(|p| p.id == id).map_or_else(|| format!("#{id}"), |p| p.name.clone())
+    }
+
+    fn say_paused(&mut self, what: String) {
+        self.said_paused = what.clone();
+        self.news.push_back(what);
     }
 
     pub fn news(&mut self) -> Option<String> {
@@ -293,8 +306,14 @@ impl Playing {
         self.since.is_some_and(|s| s.elapsed() > LONG)
     }
 
+    /// Does the game stand still while this device has its menu open? Only the host pauses it for everybody.
+    pub fn may_pause(&self) -> bool {
+        self.start.is_host() || self.alone
+    }
+
     /// For everybody
     pub fn pause(&mut self, on: bool) {
+        let on = on && self.may_pause();
         if std::mem::replace(&mut self.pausing, on) == on {
             return;
         }
@@ -368,12 +387,15 @@ impl Playing {
             Tick::Waiting(missing) => missing,
             other => {
                 self.since = None;
+                if std::mem::take(&mut self.patient) {
+                    link.wait_for(None);
+                }
                 if other != Tick::Paused {
                     return Ok(Frame::Ran);
                 }
                 let by = session.paused_by().filter(|by| !self.paused && *by != self.start.me);
                 if let Some(name) = by.map(|by| self.name(by)) {
-                    self.news.push_back(t!("{player} paused the game.", player = name));
+                    self.say_paused(t!("{player} paused the game.", player = name));
                 }
                 return Ok(Frame::Paused);
             }
@@ -578,13 +600,14 @@ impl Playing {
         }
         for who in paused_by {
             let name = self.name(who);
-            self.news.push_back(t!("{player} paused the game.", player = name));
+            self.say_paused(t!("{player} paused the game.", player = name));
         }
         self.left(&left);
     }
 
     /// Goes on with what does not wait while `what` has the thread, such as the pause menu. It has to call `meanwhile` often.
-    pub fn during<T>(&mut self, core: &Core, what: impl FnOnce() -> T) -> T {
+    /// `ran`: called after each frame, if the game goes on
+    pub fn during<T>(&mut self, core: &Core, ran: Option<&mut dyn FnMut()>, what: impl FnOnce() -> T) -> T {
         struct End;
         impl Drop for End {
             fn drop(&mut self) {
@@ -592,12 +615,49 @@ impl Playing {
             }
         }
         let _end = End;
-        NOW.set(Some((self as *mut Playing, core as *const Core)));
+        self.going = ran.is_some().then(|| (Instant::now(), options()));
+        // SAFETY: only the lifetime is changed, and `End` forgets it before this function is over.
+        let ran = ran.map(|r| unsafe { std::mem::transmute::<*mut dyn FnMut(), *mut (dyn FnMut() + 'static)>(r) });
+        NOW.set(Some(Now { playing: self, core, ran }));
         what()
+    }
+
+    /// The frames that are due, while the menu is open and the game goes on: this device's players press nothing.
+    fn go_on(&mut self, core: &Core, ran: &mut dyn FnMut()) -> Result<(), String> {
+        /// So many at once to catch up, and what is later than that is given up.
+        const MOST: u32 = 4;
+        if self.alone {
+            // Nobody else needs it to.
+            self.pause(true);
+        }
+        let step = Duration::from_secs_f64(1.0 / state().av.timing.fps.max(1.0));
+        for _ in 0..MOST {
+            let Some((due, before)) = self.going.take() else { return Ok(()) };
+            if Instant::now() < due {
+                self.going = Some((due, before));
+                return Ok(());
+            }
+            // What was changed in the menu is for all, in the same step.
+            self.share_options(&before);
+            let frame = self.frame(core, Input::default());
+            self.going = Some((if matches!(frame, Ok(Frame::Ran)) { due + step } else { due }, options()));
+            if frame? != Frame::Ran {
+                break;
+            }
+            self.news.retain(|n| *n != self.said_paused);
+            ran();
+        }
+        if let Some((due, _)) = &mut self.going {
+            *due = (*due).max(Instant::now().checked_sub(step).unwrap_or(*due));
+        }
+        Ok(())
     }
 
     /// Changes that were made to the core's options since `before`: everybody gets them, in the same step.
     pub fn share_options(&mut self, before: &BTreeMap<String, Option<String>>) {
+        // If the game went on, most of it was said already.
+        let going = self.going.take();
+        let before = going.as_ref().map_or(before, |g| &g.1);
         let How::Together { session, .. } = &mut self.how else { return };
         for (key, new) in options().into_iter().filter(|(k, v)| before.get(k).is_some_and(|b| b != v)) {
             let mut s = state();
@@ -641,16 +701,33 @@ pub fn options() -> BTreeMap<String, Option<String>> {
     s.option_list.iter().map(|o| (o.key.clone(), s.chosen_option(&o.key))).collect()
 }
 
-thread_local!(static NOW: Cell<Option<(*mut Playing, *const Core)>> = const { Cell::new(None) });
+#[derive(Clone, Copy)]
+struct Now {
+    playing: *mut Playing,
+    core: *const Core,
+    /// The game goes on.
+    ran: Option<*mut dyn FnMut()>,
+}
 
-/// See `Playing::during`. If the game is paused its steps pass. Otherwise it stands still, but the others hear that this
-/// device is there.
+thread_local!(static NOW: Cell<Option<Now>> = const { Cell::new(None) });
+
+/// Does the game go on during `Playing::during`? The core's OpenGL context has to be current for `meanwhile` then.
+pub fn goes_on() -> bool {
+    NOW.get().is_some_and(|n| n.ran.is_some())
+}
+
+/// See `Playing::during`. If the game is paused its steps pass. Otherwise it goes on, or it stands still, but the others
+/// hear that this device is there.
 pub fn meanwhile() {
     // Taken out, so that it is not used twice at a time.
-    let Some((playing, core)) = NOW.take() else { return };
-    // SAFETY: `during` holds both for as long as they are here, and nobody else uses them meanwhile.
-    let (p, c) = unsafe { (&mut *playing, &*core) };
-    if p.ticked.elapsed() >= Duration::from_millis(16) {
+    let Some(now) = NOW.take() else { return };
+    // SAFETY: `during` holds all of it for as long as it is here, and nobody else uses it meanwhile.
+    let (p, c, ran) = unsafe { (&mut *now.playing, &*now.core, now.ran.map(|r| &mut *r)) };
+    if let Some(ran) = ran.filter(|_| !p.paused) {
+        if let Err(e) = p.go_on(c, ran) {
+            eprintln!("rfe: netplay: {e}");
+        }
+    } else if p.ticked.elapsed() >= Duration::from_millis(16) {
         p.ticked = Instant::now();
         let result = if p.paused {
             p.frame(c, Input::default()).map(|_| ())
@@ -662,7 +739,7 @@ pub fn meanwhile() {
             eprintln!("rfe: netplay: {e}");
         }
     }
-    NOW.set(Some((playing, core)));
+    NOW.set(Some(now));
 }
 
 #[cfg(test)]

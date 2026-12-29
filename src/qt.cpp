@@ -156,7 +156,7 @@ protected:
     void resizeEvent(QResizeEvent *) override { events.retime = true; }
 };
 
-enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release, Wheel };
+enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release, Wheel, PageUp, PageDown };
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
 int heldArrow = -1, heldKey = -1;
@@ -198,6 +198,8 @@ protected:
             }
             break;
         case Qt::Key_Backspace: menuInput.enqueue({Erase, 0, 0}); break;
+        case Qt::Key_PageUp: menuInput.enqueue({PageUp, 0, 0}); break;
+        case Qt::Key_PageDown: menuInput.enqueue({PageDown, 0, 0}); break;
         case Qt::Key_Return:
         case Qt::Key_Enter:
             if (!e->isAutoRepeat())

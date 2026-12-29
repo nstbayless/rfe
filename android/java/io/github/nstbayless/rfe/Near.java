@@ -21,11 +21,16 @@ import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.net.wifi.p2p.WifiP2pConfig;
+import android.net.wifi.p2p.WifiP2pDevice;
+import android.net.wifi.p2p.WifiP2pInfo;
 import android.net.wifi.p2p.WifiP2pManager;
 import android.os.Build;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PatternMatcher;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import android.util.Base64;
 import java.net.InetAddress;
 import java.util.HashSet;
@@ -44,7 +49,19 @@ final class Near {
     private boolean asked;
 
     private WifiP2pManager direct;
+    /** Of the group that this device hosts or joins */
     private WifiP2pManager.Channel channel;
+    /** For looking around, before there is a group */
+    private WifiP2pManager.Channel seeker;
+    /** Hosts in sight, one in each line */
+    private String peers = "";
+    /** What this device is called there */
+    private String called = "";
+    private long sought, looked, began;
+    /** This device joins a group, or is in it. */
+    private boolean meets;
+    /** Its connection has begun, so what Android says is about this group. */
+    private boolean guest;
     private ConnectivityManager networks;
     private ConnectivityManager.NetworkCallback joining;
     private Network network;
@@ -63,7 +80,11 @@ final class Near {
                 case "permit": return permit();
                 case "host": return host(what[1], what[2], what[3]);
                 case "join": return join(what[1], what[2]);
-                case "state": return state;
+                case "seek": return seek();
+                case "name": return name();
+                case "meet": return meet(what[1], what[2]);
+                case "unseek": unseek(); return "";
+                case "state": return state();
                 case "lead": return lead(Integer.parseInt(what[1]));
                 case "leave": leave(); return "";
                 case "usb": return usb();
@@ -106,8 +127,8 @@ final class Near {
             state = "!permission";
     }
 
-    private String host(String name, String passphrase, String band) {
-        leave();
+    /** What is wrong with Wi-Fi Direct here; null: nothing */
+    private String noDirect() {
         if (Build.VERSION.SDK_INT < 29)
             return "!old";
         direct = activity.getSystemService(WifiP2pManager.class);
@@ -115,7 +136,156 @@ final class Near {
             return "!none";
         if (!activity.getSystemService(WifiManager.class).isWifiEnabled())
             return "!off";
-        channel = direct.initialize(activity, Looper.getMainLooper(), () -> say("!ended"));
+        return null;
+    }
+
+    private synchronized void cut() {
+        if (channel != null)
+            say("!ended");
+        seeker = null;
+    }
+
+    private WifiP2pManager.Channel open() {
+        return direct.initialize(activity, Looper.getMainLooper(), this::cut);
+    }
+
+    /** The hosts in sight: groups' owners. That they are rfe's is only seen when they are joined. */
+    private String seek() {
+        // Whoever looked may not know yet that one was chosen.
+        if (channel != null || joining != null)
+            return "";
+        String wrong = noDirect();
+        if (wrong != null)
+            return wrong;
+        if (seeker == null) {
+            seeker = open();
+            sought = 0;
+            peers = "";
+        }
+        long now = SystemClock.elapsedRealtime();
+        // Android stops of itself after a while.
+        if (sought == 0 || now - sought > 20_000) {
+            sought = now;
+            direct.discoverPeers(seeker, new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() {}
+                @Override public void onFailure(int reason) { soon(); }
+            });
+        }
+        direct.requestPeers(seeker, all -> {
+            StringBuilder names = new StringBuilder();
+            for (WifiP2pDevice one : all.getDeviceList()) {
+                // Printers and screens have groups, too.
+                String type = String.valueOf(one.primaryDeviceType);
+                if (one.isGroupOwner() && one.deviceName != null && !type.startsWith("3-") && !type.startsWith("7-"))
+                    names.append(one.deviceName.replace('\n', ' ')).append('\n');
+            }
+            seen(names.toString());
+        });
+        return peers;
+    }
+
+    private synchronized void soon() {
+        sought = SystemClock.elapsedRealtime() - 17_000;
+    }
+
+    private synchronized void seen(String names) {
+        peers = names;
+    }
+
+    private void unseek() {
+        if (seeker == null)
+            return;
+        direct.stopPeerDiscovery(seeker, null);
+        seeker.close();
+        seeker = null;
+    }
+
+    /** What others see this device as. Android may only know it a moment after Wi-Fi Direct was turned on. "": it does not say. */
+    private String name() {
+        String wrong = noDirect();
+        if (wrong != null)
+            return wrong;
+        long now = SystemClock.elapsedRealtime();
+        if (seeker == null) {
+            seeker = open();
+            called = "";
+            began = now;
+        }
+        if (called.isEmpty() && now - began < 3_000) {
+            direct.requestDeviceInfo(seeker, own -> named(own == null ? null : own.deviceName));
+            return "wait";
+        }
+        return called;
+    }
+
+    private synchronized void named(String name) {
+        if (name != null)
+            called = name;
+    }
+
+    /**
+     * Joins the group of a host with Android. Unlike with `join`, it counts as a local network, which apps also reach while there
+     * is a VPN that they may not go around, and the usual Wi-Fi stays connected if the device can do both.
+     */
+    private String meet(String name, String passphrase) {
+        leave();
+        String wrong = noDirect();
+        if (wrong != null)
+            return wrong;
+        WifiP2pManager.Channel through = channel = seeker != null ? seeker : open();
+        seeker = null;
+        meets = true;
+        began = SystemClock.elapsedRealtime();
+        WifiP2pManager manager = direct;
+        WifiP2pConfig config = new WifiP2pConfig.Builder().setNetworkName(name).setPassphrase(passphrase).enablePersistentMode(false).build();
+        Runnable connect = () -> manager.connect(through, config, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() { begun(through); }
+            @Override public void onFailure(int reason) { say("!nobody"); }
+        });
+        // A group that this device is still in is in the way.
+        Runnable clear = () -> manager.removeGroup(through, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() { connect.run(); }
+            @Override public void onFailure(int reason) { connect.run(); }
+        });
+        manager.stopPeerDiscovery(through, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() { clear.run(); }
+            @Override public void onFailure(int reason) { clear.run(); }
+        });
+        return "wait";
+    }
+
+    private synchronized void begun(WifiP2pManager.Channel through) {
+        guest = through == channel;
+    }
+
+    private String state() {
+        long now = SystemClock.elapsedRealtime();
+        if (guest && now - looked > 500) {
+            looked = now;
+            WifiP2pManager.Channel through = channel;
+            direct.requestConnectionInfo(through, info -> heard(through, info));
+        }
+        if (meets && state.equals("wait") && now - began > 45_000)
+            state = "!nobody";
+        return state;
+    }
+
+    private synchronized void heard(WifiP2pManager.Channel through, WifiP2pInfo info) {
+        if (through != channel || state.startsWith("!"))
+            return;
+        if (info != null && info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress != null)
+            state = "ready " + info.groupOwnerAddress.getHostAddress();
+        else if (!state.equals("wait"))
+            state = "!ended";
+    }
+
+    private String host(String name, String passphrase, String band) {
+        leave();
+        String wrong = noDirect();
+        if (wrong != null)
+            return wrong;
+        channel = seeker != null ? seeker : open();
+        seeker = null;
         WifiP2pConfig config = new WifiP2pConfig.Builder().setNetworkName(name).setPassphrase(passphrase).enablePersistentMode(false)
             .setGroupOperatingBand(band.equals("low") ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : band.equals("high") ? WifiP2pConfig.GROUP_OWNER_BAND_5GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
             .build();
@@ -136,6 +306,7 @@ final class Near {
     /** Android itself shows the networks that begin with this, and the user chooses one. */
     private String join(String prefix, String passphrase) {
         leave();
+        unseek();
         if (Build.VERSION.SDK_INT < 29)
             return "!old";
         if (!activity.getSystemService(WifiManager.class).isWifiEnabled())
@@ -172,7 +343,9 @@ final class Near {
             network.bindSocket(file.getFileDescriptor());
             return "";
         } catch (java.io.IOException e) {
-            return "!" + e.getMessage();
+            // Android does not let apps go around a VPN that does not allow it itself.
+            boolean forbidden = String.valueOf(e.getMessage()).contains("EPERM") || e.getCause() instanceof ErrnoException && ((ErrnoException) e.getCause()).errno == OsConstants.EPERM;
+            return forbidden ? "!vpn" : "!" + e.getMessage();
         }
     }
 
@@ -194,6 +367,9 @@ final class Near {
             joining = null;
             network = null;
         }
+        if (meets && channel != null)
+            direct.cancelConnect(channel, null);
+        meets = guest = false;
         if (channel != null) {
             direct.removeGroup(channel, null);
             channel.close();

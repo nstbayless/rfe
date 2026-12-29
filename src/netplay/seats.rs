@@ -23,11 +23,13 @@ const PIECE: usize = 48 << 10;
 
 const COUNTDOWN: Duration = Duration::from_secs(3);
 /// Loading a large game can take a while, during which nothing is heard of a device.
-const PATIENCE: Duration = Duration::from_secs(90);
+pub const PATIENCE: Duration = Duration::from_secs(90);
 
 /// What somebody takes
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Taken {
+    /// If there are several: the console that all gamepads of this device are at, by whose it is. None: still being chosen
+    pub console: Option<u8>,
     /// The console's ports, and which of its gamepads there, once that is decided
     pub ports: Vec<(usize, Option<usize>)>,
     pub tap: usize,
@@ -36,13 +38,14 @@ pub struct Taken {
 
 impl Taken {
     fn json(&self) -> Value {
-        json!({ "ports": self.ports, "tap": self.tap, "ready": self.ready })
+        json!({ "console": self.console, "ports": self.ports, "tap": self.tap, "ready": self.ready })
     }
 
     fn read(v: &Value) -> Option<Taken> {
         let ports: Vec<(usize, Option<usize>)> = serde_json::from_value(v["ports"].clone()).ok()?;
+        let console: Option<u8> = serde_json::from_value(v["console"].clone()).ok()?;
         ports.iter().all(|p| p.0 < crate::core::PORTS && p.1.is_none_or(|t| t < 100)).then_some(())?;
-        Some(Taken { ports, tap: v["tap"].as_u64()? as usize, ready: v["ready"].as_bool()? })
+        Some(Taken { console, ports, tap: v["tap"].as_u64()? as usize, ready: v["ready"].as_bool()? })
     }
 }
 
@@ -50,6 +53,10 @@ pub struct Taking {
     link: Link,
     start: Start,
     all: BTreeMap<u8, Taken>,
+    /// Where this device's players are: see `Taken::console`
+    console: Option<u8>,
+    /// The consoles that somebody is at, once that is settled
+    used: Vec<u8>,
     go: Option<Instant>,
     saved: Option<Vec<u8>>,
     /// If each has a console: what it had saved. Complete when the countdown begins, as nobody is ready before they said all of it
@@ -90,7 +97,7 @@ pub fn during<T>(start: Start, saved: Vec<u8>, what: impl FnOnce() -> T) -> Resu
         }
     }
     let all = start.players.iter().map(|p| (p.id, Taken::default())).collect();
-    NOW.set(Some(Taking { link, start, all, go: None, saved: None, each_saved, early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }));
+    NOW.set(Some(Taking { link, start, all, console: None, used: Vec::new(), go: None, saved: None, each_saved, early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }));
     let result = what();
     let taking = NOW.take().ok_or("it was there")?;
     Ok((result, taking))
@@ -114,6 +121,18 @@ pub struct Other {
     pub taken: Taken,
 }
 
+/// One of several consoles
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// Whose it is: with their name, and what they had saved
+    pub owner: u8,
+    pub name: String,
+    /// The players who are at it, also this device's
+    pub there: Vec<String>,
+    /// Can this device's players be at it?
+    pub open: bool,
+}
+
 /// How it ended
 pub struct Settled {
     pub start: Start,
@@ -123,12 +142,16 @@ pub struct Settled {
     /// The host's saved data
     pub saved: Option<Vec<u8>>,
     pub each_saved: BTreeMap<u8, Vec<u8>>,
+    /// If every device runs all consoles: those that somebody is at, in their order, and this device's. By whose they are
+    pub used: Vec<u8>,
+    pub console: u8,
     pub left: Vec<String>,
 }
 
 impl Taking {
-    /// What this device's players have taken
+    /// What this device's players have taken. The console is what `choose` said.
     pub fn take(&mut self, taken: Taken) {
+        let taken = Taken { console: self.console, ..taken };
         if self.go.is_some() || self.all.get(&self.start.me) == Some(&taken) {
             return;
         }
@@ -158,7 +181,7 @@ impl Taking {
             let all = self.settled();
             let words = json!(all.iter().map(|(id, t)| (id, t.json())).collect::<Vec<_>>()).to_string().into_bytes();
             self.peers().into_iter().for_each(|id| self.link.send_sure(id, GO, words.clone()));
-            (self.all, self.go, self.changed) = (all, Some(Instant::now()), true);
+            self.settle(all);
         }
         if let Some(n) = self.seconds() {
             self.changed |= std::mem::replace(&mut self.shown, n) != n;
@@ -186,7 +209,7 @@ impl Taking {
                 let all: Option<BTreeMap<u8, Taken>> = all.into_iter().map(|(id, t)| Some((id, Taken::read(&t)?))).collect();
                 if let Some(all) = all.filter(|a| a.contains_key(&self.start.me)) {
                     self.start.players.retain(|p| all.contains_key(&p.id));
-                    (self.all, self.go, self.changed) = (all, Some(Instant::now()), true);
+                    self.settle(all);
                 }
             }
             SAVED if from_host => self.saved.get_or_insert_default().extend_from_slice(data.get(1..).unwrap_or_default()),
@@ -231,14 +254,62 @@ impl Taking {
 
     /// The same for all: of several gamepads for one port, that of whoever came first counts.
     fn settled(&self) -> BTreeMap<u8, Taken> {
-        let mut types: BTreeMap<usize, usize> = BTreeMap::new();
-        for (port, kind) in self.all.values().flat_map(|t| &t.ports) {
-            if let Some(kind) = kind {
-                types.entry(*port).or_insert(*kind);
+        let mut types: BTreeMap<(u8, usize), usize> = BTreeMap::new();
+        for (id, taken) in &self.all {
+            for (port, kind) in &taken.ports {
+                if let Some(kind) = kind {
+                    types.entry((self.console_of(*id), *port)).or_insert(*kind);
+                }
             }
         }
-        let tap = self.all.values().next().map_or(0, |t| t.tap);
-        self.all.iter().map(|(id, t)| (*id, Taken { ports: t.ports.iter().map(|p| (p.0, types.get(&p.0).copied())).collect(), tap, ready: true })).collect()
+        self.all.iter().map(|(id, t)| {
+            let console = self.console_of(*id);
+            let ports = t.ports.iter().map(|p| (p.0, types.get(&(console, p.0)).copied())).collect();
+            (*id, Taken { console: Some(console), ports, tap: self.tap_of(console), ready: true })
+        }).collect()
+    }
+
+    fn settle(&mut self, all: BTreeMap<u8, Taken>) {
+        self.used = all.values().filter_map(|t| t.console).collect::<std::collections::BTreeSet<u8>>().into_iter().collect();
+        (self.all, self.go, self.changed) = (all, Some(Instant::now()), true);
+    }
+
+    /// The console that somebody is at, or would be if they do not say. That of someone who left is not there any more.
+    fn console_of(&self, id: u8) -> u8 {
+        if self.shares() {
+            return HOST;
+        }
+        let chosen = self.all.get(&id).and_then(|t| t.console).filter(|_| self.start.each);
+        chosen.filter(|c| self.go.is_some() || self.start.players.iter().any(|p| p.id == *c)).unwrap_or(id)
+    }
+
+    /// The multitap at a console is that of whoever came first.
+    fn tap_of(&self, console: u8) -> usize {
+        self.all.iter().find(|(id, _)| self.console_of(**id) == console).map_or(0, |(_, t)| t.tap)
+    }
+
+    /// Where this device's players are from now on. None: they are choosing.
+    pub fn choose(&mut self, console: Option<u8>) {
+        self.console = console;
+    }
+
+    /// The console that this device's players were at last, or begin with
+    pub fn console(&self) -> u8 {
+        self.console_of(self.start.me)
+    }
+
+    /// What there is to choose from
+    pub fn places(&self) -> Vec<Place> {
+        self.start.players.iter().map(|p| {
+            let there = self.start.players.iter().filter(|o| self.console_of(o.id) == p.id && self.all.get(&o.id).is_some_and(|t| t.console.is_some()));
+            Place { owner: p.id, name: p.name.clone(), there: there.map(|o| o.name.clone()).collect(), open: self.start.each || p.id == self.start.me }
+        }).collect()
+    }
+
+    /// Those of the others who are at the same console as this device's players
+    pub fn beside(&self) -> Vec<Other> {
+        let here = |id: u8| self.console_of(id) == self.console() && (self.shares() || self.all.get(&id).is_some_and(|t| t.console.is_some()));
+        self.start.players.iter().filter(|p| p.id != self.start.me && here(p.id)).filter_map(|p| self.other(p)).collect()
     }
 
     /// Is there something new to show?
@@ -247,7 +318,11 @@ impl Taking {
     }
 
     pub fn others(&self) -> Vec<Other> {
-        self.start.players.iter().filter(|p| p.id != self.start.me).filter_map(|p| Some(Other { name: p.name.clone(), colour: p.colour, taken: self.all.get(&p.id)?.clone() })).collect()
+        self.start.players.iter().filter(|p| p.id != self.start.me).filter_map(|p| self.other(p)).collect()
+    }
+
+    fn other(&self, p: &super::play::Player) -> Option<Other> {
+        Some(Other { name: p.name.clone(), colour: p.colour, taken: self.all.get(&p.id)?.clone() })
     }
 
     /// The ports are of one console for all, not of one for each.
@@ -255,8 +330,10 @@ impl Taking {
         !self.start.packets && !self.start.each
     }
 
+    /// Does this device say which multitap there is at its console?
     pub fn leads(&self) -> bool {
-        self.start.is_host()
+        let first = self.all.keys().find(|id| self.console_of(**id) == self.console());
+        first.is_none_or(|id| *id == self.start.me)
     }
 
     /// The host went away before the countdown: there will be no game.
@@ -264,9 +341,9 @@ impl Taking {
         self.called_off
     }
 
-    /// Which of the devices this is, so that each begins at a port of its own; 0 if each has its own console
+    /// Which of the devices at its console this is, so that each begins at a port of its own
     pub fn place(&self) -> usize {
-        if self.shares() { self.start.players.iter().position(|p| p.id == self.start.me).unwrap_or(0) } else { 0 }
+        self.start.players.iter().filter(|p| self.console_of(p.id) == self.console()).position(|p| p.id == self.start.me).unwrap_or(0)
     }
 
     /// Who is not ready yet
@@ -279,24 +356,28 @@ impl Taking {
         self.go.map(|g| COUNTDOWN.saturating_sub(g.elapsed()).as_secs_f64().ceil() as u32)
     }
 
-    /// The multitap that all use
+    /// The multitap at this device's console
     pub fn tap(&self) -> usize {
-        self.all.values().next().map_or(0, |t| t.tap)
+        self.tap_of(self.console())
     }
 
-    /// Everything that is taken, once it is settled
+    /// Everything that is taken there, once it is settled
     pub fn ports(&self) -> Vec<(usize, Option<usize>)> {
-        self.all.values().flat_map(|t| t.ports.clone()).collect()
+        self.all.iter().filter(|(id, _)| self.console_of(**id) == self.console()).flat_map(|(_, t)| t.ports.clone()).collect()
     }
 
     /// For the game that begins now
     pub fn done(mut self) -> Settled {
-        self.link.wait_for(None);
+        let console = self.console();
+        // Whoever is at another's console opens it now, which takes a while.
+        let moved = self.start.each && self.all.iter().any(|(id, t)| t.console.is_some_and(|c| c != *id));
+        self.link.wait_for(moved.then_some(PATIENCE));
+        let consoles: BTreeMap<u8, u8> = self.start.players.iter().map(|p| (p.id, self.console_of(p.id))).collect();
         for player in &mut self.start.players {
             let taken = self.all.get(&player.id).cloned().unwrap_or_default();
-            player.slots = if self.start.packets || self.start.each { 1 << player.id.min(63) } else { taken.ports.iter().fold(0, |all, p| all | 1 << p.0) };
+            player.slots = if self.start.packets || self.start.each { 1 << consoles[&player.id].min(63) } else { taken.ports.iter().fold(0, |all, p| all | 1 << p.0) };
         }
-        Settled { start: self.start, link: self.link, early: self.early, saved: self.saved, each_saved: self.each_saved, left: self.left }
+        Settled { start: self.start, link: self.link, early: self.early, saved: self.saved, each_saved: self.each_saved, used: self.used, console, left: self.left }
     }
 
     /// Nothing comes of it: how the connection is left
@@ -335,7 +416,7 @@ mod tests {
         let players: Vec<Player> = (0..3).map(|id| Player { id, name: format!("P{id}"), colour: [0; 3], slots: 0 }).collect();
         [0].into_iter().chain(ids).zip([host].into_iter().chain(clients)).map(|(me, link)| {
             let start = Start { me, players: players.clone(), ..Default::default() };
-            Taking { link, all: players.iter().map(|p| (p.id, Taken::default())).collect(), start, go: None, saved: None, each_saved: BTreeMap::new(), early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }
+            Taking { link, all: players.iter().map(|p| (p.id, Taken::default())).collect(), start, console: None, used: Vec::new(), go: None, saved: None, each_saved: BTreeMap::new(), early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }
         }).collect()
     }
 
@@ -352,7 +433,7 @@ mod tests {
     fn all_end_with_the_same() {
         for tcp in [true, false] {
             let mut all = three(tcp);
-            let taken = |port, kind, tap, ready| Taken { ports: vec![(port, kind)], tap, ready };
+            let taken = |port, kind, tap, ready| Taken { console: None, ports: vec![(port, kind)], tap, ready };
             all[2].take(taken(0, Some(3), 1, true));
             all[0].take(taken(0, Some(2), 0, true));
             run(&mut all, &|a| a[1].others().iter().filter(|o| o.taken.ready).count() == 2);
@@ -368,6 +449,47 @@ mod tests {
     }
 
     #[test]
+    fn at_consoles() {
+        let mut all = three(true);
+        all.iter_mut().for_each(|t| t.start.each = true);
+        let ids: Vec<u8> = all.iter().map(|t| t.start.me).collect();
+        assert_eq!((all[1].console(), all[1].places().len(), all[1].beside().len()), (ids[1], 3, 0));
+        let taken = |ready| Taken { ports: vec![(0, Some(0))], ready, ..Default::default() };
+        // Two at the last one's, and one at a console that nobody else is at.
+        for (at, console) in [(0, ids[2]), (1, ids[1]), (2, ids[2])] {
+            all[at].choose(Some(console));
+            all[at].take(taken(at != 1));
+        }
+        run(&mut all, &|a| a[0].beside().len() == 1 && a[2].beside().len() == 1 && a[1].others().iter().all(|o| o.taken.ready));
+        assert!(all[1].beside().is_empty() && all[0].leads() && !all[2].leads() && all[2].place() == 1);
+        assert_eq!(all[1].places().iter().find(|p| p.owner == ids[2]).unwrap().there.len(), 2);
+        all[1].take(taken(true));
+        run(&mut all, &|a| a.iter().all(|t| t.seconds() == Some(0)));
+        let mut used = vec![ids[1], ids[2]];
+        used.sort();
+        for (t, console) in all.into_iter().zip([ids[2], ids[1], ids[2]]) {
+            let settled = t.done();
+            assert_eq!((&settled.used, settled.console), (&used, console));
+            assert!(settled.start.players.iter().all(|p| p.slots == 1 << if p.id == ids[1] { ids[1] } else { ids[2] }));
+        }
+    }
+
+    /// Whose console is gone is at their own again.
+    #[test]
+    fn a_console_leaves() {
+        let mut all = three(true);
+        all.iter_mut().for_each(|t| t.start.each = true);
+        let gone = all[1].start.me;
+        all[2].choose(Some(gone));
+        all[2].take(Taken::default());
+        run(&mut all, &|a| a[0].places().iter().any(|p| p.owner == gone && p.there.len() == 1));
+        all.remove(1).give_up();
+        run(&mut all, &|a| a.iter().all(|t| t.start.players.len() == 2));
+        let own = all[1].start.me;
+        assert_eq!((all[1].console(), all[0].console_of(own)), (own, own));
+    }
+
+    #[test]
     fn some_leave() {
         let mut all = three(true);
         let (me, mut host_waits) = (all[1].start.me, all.pop().unwrap());
@@ -379,7 +501,7 @@ mod tests {
         host_waits = all.pop().unwrap();
         // Then the host does: the last one can still play.
         all.pop().unwrap().give_up();
-        host_waits.take(Taken { ports: vec![(1, None)], tap: 0, ready: true });
+        host_waits.take(Taken { console: None, ports: vec![(1, None)], tap: 0, ready: true });
         let mut last = [host_waits];
         run(&mut last, &|l| l[0].seconds() == Some(0));
         let [last] = last;

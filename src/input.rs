@@ -45,6 +45,8 @@ pub enum Kind {
     Saturn,
     Dreamcast,
     Keyboard,
+    /// Buttons on a touch screen: see touchpad.rs
+    Touch,
 }
 
 /// What is printed on the diamond of buttons: at the bottom, right, left and top
@@ -162,11 +164,11 @@ macro_rules! picture {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 30] = {
+    pub const ALL: [Kind; 31] = {
         use Kind::*;
         [
             Standard, Xbox, Xbox360, XboxOne, Ps1, Ps2, Ps3, Ps4, Ps5, SwitchPro, Switch2Pro, JoyConLeft, JoyConRight, JoyConPair, GameCube, Steam, Steam2, SteamDeck,
-            Nes, Snes, N64, Wii, WiiNunchuk, WiiClassic, WiiUPro, Genesis, Genesis3, Saturn, Dreamcast, Keyboard,
+            Nes, Snes, N64, Wii, WiiNunchuk, WiiClassic, WiiUPro, Genesis, Genesis3, Saturn, Dreamcast, Keyboard, Touch,
         ]
     };
 
@@ -203,7 +205,13 @@ impl Kind {
             Kind::Saturn => "saturn",
             Kind::Dreamcast => "dreamcast",
             Kind::Keyboard => "keyboard",
+            Kind::Touch => "touch",
         }
+    }
+
+    /// Is it something whose buttons can be given to those of the emulated pads? The buttons on a touch screen are those.
+    pub fn is_mapped(self) -> bool {
+        !matches!(self, Kind::Keyboard | Kind::Touch)
     }
 
     pub fn from_id(id: &str) -> Option<Kind> {
@@ -349,6 +357,7 @@ impl Kind {
             Kind::Saturn => picture!("saturn"),
             Kind::Dreamcast => picture!("dreamcast"),
             Kind::Keyboard => picture!("keyboard"),
+            Kind::Touch => picture!("touch"),
         }
     }
 
@@ -385,6 +394,7 @@ impl Kind {
             Kind::Saturn => "Saturn",
             Kind::Dreamcast => "Dreamcast",
             Kind::Keyboard => "Keyboard",
+            Kind::Touch => "Touch screen",
         })
     }
 }
@@ -425,6 +435,9 @@ impl Model {
         let has = |button| facts.has & bit(Source::Button(button)) != 0;
         let stick = facts.has & bit(Source::Axis(Axis::LeftX, false)) != 0;
         let model = Model { has: facts.has, ids: facts.ids, ..Kind::Standard.into() };
+        if facts.ids == crate::touchpad::IDS {
+            return Model { kind: Kind::Touch, ..model };
+        }
         if let Some(kind) = mappings::kind_for(facts.ids) {
             return Model { kind, faces: kind.usual_faces(), ..model };
         }
@@ -756,6 +769,7 @@ fn bus_of(number: u16, ids: (u16, u16), is_fixed: bool) -> Bus {
         ((0x28de, 0x1303), _) => Bus::Bluetooth,
         // Xbox 360 gamepads through Microsoft's receiver and copies of it
         ((0x045e, 0x0291 | 0x02a1 | 0x02a9 | 0x0719), _) => Bus::Wireless,
+        (crate::touchpad::IDS, _) => Bus::BuiltIn,
         // Steam Deck, ROG Ally, Legion Go, MSI Claw
         ((0x28de, 0x1205) | (0x0b05, 0x1abe | 0x1b4c) | (0x17ef, 0x6182..=0x6185) | (0x0db0, 0x1901..=0x1903), _) => Bus::BuiltIn,
         (_, 5) => Bus::Bluetooth,
@@ -868,7 +882,7 @@ impl Host {
         });
         // Steam's number for it ends in the address, also if nothing else tells it.
         let address = if serial.is_empty() { format!("{:012x}", handle & 0xffff_ffff_ffff) } else { serial.clone() };
-        let numbers = if ids.0 != 0 { format!("{:04X}:{:04X}", ids.0, ids.1) } else { String::new() };
+        let numbers = if ids.0 != 0 && ids != crate::touchpad::IDS { format!("{:04X}:{:04X}", ids.0, ids.1) } else { String::new() };
         Host {
             id: pad.id, model, bus, steams: pad.is_steams(), name: model.name(&address).map_or(name, String::from),
             address: if bus == Bus::Bluetooth && !serial.is_empty() { serial.replace('-', ":").to_uppercase() } else { numbers },
@@ -890,6 +904,8 @@ fn doubled(pads: &[(u32, (u16, u16), bool)]) -> Vec<u32> {
 
 /// How far a stick or trigger has to go to count as pressed.
 const PRESSED: i16 = 0x4000;
+/// See `Pads::hush`.
+const QUIET: Duration = Duration::from_millis(300);
 
 /// Someone playing. Several can work the same pad.
 #[derive(Clone, Debug)]
@@ -952,11 +968,15 @@ pub struct Pads {
     holding: Option<(u32, Instant)>,
     /// When a player's gamepad was unplugged, until `lost` is asked
     lost: Option<Instant>,
+    /// Who still counts while a menu comes up, and since when that is seen: see `hush`
+    quiet: Option<(Option<u32>, Option<Instant>)>,
+    /// What does nothing until it is released
+    ignored: Vec<(u32, Source)>,
 }
 
 impl Pads {
     pub fn new(sdl: &Sdl) -> Pads {
-        Pads { sdl: sdl.clone(), connected: Vec::new(), held: Vec::new(), players: Vec::new(), aims: Vec::new(), knobs: Vec::new(), holding: None, lost: None }
+        Pads { sdl: sdl.clone(), connected: Vec::new(), held: Vec::new(), players: Vec::new(), aims: Vec::new(), knobs: Vec::new(), holding: None, lost: None, quiet: None, ignored: Vec::new() }
     }
 
     /// Those that Steam has a copy of. It may say so only a while after a gamepad is plugged in.
@@ -976,7 +996,40 @@ impl Pads {
     /// Follows gamepads being plugged in (also those there from the start) and out. Returns what
     /// was newly pressed on one.
     pub fn event(&mut self, event: &Event) -> Option<(u32, Source)> {
-        self.follow(event).filter(|p| !self.hidden().contains(&p.0))
+        let new = self.follow(event).filter(|p| !self.hidden().contains(&p.0))?;
+        // To be pressed anew, what is ignored was released.
+        self.ignored.retain(|i| *i != new);
+        if self.is_quiet(new.0) {
+            self.ignored.push(new);
+            return None;
+        }
+        Some(new)
+    }
+
+    /// A menu comes up over a game, in which others may be pressing something. What is held now does nothing until it is
+    /// released, and for a moment nothing does, except at the gamepad that wanted the menu. `begin_quiet` begins that moment.
+    pub fn hush(&mut self, but: Option<u32>) {
+        self.quiet = Some((but, None));
+        self.ignored = self.connected.iter().flat_map(|(h, pad)| {
+            let axes = Axis::ALL.iter().flat_map(|a| [Source::Axis(*a, false), Source::Axis(*a, true)]);
+            Button::ALL.iter().map(|b| Source::Button(*b)).chain(axes).filter(|s| strength(pad, *s) > PRESSED).map(|s| (h.id, s))
+        }).collect();
+    }
+
+    /// The menu is there to be seen.
+    pub fn begin_quiet(&mut self) {
+        if let Some((_, since @ None)) = &mut self.quiet {
+            *since = Some(Instant::now());
+        }
+    }
+
+    pub fn is_quiet(&self, id: u32) -> bool {
+        self.quiet.is_some_and(|(but, since)| but != Some(id) && since.is_none_or(|s| s.elapsed() < QUIET))
+    }
+
+    /// Who has held Select and Start, see `wants_menu`
+    pub fn holder(&self) -> Option<u32> {
+        self.holding.map(|h| h.0)
     }
 
     fn open(&self, which: u32) -> Option<(Host, Gamepad)> {
@@ -1073,6 +1126,8 @@ impl Pads {
 
     /// `keys`: the keyboard player's targets that are held, as bits.
     pub fn read(&mut self, keys: u32) -> Input {
+        let connected = &self.connected;
+        self.ignored.retain(|(id, source)| connected.iter().any(|(h, pad)| h.id == *id && strength(pad, *source) > PRESSED));
         let mut input = Input::default();
         self.aims.resize(self.players.len(), (0.0, 0.0));
         self.knobs.resize(self.players.len(), Knob::default());
@@ -1161,7 +1216,7 @@ impl Pads {
     }
 
     pub fn is_down(&self, id: u32, source: Source) -> bool {
-        self.connected.iter().any(|(h, pad)| h.id == id && strength(pad, source) > PRESSED)
+        !self.ignored.contains(&(id, source)) && self.connected.iter().any(|(h, pad)| h.id == id && strength(pad, source) > PRESSED)
     }
 }
 

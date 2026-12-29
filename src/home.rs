@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-// All in parts of the window's height
+// All in parts of `menu::unit`, which is the window's height unless it is upright
 /// The most a picture takes, across and down
 const TILE: f64 = 0.36;
 const STEP: f64 = 0.41;
@@ -44,18 +44,24 @@ const CLOUD_SIZE: f64 = 0.075;
 const BELOW: f64 = 0.036;
 /// A line at the top right
 const CORNER: (f64, f64) = (0.9, 0.075);
-/// The box there: how wide an entry is, and what comes before the first
-const ENTRY: f64 = 0.225;
+/// The box there, with one entry below the other: how large an entry is, what is above and below them, and what is before them
+const ENTRY: (f64, f64) = (0.24, 0.052);
+const ENTRIES_AROUND: f64 = 0.01;
 const BEFORE: f64 = 0.075;
 /// With fewer games there is no search in the box, unless some are in categories, and with fewer than that no button for it.
 const SEARCHABLE: (usize, usize) = (8, 4);
-/// From one to the next
-const CORNER_STEP: f64 = 0.09;
+/// Games between two stops of a turned page
+const STOPS: usize = 10;
+/// From the box to what is below it
+const CORNER_GAP: f64 = 0.015;
 /// The row above is this much less opaque, and out of focus.
 const ABOVE: f64 = 0.25;
 /// A chosen game's page: where its picture goes, where the lines beside it start, how high one is
 const PAGE: f64 = 0.13;
 const LINES: f64 = 0.68;
+/// Where the picture goes at least in an upright window, from the top, and how much all of the page takes there beyond 1
+const PAGE_UPRIGHT: f64 = 0.27;
+const UPRIGHT_NEEDS: f64 = 0.55;
 const LINE: f64 = 0.06;
 /// The window around them, above the first and below the last
 const AROUND: f64 = 0.016;
@@ -876,12 +882,13 @@ impl Home {
         let all = self.in_corner();
         let at = at.min(all.len() - 1);
         let to = match action {
-            Action::Left => (at + all.len() - 1) % all.len(),
-            Action::Right => (at + 1) % all.len(),
+            Action::Up => at.saturating_sub(1),
+            Action::Down if at + 1 < all.len() => at + 1,
             Action::Accept | Action::Done => {
                 self.boxed = None;
                 return Outcome::Corner(all[at]);
             }
+            // Down from the last one leads out of it, to what is below.
             Action::Back | Action::Alt | Action::Down => {
                 (self.boxed, self.stale) = (None, true);
                 return Outcome::Closed;
@@ -889,14 +896,15 @@ impl Home {
             _ => at,
         };
         self.boxed = Some(to);
+        self.stale |= to != at;
         if to == at { Outcome::Nothing } else { Outcome::Moved }
     }
 
     fn corner_at(&self, x: i32, y: i32) -> Option<usize> {
         let (left, top, width, height) = self.corner;
         let (x, y) = (x as f64 - left, y as f64 - top);
-        let entry = ENTRY * self.size.1 as f64;
-        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((x - (width - entry * self.in_corner().len() as f64)) / entry).max(0.0) as usize)
+        let unit = menu::unit(self.size);
+        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((y / unit - ENTRIES_AROUND) / ENTRY.1).max(0.0) as usize)
     }
 
     fn act(&mut self, action: Action) -> Outcome {
@@ -923,7 +931,9 @@ impl Home {
                     return self.act_in_corner(action, at);
                 }
                 if action == Action::Alt || action == Action::Up && !self.is_deeper() {
-                    (self.boxed, self.stale) = (Some(0), true);
+                    // Up comes from below.
+                    let at = if action == Action::Up { self.in_corner().len() - 1 } else { 0 };
+                    (self.boxed, self.stale) = (Some(at), true);
                     return Outcome::Moved;
                 }
             }
@@ -946,6 +956,17 @@ impl Home {
                 }
                 self.current().selected = (selected + if right { 1 } else { count - 1 }) % count;
                 Outcome::Moved
+            }
+            Action::PageUp | Action::PageDown if count > 0 => {
+                let stops = self.stops(level.item);
+                let to = if action == Action::PageUp { stops.into_iter().rev().find(|s| *s < selected) } else { stops.into_iter().find(|s| *s > selected) };
+                match to {
+                    Some(to) => {
+                        self.current().selected = to;
+                        Outcome::Moved
+                    }
+                    None => Outcome::Nothing,
+                }
             }
             Action::Accept | Action::Done | Action::Down if count > 0 => {
                 let child = self.items[level.item].children[selected];
@@ -992,6 +1013,25 @@ impl Home {
         }
     }
 
+    /// Where turning a page leads to in the row of this item: the first and the last entry, and where each letter begins. What
+    /// is not in the order of the alphabet (games are in that of their dates) has a stop every so often instead.
+    fn stops(&self, item: usize) -> Vec<usize> {
+        let children = &self.items[item].children;
+        let letter = |place: usize| {
+            let item = &self.items[children[place]];
+            matches!(item.kind, Kind::Series | Kind::Subseries | Kind::License | Kind::Publisher).then(|| tree::letter(&item.name))
+        };
+        let mut stops: Vec<usize> = Vec::new();
+        for place in 0..children.len() {
+            let first = place == 0 || letter(place) != letter(place - 1);
+            let far = letter(place).is_none() && stops.last().is_some_and(|s| place - s >= STOPS);
+            if first || far || place + 1 == children.len() {
+                stops.push(place);
+            }
+        }
+        stops
+    }
+
     /// Lets go of the rows from this one on.
     fn leave(&mut self, first: usize) {
         for (i, mut level) in self.levels.split_off(first).into_iter().enumerate() {
@@ -1007,9 +1047,14 @@ impl Home {
         (depth + 1..=deepest).map(|d| all().filter(|l| l.0 == d).map(|l| l.1.rise.at()).fold(0.0, f64::max)).sum()
     }
 
+    /// The window's width
+    fn wide(&self) -> f64 {
+        self.size.0 as f64 / menu::unit(self.size)
+    }
+
     /// Does a row of so many not fit on the screen?
     fn is_long(&self, count: usize) -> bool {
-        let wide = self.size.0 as f64 / self.size.1.max(1) as f64;
+        let wide = self.wide();
         STEP * count.saturating_sub(1) as f64 + TILE + 2.0 * GAP > wide - 2.0 * MARGIN
     }
 
@@ -1032,7 +1077,7 @@ impl Home {
 
     /// Moves everything on. Is there anything still moving?
     fn animate(&mut self, seconds: f64) -> bool {
-        let wide = self.size.0 as f64 / self.size.1.max(1) as f64;
+        let wide = self.wide();
         // A row stays below the screen until its pictures are there: they should not only appear halfway.
         let waits = !self.ready && self.opened.elapsed() < PATIENCE;
         let mut moving = false;
@@ -1110,9 +1155,9 @@ impl Home {
         self.painter.ask(Job { key, version, what });
     }
 
-    /// `size` in parts of the window's height
+    /// `size` in parts of `menu::unit`
     fn ask_for_words(&mut self, key: Key, html: String, size: (f64, f64)) {
-        let pixels = |part: f64| (part * self.size.1 as f64).round().max(1.0) as u32;
+        let pixels = |part: f64| (part * menu::unit(self.size)).round().max(1.0) as u32;
         let what = What::Words { html, size: (pixels(size.0), pixels(size.1)), scale: menu::scale(self.size) };
         self.ask(key, what);
     }
@@ -1140,7 +1185,7 @@ impl Home {
         if kind == Kind::Console && artwork::is_there(&shape) {
             boxes.clear();
         }
-        let side = (TILE * self.size.1 as f64).round().max(1.0) as u32;
+        let side = (TILE * menu::unit(self.size)).round().max(1.0) as u32;
         let html = format!(r#"<div class="caption"><div class="name">{}</div><div class="detail">{detail}</div></div>"#, menu::escape(&name));
         self.ask(Key::Tile(id.clone()), What::Tile { picture: Picture { boxes, shape, title: name }, window: !matches!(kind, Kind::Game(_)), blur, side });
         self.ask_for_words(Key::Caption(id), html, (STEP + 2.0 * GAP, CAPTION));
@@ -1213,19 +1258,31 @@ impl Home {
     }
 
     fn paint(&mut self) {
-        let (width, height) = (self.size.0 as f64, self.size.1 as f64);
-        let wide = width / height;
+        // All is in parts of this, not only what is upright.
+        let height = menu::unit(self.size);
+        let wide = self.wide();
+        let high = self.size.1 as f64 / height;
+        let upright = menu::is_upright(self.size);
+        // The prompts and what is said beside them, which are below each other there
+        let foot = if upright { 0.1 } else { 0.06 };
+        let inset = menu::top_inset(self.size) / height;
+        // What an upright window has more goes above and below the row, but the row above is not to be behind the corner's window.
+        let centre = if upright { ((high - 1.0) / 2.0).max((inset + 0.345).min(high - 0.93)) } else { 0.0 };
+        let boxed = self.in_corner();
+        let box_size = (ENTRY.0 + if self.keys.enter.is_none() { 0.02 } else { BEFORE }, boxed.len() as f64 * ENTRY.1 + 2.0 * ENTRIES_AROUND);
         self.puts.clear();
         self.tiles.clear();
         let mut fading = false;
         if !self.entries.is_empty() {
             let heading = self.heading().to_uppercase();
             // As large as fits: a letter is this wide, in parts of the font's size.
-            let size = ((wide * 800.0 - 80.0) / (heading.chars().count().max(1) as f64 * 0.6)).clamp(18.0, 44.0);
+            // On its right is the box, if the window is not upright.
+            let room = if upright { wide } else { wide - 2.0 * (box_size.0 + 0.03) };
+            let size = ((room * 800.0 - 80.0) / (heading.chars().count().max(1) as f64 * 0.6)).clamp(18.0, 44.0);
             self.ask_for_words(Key::Head, format!(r#"<div class="heading" style="font-size: {size:.1}px">{}</div>"#, menu::escape(&heading)), (wide, 0.08));
         } else if !self.message.is_empty() {
             self.ask_for_words(Key::Message, format!(r#"<div class="message"><div class="mako-window">{}</div></div>"#, self.message), (wide, 0.5));
-            fading |= self.put(Key::Message, 0.0, 0.27 * height, 1.0);
+            fading |= self.put(Key::Message, 0.0, (centre + 0.27) * height, 1.0);
         }
         let shown: Vec<(usize, usize, usize, f64, f64, Rise)> = self.levels.iter().enumerate().chain(self.leaving.iter().map(|l| (l.0, &l.1)))
             .map(|(depth, l)| (depth, l.item, l.selected, l.cursor, l.scroll.unwrap_or_else(|| self.target(l, wide)), l.rise)).collect();
@@ -1236,11 +1293,14 @@ impl Home {
         self.ask(Key::Blank, What::Blank { side: (TILE * height).round().max(1.0) as u32 });
         // Tiles beyond the edges, and those that are seen but not drawn yet
         let (mut ahead, mut missing): (Vec<(f64, usize, bool)>, Vec<Key>) = Default::default();
+        // Upright, a chosen game's picture goes up instead of aside, and the lines are below it.
+        let page = PAGE_UPRIGHT.max(inset + 0.18 + (high - 1.0 - UPRIGHT_NEEDS) / 2.0);
+        let lift = if upright { (centre + MIDDLE - TILE / 2.0 - page) * slide } else { 0.0 };
         for (n, (depth, item, selected, cursor, scroll, rise)) in shown.into_iter().enumerate() {
             let above = self.above(depth);
-            let middle = MIDDLE - TILE / 2.0;
+            let middle = centre + MIDDLE - TILE / 2.0;
             // Below the screen, with all that is around a picture
-            let below = 1.0 + TILE * artwork::AROUND + CLOUD_SIZE * 0.25;
+            let below = high + TILE * artwork::AROUND + CLOUD_SIZE * 0.25;
             let top = below + (middle - below) * rise.at() - above * ROWS;
             if top + TILE + CAPTION < 0.0 {
                 continue;
@@ -1261,7 +1321,7 @@ impl Home {
                 // One that was chosen goes to the side, and all others out of sight.
                 let chosen = n == here && i == selected && round == 0;
                 if chosen {
-                    left += (PAGE - left) * slide;
+                    left += (if upright { (wide - TILE) / 2.0 } else { PAGE } - left) * slide;
                 }
                 let child = children[i];
                 let beyond = (left - wide - STEP).max(-2.0 * STEP - left);
@@ -1285,7 +1345,7 @@ impl Home {
                     continue;
                 }
                 let tint = 1.0 - focus;
-                let (x, y) = (left * height, top * height);
+                let (x, y) = (left * height, (top - if chosen { lift } else { 0.0 }) * height);
                 if n <= here {
                     self.tiles.push((depth, i, x, y, TILE * height));
                 }
@@ -1325,7 +1385,7 @@ impl Home {
         }
         if !self.entries.is_empty() {
             // Over the row above, and close to its lower end, if there is one
-            fading |= self.put(Key::Head, 0.0, (0.115 + self.above(0).min(1.0) * 0.055) * height, 1.0);
+            fading |= self.put(Key::Head, 0.0, (centre + 0.115 + self.above(0).min(1.0) * 0.055 - lift) * height, if upright { 1.0 - slide } else { 1.0 });
         }
         ahead.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.ahead = ahead.iter().map(|a| self.items[a.1].id.clone()).collect();
@@ -1334,10 +1394,14 @@ impl Home {
         }
         self.painter.prefer(&missing);
         if slide > 0.0 {
-            let width = wide - LINES - PAGE;
+            let width = if upright { wide - 0.12 } else { wide - LINES - PAGE };
             let (first, count) = (self.first_line(), self.lines.len().min(SEEN) as f64);
-            let high = count * LINE + 2.0 * AROUND;
-            let (top, left) = (MIDDLE - high / 2.0, LINES + (1.0 - slide) * 0.12);
+            let tall = count * LINE + 2.0 * AROUND;
+            let (top, left) = if upright {
+                (page + TILE + BELOW + CAPTION + (1.0 - slide) * 0.12, 0.06)
+            } else {
+                (MIDDLE - tall / 2.0, LINES + (1.0 - slide) * 0.12)
+            };
             let mut html = String::from(r#"<div class="options"><div class="mako-window"><div class="mako-list">"#);
             for (i, line) in self.lines.iter().skip(first).take(SEEN).enumerate() {
                 let selected = if first + i == self.line { " data-highlighted" } else { "" };
@@ -1345,10 +1409,10 @@ impl Home {
                 self.places.push((left * height, (top + AROUND + i as f64 * LINE) * height, width * height, LINE * height));
             }
             let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
-            self.ask_for_words(Key::Lines, html + "</div></div></div>", (width, high));
+            self.ask_for_words(Key::Lines, html + "</div></div></div>", (width, tall));
             fading |= self.put(Key::Lines, left * height, top * height, slide);
             self.ask_for_words(Key::Note, if note.is_empty() { String::new() } else { format!(r#"<div class="note"><div class="mako-window">{note}</div></div>"#) }, (width, NOTE));
-            let mut below = top + high + 0.012;
+            let mut below = top + tall + 0.012;
             if let Some(part) = self.bars[0] {
                 self.ask_for_words(Key::Part, format!(r#"<div class="part"><div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div></div>"#, part * 100.0), (width, PART));
                 fading |= self.put(Key::Part, left * height, below * height, slide);
@@ -1359,50 +1423,48 @@ impl Home {
                 Some(line) if !line.path.is_empty() => menu::escape(&line.path),
                 _ => self.selected().map_or(String::new(), |e| menu::escape(&e.path.to_string_lossy())),
             };
-            self.ask_for_words(Key::Path, format!(r#"<div class="path"><div>{path}</div></div>"#), (wide, 0.075));
-            fading |= self.put(Key::Path, 0.0, 0.85 * height, slide);
+            self.ask_for_words(Key::Path, format!(r#"<div class="path{}"><div>{path}</div></div>"#, if upright { " upright" } else { "" }), (wide, 0.075));
+            fading |= self.put(Key::Path, 0.0, (high - foot - 0.09) * height, slide);
         }
         if let Some(part) = self.bars[1] {
             self.ask_for_words(Key::Scan, format!(r#"<div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div>"#, part * 100.0), (wide, SCAN));
-            fading |= self.put(Key::Scan, 0.0, (1.0 - SCAN) * height, 1.0);
+            fading |= self.put(Key::Scan, 0.0, (high - SCAN) * height, 1.0);
         }
         let prompts: String = self.prompts.iter().map(|(g, what)| format!(r#"<span class="prompt">{} {what}</span>"#, menu::glyph(g))).collect();
-        self.ask_for_words(Key::Foot, format!(r#"<div class="foot"><div>{prompts}</div><div>{}</div></div>"#, menu::escape(&self.status)), (wide, 0.06));
-        fading |= self.put(Key::Foot, 0.0, 0.93 * height, 1.0);
+        self.ask_for_words(Key::Foot, format!(r#"<div class="foot{}"><div>{prompts}</div><div>{}</div></div>"#, if upright { " upright" } else { "" }, menu::escape(&self.status)), (wide, foot));
+        fading |= self.put(Key::Foot, 0.0, (high - foot - 0.01) * height, 1.0);
 
         let window = |glyph: &Glyph, what: &str| format!(r#"<div class="mako-window">{} {what}</div>"#, menu::glyph(glyph));
         let corner = |windows: String| format!(r#"<div class="corner">{windows}</div>"#);
         let left = (wide - CORNER.0 - 0.03) * height;
         if let Some(html) = self.back.as_ref().filter(|_| self.fold > 0.0).map(|g| corner(window(g, t!("Categories updated")))) {
             self.ask_for_words(Key::Update, html, CORNER);
-            // It comes out from under the line above.
-            fading |= self.put(Key::Update, left, (0.03 + self.fold * CORNER_STEP) * height, self.fold);
+            // It comes out from under the box.
+            fading |= self.put(Key::Update, left, (inset + 0.03 + self.fold * (box_size.1 + CORNER_GAP)) * height, self.fold);
         }
-        let all = self.in_corner();
         let keys = &self.keys;
-        let entries: String = all.iter().enumerate().map(|(i, what)| {
+        let entries: String = boxed.iter().enumerate().map(|(i, what)| {
             let (name, key) = match what {
                 Corner::Search => (t!("Search"), keys.search.as_ref().filter(|_| self.entries.len() >= SEARCHABLE.1)),
                 Corner::Settings => (t!("Settings"), keys.settings.as_ref()),
                 Corner::Netplay => (self.netplay.0.unwrap_or(t!("Netplay")), keys.netplay.as_ref()),
             };
-            let class = if self.boxed.map(|b| b.min(all.len() - 1)) == Some(i) { "entry here" } else { "entry" };
-            format!(r#"<div class="{class}">{} {name}</div>"#, key.map(menu::glyph).unwrap_or_default())
+            let class = if self.boxed.map(|b| b.min(boxed.len() - 1)) == Some(i) { "entry here" } else { "entry" };
+            format!(r#"<div class="{class}">{name}{}</div>"#, key.map(menu::glyph).unwrap_or_default())
         }).collect();
         let before = keys.enter.as_ref().map(|g| format!(r#"<div class="enter">{}</div>"#, menu::glyph(g))).unwrap_or_default();
-        let size = (all.len() as f64 * ENTRY + if before.is_empty() { 0.02 } else { BEFORE }, 0.075);
-        self.corner = ((wide - size.0 - 0.03) * height, 0.03 * height, size.0 * height, size.1 * height);
-        self.ask_for_words(Key::Corner, format!(r#"<div class="corner-box mako-window">{before}{entries}</div>"#), size);
+        self.corner = ((wide - box_size.0 - 0.03) * height, (inset + 0.03) * height, box_size.0 * height, box_size.1 * height);
+        self.ask_for_words(Key::Corner, format!(r#"<div class="corner-box mako-window">{before}<div class="entries">{entries}</div></div>"#), box_size);
         fading |= self.put(Key::Corner, self.corner.0, self.corner.1, 1.0);
         if !self.netplay.1.is_empty() {
             let html: String = self.netplay.1.iter().map(|(name, colour)| menu::player_box(name, *colour, "")).collect();
-            self.ask_for_words(Key::Players, format!(r#"<div class="players">{html}</div>"#), ((wide - size.0 - 0.1).max(0.3), 0.14));
-            fading |= self.put(Key::Players, 0.03 * height, 0.03 * height, 1.0);
+            self.ask_for_words(Key::Players, format!(r#"<div class="players">{html}</div>"#), ((wide - box_size.0 - 0.1).max(0.3), 0.14));
+            fading |= self.put(Key::Players, 0.03 * height, (inset + 0.03) * height, 1.0);
         }
         if let Some((text, _)) = self.toasts.first() {
             let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
             self.ask_for_words(Key::Toast, html, (0.8, 0.16));
-            fading |= self.put(Key::Toast, 0.03 * height, 0.72 * height, 1.0);
+            fading |= self.put(Key::Toast, 0.03 * height, (high - 0.28) * height, 1.0);
         }
         self.prepare(wide);
         self.compose();
@@ -1517,6 +1579,32 @@ mod tests {
     }
 
     #[test]
+    fn turning_pages() {
+        use Action::{Accept, PageDown, PageUp, Right};
+        let names = ["Aladdin", "Asterix", "The Addams Family", "Batman", "Mario", "Mega Man", "Zelda"];
+        let mut all: Vec<Entry> = names.iter().flat_map(|name| (0..2).map(move |n| (name, n))).map(|(name, n)| {
+            let title = format!("{name} {n}");
+            Entry { path: format!("/{title}").into(), tags: Tags { series: vec![name.to_string()], ..game(&title, "SNES") }, ..Default::default() }
+        }).collect();
+        all.extend((0..25).map(|n| Entry { path: format!("/{n}").into(), tags: game(&format!("Game {n}"), "NES"), ..Default::default() }));
+        let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        h.set_games(all);
+        let selected = |h: &Home| h.levels.last().unwrap().selected;
+        // Three with A, then B, M, Z and all others
+        let there: Vec<usize> = (0..5).map(|_| { h.handle(PageDown); selected(&h) }).collect();
+        assert_eq!((there, h.handle(PageDown)), (vec![3, 4, 6, 7, 7], Outcome::Nothing));
+        let back: Vec<usize> = (0..5).map(|_| { h.handle(PageUp); selected(&h) }).collect();
+        assert_eq!(back, [6, 4, 3, 0, 0]);
+        // From the middle of a letter to where it begins
+        [Right, PageDown, PageDown, Right, PageUp].into_iter().for_each(|a| drop(h.handle(a)));
+        assert_eq!(selected(&h), 4);
+        // Games are in the order of their dates.
+        [PageDown, PageDown, Accept].into_iter().for_each(|a| drop(h.handle(a)));
+        let there: Vec<usize> = (0..4).map(|_| { h.handle(PageDown); selected(&h) }).collect();
+        assert_eq!(there, [10, 20, 24, 24]);
+    }
+
+    #[test]
     fn going_through_the_tree() {
         use Action::{Accept, Back, Down, Left, Right};
         let mut h = home();
@@ -1555,7 +1643,12 @@ mod tests {
         // The box: search is its first entry
         let depth = h.levels.len();
         assert_eq!((h.handle(Action::Alt), h.handle(Accept)), (Outcome::Moved, Outcome::Corner(Corner::Search)));
-        assert_eq!((h.handle(Action::Alt), h.handle(Right), h.handle(Right), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Netplay)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Down), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Netplay)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Action::Up), h.handle(Right), h.boxed), (Outcome::Moved, Outcome::Nothing, Outcome::Nothing, Some(0)));
+        // What moved is also drawn.
+        h.stale = false;
+        assert_eq!((h.handle(Down), h.stale, h.handle(Action::Up)), (Outcome::Moved, true, Outcome::Moved));
+        assert_eq!((h.handle(Down), h.handle(Down), h.handle(Down), h.boxed, h.levels.len()), (Outcome::Moved, Outcome::Moved, Outcome::Closed, None, depth));
         assert_eq!((h.handle(Action::Alt), h.handle(Action::Type('n')), h.boxed), (Outcome::Moved, Outcome::Corner(Corner::Netplay), None));
         assert_eq!((h.handle(Action::Alt), h.handle(Action::Alt), h.handle(Action::Alt), h.handle(Back), h.levels.len()), (Outcome::Moved, Outcome::Closed, Outcome::Moved, Outcome::Closed, depth));
         h.show_lines(vec![Line::default()], None);
@@ -1565,7 +1658,8 @@ mod tests {
         let few = |n: usize| (0..n).map(|i| Entry { path: format!("/{i}").into(), tags: crate::tree::tests::game(&format!("Game {i}"), "NES"), ..Default::default() }).collect::<Vec<_>>();
         let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
         h.set_games(few(3));
-        assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Moved, Some(0)));
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Moved, Some(1)));
+        assert_eq!((h.handle(Action::Up), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(0), Outcome::Moved, Outcome::Closed, None));
     }
 
     #[test]

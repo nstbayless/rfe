@@ -1,13 +1,16 @@
 //! Netplay's pages, in both interfaces: hosting and joining, the lobby, and how a game is to be played.
 use super::*;
 use crate::disk;
+use crate::home::Line;
 use crate::library::{Boxes, Entry};
 use crate::netplay::find::{self, Finder};
 use crate::netplay::link::{Way, PORT};
 use crate::netplay::near::{self, Band};
 use crate::netplay::lobby::{Choice as Game, Launch, Lobby as Session, Stage};
 use crate::netplay::rules::{abilities, Rules};
+use crate::stress::{frames, MOST_CONSOLES, MOST_FRAMES};
 use crate::netplay::session::{HOST, MOST_DELAY, MOST_ROLLBACK};
+use crate::netplay::seats::Taken;
 use crate::netplay::{identity, versions};
 use crate::remote::is_remote;
 use crate::warm::Warm;
@@ -46,17 +49,23 @@ struct Shown {
     title: String,
     text: String,
     lines: Vec<(String, String, String, bool)>,
+    /// How many of them are on their own above the others
+    actions: usize,
     players: Vec<(String, [u8; 3], String)>,
     cover: Option<PathBuf>,
     about: String,
+    /// See `Page::held_back`.
+    held_back: Option<Glyph>,
+    /// No line's value can be changed.
+    still: bool,
 }
 
 fn about(way: Way) -> &'static str {
     match way {
-        Way::Tcp => t!("Local network, Tailscale or internet"),
-        Way::Udp => t!("Same, usually with less delay"),
-        Way::WifiDirect => t!("No router needed. Wi-Fi leaves its current network."),
-        Way::Usb => t!("Cable to an Android device"),
+        Way::Tcp => t!("Online and LAN play"),
+        Way::Udp => t!("Online and LAN play, usually with less delay"),
+        Way::WifiDirect => t!("No router needed. VPNs (such as Tailscale) may cause connection issues."),
+        Way::Usb => t!("Lowest latency (good for e.g. DS Wireless Emulation)"),
     }
 }
 
@@ -65,6 +74,19 @@ fn aside<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> std::sy
     let (out, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || out.send(job()));
     result
+}
+
+/// The adapter may first have to go back to its usual network. If there is none after a while, the download says what is wrong.
+fn wait_for_network() {
+    // Nothing is sent: this only asks the system for a way there.
+    let leads_out = || [("0.0.0.0:0", "1.1.1.1:443"), ("[::]:0", "[2606:4700:4700::1111]:443")].iter()
+        .any(|(from, to)| std::net::UdpSocket::bind(from).and_then(|s| s.connect(to)).is_ok());
+    let since = Instant::now();
+    // The old network may still be there for a moment.
+    std::thread::sleep(Duration::from_secs(1));
+    while !leads_out() && since.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 thread_local!(static MEANWHILE: std::cell::Cell<Option<Session>> = const { std::cell::Cell::new(None) });
@@ -95,7 +117,7 @@ impl Qt {
             Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
         }).collect();
         if let Some(menu) = &mut self.menu {
-            menu.show(&Page { title: &page.title, text: &page.text, turns: true, players: page.players.clone(), aside: page.cover.is_some(), items, ..Default::default() });
+            menu.show(&Page { title: &page.title, text: &page.text, turns: !page.still, players: page.players.clone(), aside: page.cover.is_some(), actions: page.actions, held_back: page.held_back.clone(), items, ..Default::default() });
             menu.point_at(at);
             return;
         }
@@ -106,7 +128,7 @@ impl Qt {
         let items = page.lines.iter().zip(&names).map(|(l, name)| Item { name, note: l.2.clone(), ..Default::default() }).collect();
         self.show(&page.title, &text, "", items, Some(t!("Choose")));
         unsafe {
-            rfq_turns(true);
+            rfq_turns(!page.still);
             rfq_select(at as c_int);
         }
     }
@@ -140,9 +162,26 @@ impl Qt {
     pub(super) fn run_netplay(&mut self, dirs: &Dirs) -> Option<PathBuf> {
         let mut at = 0;
         while self.netplay.is_none() {
-            let lines = [(t!("Host"), t!("Others join this device")), (t!("Join"), t!("Join another device"))].map(|(n, note)| (n.to_string(), String::new(), note.to_string(), true));
+            // One or the other
+            if self.settings.stress_test().on {
+                self.run_stress();
+                return None;
+            }
+            let mut lines = vec![(t!("Host"), t!("Others join this device")), (t!("Join"), t!("Join another device"))];
+            // In big picture mode it is among the settings.
+            if self.menu.is_none() {
+                lines.push((t!("Stress-test..."), t!("Emulate the load of netplay on this device")));
+            }
+            let lines = lines.into_iter().map(|(n, note)| (n.to_string(), String::new(), note.to_string(), true)).collect();
             let own = identity::own(dirs);
-            at = self.pick_netplay(t!("Netplay"), &t!("Username: {name}", name = own.name), lines.into(), at)?.0;
+            at = self.pick_netplay(t!("Netplay"), &t!("Username: {name}", name = own.name), lines, at)?.0;
+            if at == 2 {
+                self.run_stress();
+                if self.closing {
+                    return None;
+                }
+                continue;
+            }
             let medium = self.pick_medium(if at == 0 { t!("Host") } else { t!("Join") });
             if self.closing {
                 return None;
@@ -163,6 +202,46 @@ impl Qt {
             }
         }
         self.run_session(dirs)
+    }
+
+    /// The page of the stress test
+    pub(super) fn run_stress(&mut self) {
+        let (mut at, mut problem) = (0, String::new());
+        loop {
+            let mut test = self.settings.stress_test();
+            let lines = vec![
+                (t!("Stress test").to_string(), if test.on { t!("On") } else { t!("Off") }.to_string(), t!("Netplay is unavailable while this is on").to_string(), true),
+                (t!("Consoles").to_string(), test.consoles.to_string(), t!("Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu").to_string(), true),
+                (t!("Perpetual rollback").to_string(), frames(test.rollback), t!("Input counts for this many frames ago, and all frames since are emulated again").to_string(), true),
+                (t!("Perpetual delay").to_string(), frames(test.delay), t!("Input arrives this much later. No extra work for the device").to_string(), true),
+            ];
+            let text = if problem.is_empty() { t!("Emulates the load of netplay, without other players") } else { &problem };
+            let Some((n, up)) = self.pick_netplay(t!("Stress test"), text, lines, at) else { break };
+            at = n;
+            let up = up.unwrap_or(true);
+            // Round the ends
+            let turned = |now: u64, least: u64, most: u64| match up {
+                true if now >= most => least,
+                true => now + 1,
+                false if now <= least => most,
+                false => now - 1,
+            };
+            match n {
+                0 => test.on = !test.on,
+                1 => test.consoles = turned(test.consoles, 1, MOST_CONSOLES as u64),
+                2 => test.rollback = turned(test.rollback, 0, MOST_FRAMES),
+                _ => test.delay = turned(test.delay, 0, MOST_FRAMES),
+            }
+            problem = self.settings.set_stress_test(test).err().unwrap_or_default();
+            self.say_stress();
+        }
+    }
+
+    /// While there is no netplay, the main screen says instead whether there is a stress test.
+    pub(super) fn say_stress(&mut self) {
+        if let Some(home) = self.home.as_mut().filter(|_| self.netplay.is_none()) {
+            home.set_netplay(self.settings.stress_test().on.then(|| t!("Stress-testing...")), Vec::new());
+        }
     }
 
     fn pick_medium(&mut self, title: &str) -> Option<Way> {
@@ -244,7 +323,8 @@ impl Qt {
                 }
             }
             let text = match way {
-                _ if !found.is_empty() => String::new(),
+                // Of a place without an id nothing is known yet.
+                _ if found.iter().any(|p: &near::Place| way == Way::Usb || !p.id.is_empty()) => String::new(),
                 Way::Usb => t!("Connect an Android device with a USB cable, and open ReallyFriendlyEmulator on both.").into(),
                 _ if since.elapsed() < Duration::from_secs(10) => t!("Searching for lobbies…").into(),
                 _ => t!("No lobbies found.").into(),
@@ -375,6 +455,105 @@ impl Qt {
         self.tell_games();
     }
 
+    /// To be asked before anything is downloaded from elsewhere: a device with Wi-Fi Direct often has no other network.
+    /// The user may leave the lobby for it. False: there should be no download.
+    pub(super) fn may_download(&mut self) -> bool {
+        let Some(session) = self.netplay.as_ref().filter(|n| n.way == Way::WifiDirect && n.over.is_none()) else { return true };
+        let after = if session.is_host { t!("Hosting ends for everyone. Host again afterwards.") } else { t!("Join again manually afterwards.") };
+        let lines = [(t!("Yes"), after), (t!("No"), t!("Try the download while connected")), (t!("Cancel"), "")]
+            .map(|(name, note)| Line { name: name.into(), note: note.into(), ..Default::default() });
+        let answer = self.pick_at(t!("Download"), t!("Wi-Fi Direct may obstruct this download. Disconnect from server?"), "", &lines, 0, false);
+        match answer {
+            Some((0, _)) => {
+                self.netplay = None;
+                self.say_stress();
+                self.wait(t!("Disconnecting..."), &Arc::default(), wait_for_network).is_some()
+            }
+            Some((1, _)) => true,
+            _ => false,
+        }
+    }
+
+    /// Before the slots, if there are several consoles: at which one all of this device's players are. None: it is chosen.
+    /// With `Quit` the game is left.
+    pub(super) fn choose_console(&mut self) -> Option<Choice<Plugged>> {
+        let own = seats::with(|t| (t.console(), t.choose(None)).0)?;
+        let mut shown: Option<Shown> = None;
+        // The key was pressed once, or the gamepad's button is held.
+        let (mut once, mut holding): (Option<Instant>, Option<Instant>) = (None, None);
+        self.answers.clear();
+        self.forget_presses();
+        loop {
+            if self.poll().quit {
+                return Some(Choice::Quit);
+            }
+            let (places, others, over) = seats::with(|t| {
+                t.take(Taken::default());
+                (t.places(), t.others(), t.is_called_off())
+            })?;
+            if over {
+                return Some(Choice::Quit);
+            }
+            let model = self.primary();
+            let keyboard = model.kind == Kind::Keyboard || model.kind == Kind::Touch;
+            let back = prompt(model, 1);
+            let lines = places.iter().enumerate().map(|(n, p)| {
+                let note = if !p.open { t!("With this protocol each device has a console of its own.").to_string() } else { t!("Saved data: {player}", player = p.name) };
+                (t!("Console {n}", n = n + 1), p.there.join(", "), note, p.open)
+            }).collect();
+            let players = others.iter().map(|o| {
+                let state = match (o.taken.ready, places.iter().position(|p| Some(p.owner) == o.taken.console)) {
+                    (true, _) => t!("Ready").to_string(),
+                    (_, Some(n)) => t!("Console {n}", n = n + 1),
+                    _ => t!("Selecting a console").to_string(),
+                };
+                (o.name.clone(), o.colour, state)
+            }).collect();
+            let text = match (self.menu.is_some(), keyboard) {
+                (true, true) => t!("For all gamepads of this device. Press back twice to leave."),
+                (true, false) => t!("For all gamepads of this device. Hold back to leave."),
+                _ => t!("For all gamepads of this device"),
+            };
+            let page = Shown { title: t!("Select a Console").into(), text: text.into(), lines, players, still: true, held_back: (!keyboard).then(|| back.clone()), ..Default::default() };
+            if shown.as_ref() != Some(&page) {
+                let at = match shown {
+                    Some(_) => self.line_now(),
+                    None => places.iter().position(|p| p.owner == own).unwrap_or(0),
+                };
+                self.show_netplay(&page, at.min(places.len().saturating_sub(1)));
+                shown = Some(page);
+            }
+            if let Some(since) = holding {
+                let held = self.pads.hosts().iter().any(|h| self.pads.is_down(h.id, h.model.accept_and_back().1));
+                if held && since.elapsed() > GIVE_UP {
+                    return Some(Choice::Quit);
+                }
+                if let Some(menu) = &mut self.menu {
+                    menu.hold(if held { since.elapsed().as_secs_f64() / GIVE_UP.as_secs_f64() } else { 0.0 }, u32::MAX);
+                }
+                holding = holding.filter(|_| held);
+            }
+            match self.answer() {
+                Some(Answer::Line(n)) => {
+                    if let Some(place) = places.get(n).filter(|p| p.open) {
+                        seats::with(|t| t.choose(Some(place.owner)));
+                        return None;
+                    }
+                }
+                // The desktop window has a button for it.
+                Some(Answer::Back) if self.menu.is_none() => return Some(Choice::Quit),
+                Some(Answer::Back) => {
+                    if self.pads.hosts().iter().any(|h| self.pads.is_down(h.id, h.model.accept_and_back().1)) {
+                        holding = Some(Instant::now());
+                    } else if once.replace(Instant::now()).is_some_and(|o| o.elapsed() < TWICE) {
+                        return Some(Choice::Quit);
+                    }
+                }
+                _ => std::thread::sleep(Duration::from_millis(8)),
+            }
+        }
+    }
+
     /// The games that may be the one that the host has chosen
     pub(super) fn tell_games(&mut self) {
         if let (Some(session), Some((_, games))) = (&mut self.netplay, disk::state()) {
@@ -402,7 +581,7 @@ impl Qt {
     /// For the desktop window's main page: who is there, and what happened last
     pub(super) fn netplay_status(&mut self) -> Option<String> {
         self.said.take_if(|s| s.1.elapsed() > Duration::from_secs(8));
-        let session = self.netplay.as_ref()?;
+        let Some(session) = &self.netplay else { return self.settings.stress_test().on.then(|| t!("Stress-testing...").into()) };
         let names = session.members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
         let state = if session.is_host { t!("Hosting: {players}", players = names) } else { t!("Lobby: {players}", players = names) };
         Some([Some(state), self.said.as_ref().map(|s| s.0.clone())].into_iter().flatten().collect::<Vec<_>>().join("  -  "))
@@ -415,7 +594,8 @@ impl Qt {
 
     /// The host has chosen this game: how is it to be played? Some: it is to be started.
     pub(super) fn host_game(&mut self, dirs: &Dirs, entry: &Entry) -> Result<Option<PathBuf>, String> {
-        if !self.has_core(dirs, entry) {
+        // To download it, the user may have stopped hosting.
+        if !self.has_core(dirs, entry) || self.netplay.is_none() {
             return Ok(None);
         }
         let warm = Warm::new(dirs, 0);
@@ -481,7 +661,7 @@ impl Qt {
         let delay = rules.delay.map_or_else(|| t!("Auto ({n})", n = session.delay()), |d| d.to_string());
         lines.push(line(Do::Delay, t!("Delay frames"), if rules.packets { "0".into() } else { delay }, if rules.packets { t!("Lockstep only") } else { t!("Input delay for all players") }, !rules.packets));
         let ready = session.may_start();
-        lines.push(line(Do::Proceed, t!("Proceed"), String::new(), ready.as_ref().err().map_or(t!("Start for all players"), |e| e), ready.is_ok()));
+        lines.insert(0, line(Do::Proceed, t!("Proceed"), String::new(), ready.as_ref().err().map_or(t!("Start for all players"), |e| e), ready.is_ok()));
         lines.push(line(Do::Lock, t!("Lock Lobby"), on(session.locked), t!("Nobody else can join"), true));
         lines.push(line(Do::Kick, t!("Kick..."), String::new(), t!("Remove a player"), session.members.len() > 1));
         lines.extend(core);
@@ -514,6 +694,8 @@ impl Qt {
         let about = session.offer.as_ref().map(|o| o.title.clone()).unwrap_or_default();
         Shown {
             title: if session.is_host { t!("Hosting").into() } else if session.host.is_empty() { t!("Join").into() } else { session.host.clone() }, text, players, about, cover: session.cover.clone().filter(|_| !session.is_host),
+            held_back: None, still: false,
+            actions: session.is_host.into(),
             lines: self.session_lines().into_iter().map(|l| (l.name, l.value, l.note, l.works)).collect(),
         }
     }
@@ -528,7 +710,7 @@ impl Qt {
             let session = self.netplay.as_mut()?;
             if let Some(why) = session.over.clone() {
                 self.netplay = None;
-                self.home.iter_mut().for_each(|h| h.set_netplay(None, Vec::new()));
+                self.say_stress();
                 if !why.is_empty() && !quit {
                     self.pick(t!("Netplay"), "", &why, &[(t!("OK").to_string(), String::new())]);
                 }
@@ -640,6 +822,9 @@ impl Qt {
             }
             Do::Core => {
                 let Some(core) = session.offer.as_ref().and_then(|o| crate::cores::by_id(&o.core)) else { return false };
+                if !self.may_download() {
+                    return false;
+                }
                 let (progress, dest) = (Arc::new(Progress::default()), dirs.core_path(core));
                 let shared = progress.clone();
                 let result = self.wait(&t!("Downloading {name}", name = core.name), &progress, move || crate::cores::download(core, &dest, &shared));

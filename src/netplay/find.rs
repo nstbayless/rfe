@@ -13,8 +13,9 @@ const AGAIN: Duration = Duration::from_millis(1500);
 /// Who has not answered for so long is not there any more.
 const GONE: Duration = Duration::from_secs(6);
 
-/// Raised when lobbies of different versions would not understand each other
-pub const PROTOCOL: u64 = 1;
+/// To be raised with every change after which different versions would not understand each other, or their games would drift
+/// apart: to what is sent, or to what all devices have to do alike
+pub const PROTOCOL: u64 = 2;
 
 /// What a host says about its lobby
 #[derive(Clone, Debug, PartialEq)]

@@ -441,6 +441,33 @@ mod tests {
         assert!(as_accessory(near.into(), &Default::default()).is_err());
     }
 
+    /// The accessory can be the one that hosts the game.
+    #[test]
+    fn an_accessory_hosts() {
+        use super::super::super::{link::Link, wire::Medium};
+        let (far, near) = UnixStream::pair().unwrap();
+        // What `carry` does at the other end
+        let computer = std::thread::spawn(move || {
+            let mut far = far;
+            far.write_all(&MARK).unwrap();
+            far.read_exact(&mut [0; 16]).unwrap();
+            far
+        });
+        let (stream, _ended) = as_accessory(near.into(), &Default::default()).unwrap();
+        let (out, given) = channel();
+        out.send((stream, there())).unwrap();
+        let mut host = Link::host_given(Medium::Usb, given);
+        let mut guest = Link::join_given(Medium::Usb, computer.join().unwrap().into(), there(), b"hello".to_vec()).unwrap();
+        let since = std::time::Instant::now();
+        let mut knocked = None;
+        while knocked.is_none() && since.elapsed() < Duration::from_secs(5) {
+            guest.receive();
+            knocked = host.receive().into_iter().next();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(&knocked, Some(super::super::super::link::Incoming::Knock(_, says)) if says == b"hello"));
+    }
+
     #[test]
     fn transfers_end() {
         let sizes = |n: usize| pieces(&mut vec![0; n], 512).map(|p| p.len()).collect::<Vec<_>>();

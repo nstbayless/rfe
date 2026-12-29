@@ -359,6 +359,10 @@ pub struct State {
     pub unseen: bool,
     /// Its states are for going back in a game with others.
     pub rolls_back: bool,
+    /// There are several consoles, and OpenGL is only for one: the core must not draw with it.
+    pub only_software: bool,
+    /// It wanted to.
+    refused: bool,
     system_dir: CString,
     save_dir: CString,
     core_path: CString,
@@ -380,9 +384,13 @@ pub fn this_console() -> usize {
     CONSOLE.get()
 }
 
-
 pub fn state() -> MutexGuard<'static, State> {
-    STATES[CONSOLE.get()].lock().unwrap_or_else(|e| e.into_inner())
+    state_of(CONSOLE.get())
+}
+
+/// Of the console that is run by another thread. That thread must not be at it.
+pub fn state_of(n: usize) -> MutexGuard<'static, State> {
+    STATES[n].lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl State {
@@ -392,7 +400,7 @@ impl State {
             hw: None, hw_target: None, input: Input::default(), frame_time: None, buffer_status: None, min_latency_ms: 0,
             shutdown: false, messages: Vec::new(), descriptors: Vec::new(), controllers: Vec::new(), display_hz: 60.0, gl_functions: None, format: PixelFormat::Rgb1555, options: HashMap::new(),
             memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), options_display: None,
-            options_changed: false, packets: None, username: None, unseen: false, rolls_back: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
+            options_changed: false, packets: None, username: None, unseen: false, rolls_back: false, only_software: false, refused: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
         }
     }
 
@@ -593,6 +601,10 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         // SET_HW_RENDER: OpenGL and OpenGL ES; cores with a choice then fall back to these
         14 => {
             if data.is_null() {
+                return false;
+            }
+            if s.only_software {
+                s.refused = true;
                 return false;
             }
             let hw = &mut *(data as *mut HwRender);
@@ -939,7 +951,7 @@ impl Core {
         let cstring = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
         {
             let mut s = state();
-            *s = State { display_hz: s.display_hz, username: s.username.take(), rolls_back: s.rolls_back, ..State::new() };
+            *s = State { display_hz: s.display_hz, username: s.username.take(), rolls_back: s.rolls_back, only_software: s.only_software, ..State::new() };
             s.system_dir = cstring(&dirs.system);
             s.save_dir = cstring(&dirs.saves);
             s.core_path = cstring(path);
@@ -989,6 +1001,9 @@ impl Core {
         };
         self.loaded = unsafe { (self.api.load_game)(&info) };
         if !self.loaded {
+            if state().refused {
+                return Err(t!("{core} needs OpenGL, and can only run one console at a time.", core = self.name));
+            }
             return Err(t!("{core} could not load this game.", core = self.name));
         }
         let mut av = AvInfo::default();

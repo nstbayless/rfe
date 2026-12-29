@@ -88,7 +88,7 @@ msgstr "CHR NVRAM"
 msgid "Timing"
 msgstr "Timing"
 
-#: gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs src/qt/pause.rs
 #, fuzzy
 msgid "Console"
 msgstr "Console"
@@ -1053,6 +1053,11 @@ msgstr "Volume number"
 msgid "Block size"
 msgstr "Block size"
 
+#: src/android.rs
+#, fuzzy
+msgid "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
+msgstr "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
+
 #: src/booklet.rs
 #, fuzzy
 msgid "single page"
@@ -1117,6 +1122,11 @@ msgstr "not a libretro core: {e}"
 #, fuzzy
 msgid "unsupported libretro API version"
 msgstr "unsupported libretro API version"
+
+#: src/core.rs
+#, fuzzy
+msgid "{core} needs OpenGL, and can only run one console at a time."
+msgstr "{core} needs OpenGL, and can only run one console at a time."
 
 #: src/core.rs
 #, fuzzy
@@ -2252,6 +2262,11 @@ msgstr "Hold {back} to end test"
 msgid "Input Test"
 msgstr "Input Test"
 
+#: src/menu.rs src/qt.rs
+#, fuzzy
+msgid "READY"
+msgstr "READY"
+
 #: src/menu.rs
 #, fuzzy
 msgid "drop"
@@ -2372,7 +2387,7 @@ msgstr "Receiving files: {part}%"
 msgid "Emulator core missing"
 msgstr "Emulator core missing"
 
-#: src/netplay/lobby.rs src/qt.cpp
+#: src/netplay/lobby.rs src/qt/netplay.rs src/qt.cpp
 #, fuzzy
 msgid "Ready"
 msgstr "Ready"
@@ -2821,13 +2836,23 @@ msgstr "No entries"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Update & Launch"
-msgstr "Update & Launch"
+msgid "Launch (Netplay)"
+msgstr "Launch (Netplay)"
 
 #: src/qt/game_page.rs src/qt/saves.rs src/qt.cpp
 #, fuzzy
 msgid "Launch"
 msgstr "Launch"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Update & Launch (Netplay)"
+msgstr "Update & Launch (Netplay)"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Update & Launch"
+msgstr "Update & Launch"
 
 #: src/qt/game_page.rs src/qt.cpp
 #, fuzzy
@@ -3044,7 +3069,7 @@ msgstr "Select a core"
 msgid "Installed"
 msgstr "Installed"
 
-#: src/qt/game_page.rs src/qt/hacks.rs
+#: src/qt/game_page.rs src/qt/hacks.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Download"
 msgstr "Download"
@@ -3505,8 +3530,8 @@ msgstr "Colours, sounds, pause menu"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Username and colour"
-msgstr "Username and colour"
+msgid "Username, colour, stress test"
+msgstr "Username, colour, stress test"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3623,6 +3648,31 @@ msgstr "Volume of each sound"
 msgid "What opens it during play"
 msgstr "What opens it during play"
 
+#: src/qt/home.rs
+#, fuzzy
+msgid "Screen orientation"
+msgstr "Screen orientation"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Landscape"
+msgstr "Landscape"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Portrait"
+msgstr "Portrait"
+
+#: src/qt/home.rs src/setup.rs
+#, fuzzy
+msgid "Automatic"
+msgstr "Automatic"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "For the menus and all games"
+msgstr "For the menus and all games"
+
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Cache is empty"
@@ -3677,6 +3727,21 @@ msgstr "Colour"
 #, fuzzy
 msgid "Shown to other players. Select to restore the default."
 msgstr "Shown to other players. Select to restore the default."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Stress-test"
+msgstr "Stress-test"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Unavailable during netplay"
+msgstr "Unavailable during netplay"
+
+#: src/qt/home.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Emulate the load of netplay on this device"
+msgstr "Emulate the load of netplay on this device"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3780,6 +3845,16 @@ msgstr "Set"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Folder name is not valid UTF-8."
+msgstr "Folder name is not valid UTF-8."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Waiting for Android"
+msgstr "Waiting for Android"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Library: server cache"
 msgstr "Library: server cache"
 
@@ -3842,6 +3917,22 @@ msgstr "Up"
 #, fuzzy
 msgid "Top level"
 msgstr "Top level"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid ""
+"{folder}\n"
+"\n"
+"Android does not let rfe read this folder yet. Turn on access to files for rfe in Android's settings, then come back."
+msgstr ""
+"{folder}\n"
+"\n"
+"Android does not let rfe read this folder yet. Turn on access to files for rfe in Android's settings, then come back."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Open Android's settings"
+msgstr "Open Android's settings"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3945,8 +4036,8 @@ msgstr "Calculating disk usage"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Folder name is not valid UTF-8."
-msgstr "Folder name is not valid UTF-8."
+msgid "Android did not permit it."
+msgstr "Android did not permit it."
 
 #: src/qt/inspect.rs
 #, fuzzy
@@ -4120,23 +4211,23 @@ msgstr "Similar name"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Local network, Tailscale or internet"
-msgstr "Local network, Tailscale or internet"
+msgid "Online and LAN play"
+msgstr "Online and LAN play"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Same, usually with less delay"
-msgstr "Same, usually with less delay"
+msgid "Online and LAN play, usually with less delay"
+msgstr "Online and LAN play, usually with less delay"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "No router needed. Wi-Fi leaves its current network."
-msgstr "No router needed. Wi-Fi leaves its current network."
+msgid "No router needed. VPNs (such as Tailscale) may cause connection issues."
+msgstr "No router needed. VPNs (such as Tailscale) may cause connection issues."
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Cable to an Android device"
-msgstr "Cable to an Android device"
+msgid "Lowest latency (good for e.g. DS Wireless Emulation)"
+msgstr "Lowest latency (good for e.g. DS Wireless Emulation)"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4160,8 +4251,63 @@ msgstr "Join another device"
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Stress-test..."
+msgstr "Stress-test..."
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Username: {name}"
 msgstr "Username: {name}"
+
+#: src/qt/netplay.rs src/stress.rs
+#, fuzzy
+msgid "Stress test"
+msgstr "Stress test"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Netplay is unavailable while this is on"
+msgstr "Netplay is unavailable while this is on"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Consoles"
+msgstr "Consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu"
+msgstr "Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Perpetual rollback"
+msgstr "Perpetual rollback"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Input counts for this many frames ago, and all frames since are emulated again"
+msgstr "Input counts for this many frames ago, and all frames since are emulated again"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Perpetual delay"
+msgstr "Perpetual delay"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Input arrives this much later. No extra work for the device"
+msgstr "Input arrives this much later. No extra work for the device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulates the load of netplay, without other players"
+msgstr "Emulates the load of netplay, without other players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Stress-testing..."
+msgstr "Stress-testing..."
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4282,6 +4428,81 @@ msgstr "Not an address."
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Hosting ends for everyone. Host again afterwards."
+msgstr "Hosting ends for everyone. Host again afterwards."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Join again manually afterwards."
+msgstr "Join again manually afterwards."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Yes"
+msgstr "Yes"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "No"
+msgstr "No"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Try the download while connected"
+msgstr "Try the download while connected"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Wi-Fi Direct may obstruct this download. Disconnect from server?"
+msgstr "Wi-Fi Direct may obstruct this download. Disconnect from server?"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Disconnecting..."
+msgstr "Disconnecting..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "With this protocol each device has a console of its own."
+msgstr "With this protocol each device has a console of its own."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Saved data: {player}"
+msgstr "Saved data: {player}"
+
+#: src/qt/netplay.rs src/qt.rs
+#, fuzzy
+msgid "Console {n}"
+msgstr "Console {n}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Selecting a console"
+msgstr "Selecting a console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "For all gamepads of this device. Press back twice to leave."
+msgstr "For all gamepads of this device. Press back twice to leave."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "For all gamepads of this device. Hold back to leave."
+msgstr "For all gamepads of this device. Hold back to leave."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "For all gamepads of this device"
+msgstr "For all gamepads of this device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select a Console"
+msgstr "Select a Console"
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Hosting..."
 msgstr "Hosting..."
 
@@ -4399,11 +4620,6 @@ msgstr "Every device runs all consoles"
 #, fuzzy
 msgid "Every device runs the same console"
 msgstr "Every device runs the same console"
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "Consoles"
-msgstr "Consoles"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4542,6 +4758,11 @@ msgstr "Resume"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "The one with input, picture and sound"
+msgstr "The one with input, picture and sound"
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Save State"
 msgstr "Save State"
 
@@ -4638,8 +4859,18 @@ msgstr "Disc streaming: server connection lost"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "The game goes on."
+msgstr "The game goes on."
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Paused"
 msgstr "Paused"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "{n} of {count}"
+msgstr "{n} of {count}"
 
 #: src/qt/pause.rs src/qt/saves.rs
 #, fuzzy
@@ -5770,11 +6001,6 @@ msgstr "cannot use the OpenGL context"
 
 #: src/qt.rs
 #, fuzzy
-msgid "READY"
-msgstr "READY"
-
-#: src/qt.rs
-#, fuzzy
 msgid "leave"
 msgstr "leave"
 
@@ -5847,6 +6073,26 @@ msgstr "Press any button to join. {back}: back to the game."
 #, fuzzy
 msgid "Press any button to join. Hold {back}: back to the game."
 msgstr "Press any button to join. Hold {back}: back to the game."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Press {back} twice to select a console."
+msgstr "Press any button to join. Press {back} twice to select a console."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Hold {back} to select a console."
+msgstr "Press any button to join. Hold {back} to select a console."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Press {back} twice to leave."
+msgstr "Press any button to join. Press {back} twice to leave."
+
+#: src/qt.rs
+#, fuzzy
+msgid "Press any button to join. Hold {back} to leave."
+msgstr "Press any button to join. Hold {back} to leave."
 
 #: src/qt.rs
 #, fuzzy
@@ -6055,11 +6301,6 @@ msgstr "At least one way to open the pause menu must stay on."
 
 #: src/setup.rs
 #, fuzzy
-msgid "Automatic"
-msgstr "Automatic"
-
-#: src/setup.rs
-#, fuzzy
 msgid "Controller"
 msgstr "Controller"
 
@@ -6207,6 +6448,43 @@ msgstr "texture {name} not found"
 #, fuzzy
 msgid "cannot render to a {width}x{height} texture"
 msgstr "cannot render to a {width}x{height} texture"
+
+#: src/stress.rs
+#, fuzzy
+msgid "{core} does not support rollback."
+msgstr "{core} does not support rollback."
+
+#: src/stress.rs
+#, fuzzy
+msgid "{core}: at most {n} frames of rollback"
+msgstr "{core}: at most {n} frames of rollback"
+
+#: src/stress.rs
+#, fuzzy
+msgid "Streamed games can only run on one console. Change this in the stress test's settings."
+msgstr "Streamed games can only run on one console. Change this in the stress test's settings."
+
+#: src/stress.rs
+#, fuzzy
+msgid "{n} frame"
+msgid_plural "{n} frames"
+msgstr[0] "{n} frame"
+msgstr[1] "{n} frames"
+
+#: src/stress.rs
+#, fuzzy
+msgid "Consoles: {n}"
+msgstr "Consoles: {n}"
+
+#: src/stress.rs
+#, fuzzy
+msgid "Rollback: {frames}"
+msgstr "Rollback: {frames}"
+
+#: src/stress.rs
+#, fuzzy
+msgid "Delay: {frames}"
+msgstr "Delay: {frames}"
 
 #: src/tree.rs
 #, fuzzy

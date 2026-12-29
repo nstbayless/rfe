@@ -79,6 +79,37 @@ pub struct Pressed {
     pub colour: [u8; 3],
 }
 
+/// What a button is called that is pressed
+struct Label {
+    port: usize,
+    /// Its middle on the pad's drawing
+    at: Point,
+    text: String,
+    colour: [u8; 3],
+}
+
+/// Half the size of a sign such as a triangle on a label, for 1080 lines
+const SIGN: f64 = 9.0;
+
+/// Something with the opposite hue, bright enough for the dark ground around a button too. White has none.
+fn opposite(colour: [u8; 3]) -> [u8; 3] {
+    let (most, least) = (colour.into_iter().max().unwrap_or(0) as f64, colour.into_iter().min().unwrap_or(0) as f64);
+    if most - least < 30.0 {
+        return [255; 3];
+    }
+    colour.map(|c| (255.0 * (0.3 + 0.7 * (most - c as f64) / (most - least))) as u8)
+}
+
+/// What is written on a button, if it is one: nothing on the ways of a cross or a stick
+fn written(target: usize, name: &str) -> Option<String> {
+    match target {
+        // The N64's four, which are buttons
+        20..=23 if name.strip_prefix("C ").is_some_and(|way| crate::setup::WAYS.contains(&way)) => Some("C".into()),
+        4..=7 | 16..=23 | usize::MAX => None,
+        _ => Some(name.to_uppercase()),
+    }
+}
+
 /// How wide the column is of a port that takes a multitap first
 const NEXT: f64 = 0.5;
 
@@ -105,6 +136,15 @@ pub struct Cell {
     pub port: usize,
     /// Which one of how many in this port
     pub place: (usize, usize),
+    /// Something is shown in place of what they hold.
+    pub covered: bool,
+}
+
+/// A gamepad at another device, among those in its port
+pub struct Far {
+    pub port: usize,
+    /// As in `Cell`
+    pub place: (usize, usize),
 }
 
 pub struct Stage {
@@ -114,9 +154,11 @@ pub struct Stage {
     /// The last port is not there yet.
     next: bool,
     pub cells: Vec<Cell>,
+    pub far: Vec<Far>,
     /// What is pressed, and what of the pads that lights up, in which colour. None: no part in particular
     pressed: Vec<Pressed>,
     lights: Vec<(usize, Option<BezPath>, Color)>,
+    labels: Vec<Label>,
     /// Scaled ones
     pictures: Pictures,
 }
@@ -126,12 +168,12 @@ type Pictures = HashMap<(&'static str, u32), ImageData>;
 impl Stage {
     /// `drawings`: the SVG of what is in each port. `before`: the last one, whose pictures are
     /// taken over.
-    pub fn new(drawings: &[&str], sockets: Vec<Socket>, next: bool, cells: Vec<Cell>, before: Option<Stage>) -> Stage {
+    pub fn new(drawings: &[&str], sockets: Vec<Socket>, next: bool, cells: Vec<Cell>, far: Vec<Far>, before: Option<Stage>) -> Stage {
         let ports = drawings.iter().map(|svg| {
             let (path, width, height) = parse(svg);
             Outline { path, spots: spots(svg), size: (width, height) }
         }).collect();
-        Stage { ports, sockets, next, cells, pressed: Vec::new(), lights: Vec::new(), pictures: before.map(|s| s.pictures).unwrap_or_default() }
+        Stage { ports, sockets, next, cells, far, pressed: Vec::new(), lights: Vec::new(), labels: Vec::new(), pictures: before.map(|s| s.pictures).unwrap_or_default() }
     }
 
     /// Which of the players' colours each of `cells` has: that of the port, or where several share one,
@@ -153,6 +195,7 @@ impl Stage {
             return false;
         }
         self.lights.clear();
+        self.labels.clear();
         for (i, one) in pressed.iter().enumerate() {
             let same = |p: &&Pressed| (p.port, p.target) == (one.port, one.target);
             if pressed[..i].iter().any(|p| same(&p)) {
@@ -162,7 +205,17 @@ impl Stage {
             let all: Vec<_> = pressed.iter().filter(same).map(|p| p.colour).collect();
             let [r, g, b] = [0, 1, 2].map(|c| (all.iter().map(|a| a[c] as usize).sum::<usize>() / all.len()) as u8);
             let Some(outline) = self.ports.get(one.port) else { continue };
-            let shapes = outline.lit(one.target, &one.names);
+            let (shapes, name) = outline.lit(one.target, &one.names);
+            let name = name.or(one.names.first());
+            let text = one.names.iter().find_map(|n| written(one.target, n).filter(|t| t == "C")).or_else(|| written(one.target, name?));
+            if let Some(text) = text {
+                let at = shapes.first().map_or_else(|| {
+                    // Below each other if no part of the pad is theirs
+                    let above = self.lights.iter().filter(|l| l.0 == one.port && l.1.is_none()).count();
+                    Point::new(outline.size.0 / 2.0, outline.size.1 * (0.5 + 0.12 * above as f64))
+                }, |s| s.bounding_box().center());
+                self.labels.push(Label { port: one.port, at, text, colour: opposite([r, g, b]) });
+            }
             let colour = Color::from_rgb8(r, g, b);
             if shapes.is_empty() {
                 self.lights.push((one.port, None, colour));
@@ -176,7 +229,7 @@ impl Stage {
     /// The left edge of a port's column and its width, in parts of the window's width.
     pub fn column(&self, port: usize, (width, height): (u32, u32)) -> (f64, f64) {
         let n = self.ports.len() as f64 - if self.next { 1.0 - NEXT } else { 0.0 };
-        let column = (1.0 / n).min(0.6 * height as f64 / width as f64);
+        let column = (1.0 / n).min(0.6 * crate::menu::unit((width, height)) / width as f64);
         let part = if self.is_next(port) { NEXT } else { 1.0 };
         ((1.0 - column * n) / 2.0 + column * port as f64, column * part)
     }
@@ -187,29 +240,47 @@ impl Stage {
 
     /// The same for a player's part of it.
     pub fn cell(&self, cell: &Cell, size: (u32, u32)) -> (f64, f64) {
-        let (left, width) = self.column(cell.port, size);
-        let width = width / cell.place.1 as f64;
-        (left + width * cell.place.0 as f64, width)
+        self.part(cell.port, cell.place, size)
+    }
+
+    pub fn part(&self, port: usize, place: (usize, usize), size: (u32, u32)) -> (f64, f64) {
+        let (left, width) = self.column(port, size);
+        let width = width / place.1 as f64;
+        (left + width * place.0 as f64, width)
+    }
+
+    /// From a pad's drawing to where it is in the window
+    fn drawn_at(&self, port: usize, size: (u32, u32)) -> Affine {
+        let (width, height) = (size.0 as f64, size.1 as f64);
+        let (left, column) = self.column(port, size);
+        let outline = &self.ports[port];
+        let scale = (column * width * 0.78 / outline.size.0).min(PADS.1 * height / outline.size.1);
+        // An unused one hangs lower.
+        let drop = if self.is_used(port) || self.sockets.is_empty() { 0.0 } else { 0.035 * height };
+        let top = PADS.0 * height + drop + (PADS.1 * height - outline.size.1 * scale) / 2.0;
+        Affine::translate(((left + column / 2.0) * width - outline.size.0 * scale / 2.0, top)) * Affine::scale(scale)
+    }
+
+    /// What to write over the pads: the middle of it, the text and its colour. Signs are drawn by `paint`.
+    pub fn labels(&self, size: (u32, u32)) -> Vec<(Point, &str, [u8; 3])> {
+        self.labels.iter().filter(|l| sign(&l.text, Point::ZERO, 1.0).is_none()).map(|l| (self.drawn_at(l.port, size) * l.at, l.text.as_str(), l.colour)).collect()
+    }
+
+    pub fn is_used(&self, port: usize) -> bool {
+        self.cells.iter().any(|c| c.port == port) || self.far.iter().any(|f| f.port == port)
     }
 
     pub fn paint(&mut self, scene: &mut impl PaintScene, size: (u32, u32)) {
         let (width, height) = (size.0 as f64, size.1 as f64);
         // As if drawn for a full screen of 1080 lines
-        let unit = height / 1080.0;
+        let unit = crate::menu::unit(size) / 1080.0;
         let count = self.ports.len();
-        let cables = !self.sockets.is_empty();
-        let plugs = self.paint_sockets(scene, width, height);
+        let plugs = self.paint_sockets(scene, width, height, unit);
         for port in 0..count {
-            let used = self.cells.iter().any(|c| c.port == port);
+            let used = self.is_used(port);
             let colour = Color::WHITE.with_alpha(if used { 1.0 } else { 0.4 });
-            let (left, column) = self.column(port, size);
-            let middle = (left + column / 2.0) * width;
             let outline = &self.ports[port];
-            let scale = (column * width * 0.78 / outline.size.0).min(PADS.1 * height / outline.size.1);
-            // An unused one hangs lower.
-            let drop = if used || !cables { 0.0 } else { 0.035 * height };
-            let top = PADS.0 * height + drop + (PADS.1 * height - outline.size.1 * scale) / 2.0;
-            let place = Affine::translate((middle - outline.size.0 * scale / 2.0, top)) * Affine::scale(scale);
+            let place = self.drawn_at(port, size);
             let pen = Stroke::new(2.0 * unit).with_caps(Cap::Round).with_join(Join::Round);
             let whole = self.lights.iter().find(|l| l.0 == port && l.1.is_none()).map(|l| l.2);
             // Its own colour is that of the background too.
@@ -232,14 +303,26 @@ impl Stage {
                 continue;
             }
             stroke(&pen, &plug(socket, unit));
-            let end = Point::new(middle, top + outline.top_middle() * scale);
+            let end = place * Point::new(outline.size.0 / 2.0, outline.top_middle());
             let fall = end.y - socket.y;
             let mut cable = BezPath::new();
             cable.move_to(socket);
             cable.curve_to((socket.x, socket.y + fall * 0.62), (end.x, end.y - fall * 0.7), end.into());
             stroke(&pen, &cable);
         }
-        let cells: Vec<_> = self.cells.iter().map(|c| (self.cell(c, size), c.host.model.picture(), c.host.bus, c.host.steams)).collect();
+        for l in &self.labels {
+            let Some(shape) = sign(&l.text, self.drawn_at(l.port, size) * l.at, SIGN * unit) else { continue };
+            let [r, g, b] = l.colour;
+            for (thick, colour) in [(6.0, Color::BLACK), (3.0, Color::from_rgb8(r, g, b))] {
+                scene.stroke(&Stroke::new(thick * unit).with_join(Join::Miter), Affine::IDENTITY, colour, None, &shape, Default::default());
+            }
+        }
+        for far in &self.far {
+            let (left, cell) = self.part(far.port, far.place, size);
+            let side = (HOSTS.1 * height * 0.8).min(cell * width * 0.7);
+            radiate(scene, Point::new((left + cell / 2.0) * width, (HOSTS.0 + 0.01) * height), side);
+        }
+        let cells: Vec<_> = self.cells.iter().filter(|c| !c.covered).map(|c| (self.cell(c, size), c.host.model.picture(), c.host.bus, c.host.steams)).collect();
         for ((left, cell), picture, bus, steams) in cells {
             let middle = (left + cell / 2.0) * width;
             let area = Rect::from_center_size((middle, (HOSTS.0 + HOSTS.1 / 2.0) * height), (cell * width * 0.85, HOSTS.1 * height));
@@ -258,6 +341,35 @@ impl Stage {
                 draw(&mut self.pictures, scene, sign, Rect::from_center_size((middle - cell * width * 0.4, y * height), (side, side)), tint);
             }
         }
+    }
+}
+
+/// The PlayStation's, which not every font has. `half`: of its size
+fn sign(name: &str, at: Point, half: f64) -> Option<BezPath> {
+    let around = |points: &[(f64, f64)]| polygon(&points.iter().map(|p| at + Vec2::new(p.0, p.1) * half).collect::<Vec<_>>());
+    Some(match name {
+        "TRIANGLE" => around(&[(0.0, -1.0), (1.1, 0.85), (-1.1, 0.85)]),
+        "SQUARE" => around(&[(-0.9, -0.9), (0.9, -0.9), (0.9, 0.9), (-0.9, 0.9)]),
+        "CIRCLE" => Circle::new(at, half).to_path(0.1),
+        "CROSS" => {
+            let mut both = Line::new(at - Vec2::new(half, half), at + Vec2::new(half, half)).to_path(0.1);
+            both.extend(Line::new(at + Vec2::new(half, -half), at + Vec2::new(-half, half)).to_path(0.1));
+            both
+        }
+        _ => return None,
+    })
+}
+
+/// Something that sends: a dot with parts of circles above it. `top`: the middle of its upper edge
+fn radiate(scene: &mut impl PaintScene, top: Point, side: f64) {
+    let dot = top + (0.0, side * 0.86);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &Circle::new(dot, side * 0.09), Default::default());
+    let pen = Stroke::new(side * 0.075).with_caps(Cap::Round);
+    for ring in 1..=3 {
+        let radius = side * (0.05 + 0.25 * ring as f64);
+        // From the upper left to the upper right
+        let arc = kurbo::Arc::new(dot, (radius, radius), -0.75 * std::f64::consts::PI, 0.5 * std::f64::consts::PI, 0.0);
+        scene.stroke(&pen, Affine::IDENTITY, Color::WHITE, None, &arc.to_path(0.1), Default::default());
     }
 }
 
@@ -301,8 +413,7 @@ fn plug(at: Point, unit: f64) -> BezPath {
 
 impl Stage {
     /// The console's sockets with the adapters in them. Returns where each port's plug goes.
-    fn paint_sockets(&self, scene: &mut impl PaintScene, width: f64, height: f64) -> Vec<(usize, Point)> {
-        let unit = height / 1080.0;
+    fn paint_sockets(&self, scene: &mut impl PaintScene, width: f64, height: f64, unit: f64) -> Vec<(usize, Point)> {
         // In sockets' widths; adapters stand apart.
         const APART: f64 = 0.35;
         let part = |s: &Socket| s.players.len().max(1) as f64 + if s.adapter { APART } else { 0.0 };
@@ -376,8 +487,8 @@ impl Outline {
         Some(polygon(&cut(&cut(&points, middle, to + aside), middle, to - aside)))
     }
 
-    /// What lights up for a target (see `input::TARGETS`)
-    fn lit(&self, target: usize, names: &[String]) -> Vec<BezPath> {
+    /// What lights up for a target (see `input::TARGETS`), and by which of the names it was found
+    fn lit<'a>(&self, target: usize, names: &'a [String]) -> (Vec<BezPath>, Option<&'a String>) {
         for name in names {
             let found: Vec<BezPath> = self.spots.iter().filter(|s| s.name.eq_ignore_ascii_case(name)).filter_map(|s| {
                 let at = Point::new(*s.at.first()?, *s.at.get(1)?);
@@ -388,7 +499,7 @@ impl Outline {
                 Some(Rect::from_center_size(at, (width, height)).to_rounded_rect(width.min(height) / 2.0).to_path(0.1))
             }).collect();
             if !found.is_empty() {
-                return found;
+                return (found, Some(name));
             }
         }
         let (what, way) = match target {
@@ -396,9 +507,9 @@ impl Outline {
             6 | 7 => ("ways", target - 6),
             16..=19 => ("stick", target - 16),
             20..=23 => ("right", target - 20),
-            _ => return Vec::new(),
+            _ => return (Vec::new(), None),
         };
-        self.spots.iter().find(|s| s.name == what).and_then(|s| self.way(s, way)).into_iter().collect()
+        (self.spots.iter().find(|s| s.name == what).and_then(|s| self.way(s, way)).into_iter().collect(), None)
     }
 
     /// Where a vertical line through the middle first meets the outline: the cable goes there.
@@ -476,7 +587,7 @@ mod tests {
             for spot in &pad.spots {
                 let shapes = match spot.name.as_str() {
                     "ways" | "stick" | "right" => (0..4).map(|w| pad.way(spot, w).unwrap_or_else(|| panic!("{name}: {} {w}", spot.name))).collect(),
-                    other => pad.lit(usize::MAX, &[other.to_string()]),
+                    other => pad.lit(usize::MAX, &[other.to_string()]).0,
                 };
                 assert!(!shapes.is_empty(), "{name}: {}", spot.name);
                 for (i, shape) in shapes.iter().enumerate() {
@@ -498,18 +609,20 @@ mod tests {
     #[test]
     fn directions() {
         let nes = pad("nes");
-        let of = |target| nes.lit(target, &[])[0].bounding_box().center();
+        let of = |target| nes.lit(target, &[]).0[0].bounding_box().center();
         let (up, down, left, right) = (of(4), of(5), of(6), of(7));
         assert!(up.y < left.y && left.y < down.y && left.x < up.x && up.x < right.x, "{up:?} {down:?} {left:?} {right:?}");
-        assert!(nes.lit(12, &["L2".into()]).is_empty());
+        assert!(nes.lit(12, &["L2".into()]).0.is_empty());
         // The Wii Remote's is turned with it.
-        let up = pad("wii").lit(4, &[])[0].bounding_box().center();
+        let up = pad("wii").lit(4, &[]).0[0].bounding_box().center();
         assert!(up.x > 168.0 && up.y < 32.0, "{up:?}");
     }
 
     #[test]
     fn mixed_colours() {
-        let mut stage = Stage::new(&[include_str!("../assets/gamepads/emulated/nes.svg")], Vec::new(), false, Vec::new(), None);
+        let mut stage = Stage::new(&[include_str!("../assets/gamepads/emulated/nes.svg")], Vec::new(), false, Vec::new(), Vec::new(), None);
+        assert_eq!(opposite([0, 0, 255]), [255, 255, 76]);
+        assert_eq!((written(8, "Select"), written(20, "C left"), written(20, "C stick left"), written(6, "D-pad left")), (Some("SELECT".into()), Some("C".into()), None, None));
         let a = |colour| Pressed { port: 0, target: 8, names: vec!["A".into()], colour };
         assert!(stage.light(vec![a([200, 0, 0]), a([0, 0, 100])]) && !stage.light(vec![a([200, 0, 0]), a([0, 0, 100])]));
         assert!(stage.lights.len() == 1 && stage.lights[0].1.is_some() && stage.lights[0].2 == Color::from_rgb8(100, 0, 50));

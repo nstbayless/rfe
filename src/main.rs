@@ -54,6 +54,8 @@ mod setup;
 mod shader;
 mod stage;
 mod stream;
+mod stress;
+mod touchpad;
 mod tree;
 mod ui;
 mod video;

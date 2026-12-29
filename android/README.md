@@ -48,12 +48,43 @@ classes here, and packs and signs them with the SDK's tools.
 - Its files are in its data folder: `files/config/rfe` (settings, cores, saves), `files/cache/rfe`
   and `files/data/rfe`.
 
+## Which way up
+
+The menus are as the device is held, unless Android's auto-rotate is off, and are laid out anew for an
+upright screen (`menu::unit`). A game whose picture is wider than high turns the screen on its side, and
+over with the device even if auto-rotate is off; others stay as the menus are (`turn` in RfeActivity).
+Devices with a second screen follow only Android's own settings, as the AYN Thor is always held the same.
+
+Settings > User Interface > Screen orientation keeps it one way for all of these. RfeActivity keeps that itself, so
+that a game begins the right way up.
+
+## Games folders on the device
+
+"Add a folder" opens Android's own picker (Folders.java). What that gives can only be read through Android, but rfe and
+the cores need files, so the folder's path is found from it. Reading there takes the permission "All files access"
+(up to Android 10 "storage"), which rfe asks for after the first folder. Folders in the cloud or in other apps have no
+path and are refused. Where Android has no picker, rfe's own is used.
+
+## Buttons on the screen
+
+Without a gamepad and without a keyboard that has letters, there is a gamepad on the touch screen
+(src/touchpad.rs): below everything if the screen is upright, else on both sides. In the menus it has
+only what those use; in a game it has the buttons of the emulated pad, about where they are on it, and
+one for the pause menu. The rest of rfe takes it for a gamepad like any (`Kind::Touch`), as src/android.rs
+attaches a virtual one to SDL. A gamepad or a keyboard that is connected later replaces it: then the
+pause menu opens, and Gamepads there lets the player join with that.
+To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::show_all -- --ignored`
+
 ## Two screens
 
 If Android has a display for presentations, as the AYN Thor's lower screen is, RfeActivity shows a
 surface there, and rfe draws on it with the same OpenGL context. DS and 3DS games, whose cores put
 one screen above the other, are split: the upper screen on the main display, the lower one on the
 second, where touches are the stylus. Other games leave it black.
+
+AYN's Android covers both screens with noise against burn-in when for 30 s nothing was drawn with more than 15 pictures
+per second. The menus draw only what changes, so on these devices a still one is drawn again for a moment every 15 s, for
+up to 10 minutes (`keep_uncovered` in src/android.rs). `RFE_AYN=1` does so elsewhere.
 
 In the emulator a second display can be had with
 
@@ -62,6 +93,9 @@ In the emulator a second display can be had with
 and touched with `adb shell input -d 2 tap X Y`.
 
 ## Netplay
-- Wi-Fi Direct: the host opens a group (WifiP2pManager, permission "nearby devices", up to Android 12 "location"). Others join with Android 10 or
-  newer: Android itself lists the hosts and asks. Only the socket of netplay goes through that network (Near.java), so downloads still work.
-- Direct USB: the PC is the host, and the phone its accessory (Android Open Accessory). Not tried on a real phone yet.
+- Wi-Fi Direct: the host opens a group (WifiP2pManager, permission "nearby devices", up to Android 12 "location"), and calls its network after what
+  Wi-Fi Direct calls the device. Others with Android 10 or newer see that name and join the group (`meet` in Near.java). It is a local network to
+  Android, so this also works beside a VPN such as Tailscale. A PC's network is not a real group: Android itself lists those and asks (`join`), only the
+  socket of netplay goes through it, so downloads still work, and Android forbids that while there is a VPN that cannot be bypassed. rfe says so then.
+- Direct USB: for USB, one device is always the host and the other its accessory (Android Open Accessory); a PC is always the first. Which of them
+  hosts the game does not depend on that: `cable` in near/android.rs is the same for `host` and `join`.

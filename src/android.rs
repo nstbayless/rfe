@@ -7,9 +7,11 @@
 //! process of its own; and processes that only help rfe (`program`
 //! in cores.rs) run librfe_helper.so, a little program that loads this library.
 use crate::qt::ZqEvents;
+use crate::touchpad::{Face, Touchpad};
+use crate::video::Layer;
 use sdl3_sys::everything as sys;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -306,10 +308,71 @@ fn call_activity(method: &str, arrays: &[&[String]]) -> Result<(), String> {
     result
 }
 
+/// Whether the activity would have buttons on the screen, unless there is a gamepad
+fn wants_touchpad() -> bool {
+    use jni::objects::JObject;
+    let Ok(mut env) = (unsafe { jni::JNIEnv::from_raw(sys::SDL_GetAndroidJNIEnv().cast()) }) else { return false };
+    let activity = unsafe { JObject::from_raw(sys::SDL_GetAndroidActivity().cast()) };
+    let wants = env.call_method(&activity, "wantsTouchpad", "()Z", &[]).and_then(|v| v.z());
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    let _ = env.delete_local_ref(activity);
+    wants.unwrap_or(false)
+}
+
 /// Asks Near.java, from any thread.
 pub fn ask_near(what: &[&str]) -> Result<String, String> {
+    ask_activity("near", what)
+}
+
+/// How the user wants the screen: "landscape", "portrait" or "" for as it is held. `to`: from now on
+pub fn orientation(to: Option<&str>) -> Result<String, String> {
+    ask_activity("orientation", to.as_slice())
+}
+
+pub enum Chosen {
+    Folder(PathBuf),
+    Nothing,
+    /// This Android has no picker, as some TVs.
+    NoPicker,
+}
+
+/// Android's own picker. It waits for the user, so not in the window's thread.
+pub fn choose_folder(stop: &std::sync::atomic::AtomicBool) -> Result<Chosen, String> {
+    match ask_folders("choose", stop)?.as_str() {
+        "" => Ok(Chosen::Nothing),
+        "!none" => Ok(Chosen::NoPicker),
+        "!elsewhere" => Err(t!("rfe can only use folders in the device's own storage, on an SD card or on a USB drive.").into()),
+        path => Ok(Chosen::Folder(path.into())),
+    }
+}
+
+/// Does Android let rfe read folders outside its own?
+pub fn may_read_folders() -> bool {
+    ask_activity("folders", &["allowed"]).is_ok_and(|a| a == "yes")
+}
+
+/// Shows Android's question for that, and waits. True: rfe may now.
+pub fn ask_to_read_folders(stop: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
+    ask_folders("allow", stop)?;
+    Ok(may_read_folders())
+}
+
+fn ask_folders(what: &str, stop: &std::sync::atomic::AtomicBool) -> Result<String, String> {
+    let mut answer = ask_activity("folders", &[what])?;
+    while answer == "wait" && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+        answer = ask_activity("folders", &["answer"])?;
+    }
+    Ok(answer)
+}
+
+/// Calls a method of the activity that takes an array of strings and returns one, from any thread.
+fn ask_activity(method: &str, what: &[&str]) -> Result<String, String> {
     use jni::objects::{JObject, JString, JValue};
-    let failed = |e: jni::errors::Error| format!("near: {e}");
+    let failed = |e: jni::errors::Error| format!("{method}: {e}");
     let mut env = unsafe { jni::JNIEnv::from_raw(sys::SDL_GetAndroidJNIEnv().cast()) }.map_err(failed)?;
     let activity = unsafe { JObject::from_raw(sys::SDL_GetAndroidActivity().cast()) };
     let result = env.with_local_frame(16, |env| {
@@ -318,7 +381,7 @@ pub fn ask_near(what: &[&str]) -> Result<String, String> {
             let s = env.new_string(s)?;
             env.set_object_array_element(&array, i as i32, &s)?;
         }
-        let answer = env.call_method(&activity, "near", "([Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&array)])?.l()?;
+        let answer = env.call_method(&activity, method, "([Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&array)])?.l()?;
         let answer = JString::from(answer);
         let text: String = env.get_string(&answer)?.into();
         Ok(text)
@@ -347,6 +410,9 @@ enum MenuInput {
     Type,
     Erase,
     Release,
+    Wheel,
+    PageUp,
+    PageDown,
 }
 
 /// Qt's number for a key, which rfe keeps in its layouts (input.rs: KEYS). 0: none
@@ -382,13 +448,96 @@ struct Painter {
     program: glow::Program,
     texture: glow::Texture,
     size: (u32, u32),
+    /// Those of the buttons on the screen, by their ids
+    buttons: HashMap<u64, glow::Texture>,
 }
+
+/// The gamepad on the screen, which SDL takes for a real one
+struct Touch {
+    id: sys::SDL_JoystickID,
+    joystick: *mut sys::SDL_Joystick,
+    pad: Touchpad,
+    /// What of it is on the screen in the menus: the pictures and where they are
+    shown: Vec<(u64, (i32, i32))>,
+}
+
+/// The numbers of the buttons that src/mappings.rs (`TOUCH`) has for the first targets; the triggers are none.
+const BUTTONS: [Option<sys::SDL_GamepadButton>; 16] = [
+    Some(sys::SDL_GAMEPAD_BUTTON_SOUTH), Some(sys::SDL_GAMEPAD_BUTTON_WEST), Some(sys::SDL_GAMEPAD_BUTTON_BACK), Some(sys::SDL_GAMEPAD_BUTTON_START),
+    Some(sys::SDL_GAMEPAD_BUTTON_DPAD_UP), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_DOWN), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_LEFT), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+    Some(sys::SDL_GAMEPAD_BUTTON_EAST), Some(sys::SDL_GAMEPAD_BUTTON_NORTH), Some(sys::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), Some(sys::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    None, None, Some(sys::SDL_GAMEPAD_BUTTON_LEFT_STICK), Some(sys::SDL_GAMEPAD_BUTTON_RIGHT_STICK),
+];
+
+impl Touch {
+    fn attach() -> Option<Touch> {
+        let desc = sys::SDL_VirtualJoystickDesc {
+            r#type: sys::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16, vendor_id: crate::touchpad::IDS.0, product_id: crate::touchpad::IDS.1, naxes: 6, nbuttons: 15,
+            name: c"Touch screen".as_ptr(), ..Default::default()
+        };
+        let id = unsafe { sys::SDL_AttachVirtualJoystick(&desc) };
+        let joystick = if id.0 == 0 { std::ptr::null_mut() } else { unsafe { sys::SDL_OpenJoystick(id) } };
+        if joystick.is_null() {
+            eprintln!("rfe: no buttons on the screen: {}", sdl_error());
+            return None;
+        }
+        let mut touch = Touch { id, joystick, pad: Touchpad::new(), shown: Vec::new() };
+        touch.press();
+        Some(touch)
+    }
+
+    /// SDL ends them all when the last of rfe that uses gamepads does.
+    fn is_there(&self) -> bool {
+        unsafe { sys::SDL_GetJoystickFromID(self.id) == self.joystick }
+    }
+
+    fn detach(self) {
+        if self.is_there() {
+            unsafe {
+                sys::SDL_CloseJoystick(self.joystick);
+                sys::SDL_DetachVirtualJoystick(self.id);
+            }
+        }
+    }
+
+    /// Tells SDL what the fingers press.
+    fn press(&mut self) {
+        let held = self.pad.take().0;
+        for (target, button) in BUTTONS.iter().enumerate() {
+            if let Some(button) = button {
+                unsafe { sys::SDL_SetJoystickVirtualButton(self.joystick, button.0, held[target] > 0.5) };
+            }
+        }
+        let way = |first: usize| ((held[first + 1] - held[first]) * i16::MAX as f32) as i16;
+        let trigger = |target: usize| if held[target] > 0.5 { i16::MAX } else { i16::MIN };
+        for (axis, value) in [way(16), way(18), way(20), way(22), trigger(12), trigger(13)].into_iter().enumerate() {
+            unsafe { sys::SDL_SetJoystickVirtualAxis(self.joystick, axis as c_int, value) };
+        }
+    }
+}
+
+/// Is a gamepad connected, besides this one?
+fn has_gamepad(own: Option<sys::SDL_JoystickID>) -> bool {
+    let mut count = 0;
+    let all = unsafe { sys::SDL_GetGamepads(&mut count) };
+    if all.is_null() {
+        return false;
+    }
+    let found = (0..count.max(0) as usize).any(|i| Some(unsafe { *all.add(i) }) != own);
+    unsafe { sys::SDL_free(all.cast()) };
+    found
+}
+
+/// How often to look whether there is a gamepad or a keyboard
+const LOOK: Duration = Duration::from_millis(500);
 
 struct Window {
     window: *mut sys::SDL_Window,
     /// For the menus. The game's are its own, as qt.cpp's are, so that neither disturbs the other.
     menu: sys::SDL_GLContext,
     painter: Option<Painter>,
+    /// The window's size when that context was last drawn with
+    menu_size: (u32, u32),
     /// While a game is open, its context, and the core's if it has one
     view: Option<(sys::SDL_GLContext, Option<sys::SDL_GLContext>)>,
     input: VecDeque<(MenuInput, c_int, c_int)>,
@@ -406,6 +555,17 @@ struct Window {
     watching: bool,
     /// Another activity is in front, so that there is nothing to draw on.
     away: bool,
+    /// It has just come back, and what the menu would have shown meanwhile
+    back: bool,
+    missed: Option<(Vec<u8>, (u32, u32))>,
+    touch: Option<Touch>,
+    /// What it is in the game, and when it was last found out whether it is needed
+    face: Face,
+    looked: Option<Instant>,
+    opened: Instant,
+    /// When a menu last had something new to show, and when one was last drawn
+    changed: Instant,
+    drawn: Instant,
 }
 
 thread_local! {
@@ -450,7 +610,9 @@ precision mediump float;
 in vec2 at;
 uniform sampler2D picture;
 out vec4 colour;
-void main() { colour = vec4(texture(picture, at).rgb, 1.0); }";
+uniform float solid;
+uniform float alpha;
+void main() { colour = texture(picture, at); colour = vec4(colour.rgb, max(colour.a, solid)) * alpha; }";
 
 impl Painter {
     fn new() -> Result<Painter, String> {
@@ -476,19 +638,15 @@ impl Painter {
             for (what, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, what, value as i32);
             }
-            Ok(Painter { gl, program, texture, size: (0, 0) })
+            Ok(Painter { gl, program, texture, size: (0, 0), buttons: HashMap::new() })
         }
     }
 
-    /// Fills the window with the picture.
-    fn show(&mut self, rgba: &[u8], (width, height): (u32, u32), window: (u32, u32)) {
+    /// From now on this is the picture.
+    fn take(&mut self, rgba: &[u8], (width, height): (u32, u32)) {
         use glow::HasContext;
         let gl = &self.gl;
         unsafe {
-            gl.viewport(0, 0, window.0 as i32, window.1 as i32);
-            gl.disable(glow::BLEND);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
@@ -499,8 +657,55 @@ impl Painter {
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
                 self.size = (width, height);
             }
-            gl.use_program(Some(self.program));
+        }
+    }
+
+    /// Fills its room in the window with the picture, and puts the buttons where they are.
+    fn paint(&mut self, window: (u32, u32), room: (i32, i32, u32, u32), layers: &[Layer]) {
+        use glow::HasContext;
+        let gl = &self.gl;
+        self.buttons.retain(|id, texture| {
+            let used = layers.iter().any(|l| l.id == *id);
+            if !used {
+                unsafe { gl.delete_texture(*texture) };
+            }
+            used
+        });
+        // OpenGL has 0 at the bottom.
+        let draw = |(x, y): (i32, i32), (w, h): (u32, u32), solid: f32, alpha: f32| unsafe {
+            gl.viewport(x, window.1 as i32 - y - h as i32, w as i32, h as i32);
+            gl.uniform_1_f32(gl.get_uniform_location(self.program, "solid").as_ref(), solid);
+            gl.uniform_1_f32(gl.get_uniform_location(self.program, "alpha").as_ref(), alpha);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        };
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            gl.use_program(Some(self.program));
+            draw((room.0, room.1), (room.2, room.3), 1.0, 1.0);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            for layer in layers {
+                if let Some(texture) = self.buttons.get(&layer.id) {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+                } else {
+                    let Ok(texture) = gl.create_texture() else { continue };
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    for (what, value) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, what, value as i32);
+                    }
+                    let pixels = glow::PixelUnpackData::Slice(Some(&layer.pixels[..]));
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, layer.size.0 as i32, layer.size.1 as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+                    self.buttons.insert(layer.id, texture);
+                }
+                draw(layer.at, layer.size, 0.0, layer.alpha);
+            }
+            gl.disable(glow::BLEND);
         }
     }
 }
@@ -510,6 +715,98 @@ impl Window {
         let (mut w, mut h) = (1, 1);
         unsafe { sys::SDL_GetWindowSizeInPixels(self.window, &mut w, &mut h) };
         (w.max(1) as u32, h.max(1) as u32)
+    }
+
+    /// The gamepad on the screen is there as long as there is no other, nor a keyboard.
+    fn look_for_gamepads(&mut self) {
+        if self.touch.as_ref().is_some_and(|t| !t.is_there()) {
+            (self.touch, self.looked) = (None, None);
+        }
+        if self.looked.is_some_and(|t| t.elapsed() < LOOK) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let wanted = !has_gamepad(self.touch.as_ref().map(|t| t.id)) && wants_touchpad();
+        if !wanted {
+            self.touch.take().into_iter().for_each(Touch::detach);
+        } else if self.touch.is_none() {
+            self.touch = Touch::attach();
+        }
+    }
+
+    /// Has it as it is to be now.
+    fn lay_out_touchpad(&mut self) {
+        let window = self.pixels();
+        if let Some(touch) = &mut self.touch {
+            touch.pad.set(if self.in_menu { &Face::Menu } else { &self.face }, window);
+        }
+    }
+
+    /// What it leaves of the window
+    fn room(&self) -> (i32, i32, u32, u32) {
+        let (w, h) = self.pixels();
+        self.touch.as_ref().map_or((0, 0, w, h), |t| t.pad.pad.room)
+    }
+
+    /// Makes the menus' context current. Some drivers (the emulator's) let one that was not in use while the window
+    /// turned draw only where the window was before, so then there is a new one.
+    fn enter_menu(&mut self) {
+        let size = self.pixels();
+        let stale = self.menu_size != (0, 0) && self.menu_size != size && self.view.is_some();
+        self.menu_size = size;
+        unsafe { sys::SDL_GL_MakeCurrent(self.window, self.menu) };
+        if !stale {
+            return;
+        }
+        want_es(3, 0);
+        unsafe {
+            sys::SDL_GL_SetAttribute(sys::SDL_GL_CONTEXT_FLAGS, 0);
+            sys::SDL_GL_SetAttribute(sys::SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+            let new = sys::SDL_GL_CreateContext(self.window);
+            if new.is_null() {
+                eprintln!("rfe: the menus keep their context: {}", sdl_error());
+                sys::SDL_GL_MakeCurrent(self.window, self.menu);
+                return;
+            }
+            // Its painter's things go with the old one.
+            self.painter = None;
+            sys::SDL_GL_DestroyContext(self.menu);
+            self.menu = new;
+            sys::SDL_GL_MakeCurrent(self.window, new);
+        }
+        self.painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
+    }
+
+    /// Shows the menu's picture again, or a new one.
+    fn paint_menu(&mut self) {
+        let (window, room) = (self.pixels(), self.room());
+        let layers = self.touch.as_mut().map(|t| t.pad.layers()).unwrap_or_default();
+        if let Some(touch) = &mut self.touch {
+            touch.shown = layers.iter().map(|l| (l.id, l.at)).collect();
+        }
+        if let Some(painter) = &mut self.painter {
+            painter.paint(window, room, &layers);
+        }
+        unsafe { sys::SDL_GL_SwapWindow(self.window) };
+        self.drawn = Instant::now();
+    }
+
+    /// AYN's handhelds cover both screens with noise, against burn-in, when for 30 s there was no time (1.5 s) with more
+    /// than 15 pictures per second. A menu that stands still is therefore drawn again often enough for a moment, now and
+    /// then. Not for ever: a screen that nobody looks at should be protected.
+    fn keep_uncovered(&mut self) {
+        if !self.in_menu || self.away || !is_ayn() || self.changed.elapsed() > UNCOVERED {
+            return;
+        }
+        if self.opened.elapsed().as_millis() % BURSTS.as_millis() < BURST.as_millis() && self.drawn.elapsed() >= Duration::from_millis(40) {
+            // The one who asks for events may be drawing something else.
+            let before = unsafe { sys::SDL_GL_GetCurrentContext() };
+            self.enter_menu();
+            self.paint_menu();
+            if !before.is_null() && self.view.is_some_and(|(view, core)| before == view || Some(before) == core) {
+                unsafe { sys::SDL_GL_MakeCurrent(self.window, before) };
+            }
+        }
     }
 
     /// As qt.cpp's useKey
@@ -575,8 +872,15 @@ impl Window {
             _ if back => Some(MenuInput::Back),
             sys::SDLK_RETURN | sys::SDLK_KP_ENTER => Some(MenuInput::Accept),
             sys::SDLK_BACKSPACE => Some(MenuInput::Erase),
+            sys::SDLK_PAGEUP => Some(MenuInput::PageUp),
+            sys::SDLK_PAGEDOWN => Some(MenuInput::PageDown),
             _ => arrow,
         };
+        // While nothing is being written, Android does not say what is typed, but some keys do something in menus.
+        if what.is_none() && (0x20..0x7f).contains(&key.0) && !unsafe { sys::SDL_TextInputActive(sys::SDL_GetKeyboardFocus()) } {
+            self.input.push_back((MenuInput::Type, key.0 as c_int, 0));
+            return;
+        }
         if let Some(what) = what {
             if arrow.is_some() {
                 self.held = what as c_int;
@@ -587,13 +891,32 @@ impl Window {
 
     fn finger(&mut self, kind: sys::SDL_EventType, f: &sys::SDL_TouchFingerEvent) {
         let (w, h) = self.pixels();
-        let (x, y) = ((f.x * w as f32) as c_int, (f.y * h as f32) as c_int);
+        let (mut x, mut y) = ((f.x * w as f32) as c_int, (f.y * h as f32) as c_int);
+        if let Some(touch) = &mut self.touch {
+            let (id, at) = (f.fingerID.0, (f.x as f64 * w as f64, f.y as f64 * h as f64));
+            let used = match kind {
+                sys::SDL_EVENT_FINGER_DOWN => touch.pad.down(id, at),
+                sys::SDL_EVENT_FINGER_MOTION => touch.pad.moved(id, at),
+                _ => touch.pad.up(id),
+            };
+            if std::mem::take(&mut touch.pad.home) && !self.in_menu {
+                self.events.page = PAGE_MAIN;
+            }
+            if used {
+                return;
+            }
+        }
+        if self.in_menu {
+            // The menus know only of their part of the window.
+            let room = self.room();
+            (x, y) = (x - room.0, y - room.1);
+        }
         let first = self.fingers.first() == Some(&f.fingerID) || self.fingers.is_empty();
         match kind {
             sys::SDL_EVENT_FINGER_DOWN => {
                 self.fingers.push(f.fingerID);
-                // Two fingers on a game open the pause menu, for when no button is at hand.
-                if self.fingers.len() == 2 && !self.in_menu {
+                // Two fingers on a game open the pause menu, unless there is a button for it.
+                if self.fingers.len() == 2 && !self.in_menu && self.touch.is_none() {
                     self.events.page = PAGE_MAIN;
                 }
             }
@@ -628,8 +951,9 @@ impl Window {
         let kind = sys::SDL_EventType(unsafe { e.r#type });
         match kind {
             sys::SDL_EVENT_QUIT | sys::SDL_EVENT_TERMINATING => self.events.quit = true,
-            sys::SDL_EVENT_WILL_ENTER_BACKGROUND | sys::SDL_EVENT_DID_ENTER_BACKGROUND => self.away = true,
-            sys::SDL_EVENT_DID_ENTER_FOREGROUND => (self.away, self.events.retime) = (false, true),
+            // SDL tells of the background itself only while it happens, not here.
+            sys::SDL_EVENT_WINDOW_MINIMIZED => self.away = true,
+            sys::SDL_EVENT_WINDOW_RESTORED => (self.away, self.back, self.events.retime) = (false, self.away, true),
             sys::SDL_EVENT_WINDOW_RESIZED | sys::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
             | sys::SDL_EVENT_WINDOW_DISPLAY_CHANGED | sys::SDL_EVENT_WINDOW_EXPOSED => self.events.retime = true,
             sys::SDL_EVENT_KEY_DOWN | sys::SDL_EVENT_KEY_UP => {
@@ -658,7 +982,32 @@ impl Window {
                 self.event(&e);
             }
         }
+        if std::mem::take(&mut self.back) && self.in_menu {
+            // The window is empty now.
+            self.enter_menu();
+            if let (Some(painter), Some((pixels, size))) = (&mut self.painter, self.missed.take()) {
+                painter.take(&pixels, size);
+            }
+            self.paint_menu();
+        }
+        self.keep_uncovered();
     }
+}
+
+/// How often a still menu is drawn again for a moment, for how long, and until when (see `keep_uncovered`)
+const BURSTS: Duration = Duration::from_secs(15);
+const BURST: Duration = Duration::from_millis(3500);
+const UNCOVERED: Duration = Duration::from_secs(10 * 60);
+
+/// Is this one of AYN's devices, as the Thor and the Odins are?
+fn is_ayn() -> bool {
+    static IS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS.get_or_init(|| {
+        let mut value = [0 as c_char; libc::PROP_VALUE_MAX as usize];
+        unsafe { libc::__system_property_get(c"ro.product.manufacturer".as_ptr(), value.as_mut_ptr()) };
+        let maker = unsafe { CStr::from_ptr(value.as_ptr()) }.to_string_lossy();
+        std::env::var_os("RFE_AYN").is_some() || maker.eq_ignore_ascii_case("ayn")
+    })
 }
 
 #[no_mangle]
@@ -677,7 +1026,6 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
             // A finger is not a mouse here: rfq_poll sees to it.
             (sys::SDL_HINT_TOUCH_MOUSE_EVENTS, c"0"),
             (sys::SDL_HINT_MOUSE_TOUCH_EVENTS, c"0"),
-            (sys::SDL_HINT_ORIENTATIONS, c"LandscapeLeft LandscapeRight"),
             // Android's back button is a key, not the end.
             (sys::SDL_HINT_ANDROID_TRAP_BACK_BUTTON, c"1"),
         ] {
@@ -698,7 +1046,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false })
+        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),
@@ -711,8 +1059,39 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
 
 #[no_mangle]
 pub extern "C" fn rfq_menu_size(width: *mut u32, height: *mut u32) {
-    let (w, h) = with(|w| w.pixels());
+    // Only a menu asks this. If it is new, the buttons on the screen are for it from now on.
+    let (_, _, w, h) = with(|w| {
+        if !w.in_menu {
+            let window = w.pixels();
+            w.touch.iter_mut().for_each(|t| _ = t.pad.set(&Face::Menu, window));
+        } else {
+            w.lay_out_touchpad();
+        }
+        w.room()
+    });
     unsafe { (*width, *height) = (w.max(1), h.max(1)) };
+}
+
+/// The gamepad on the screen, if there is one, while a game is played: what it leaves of the window, and its buttons
+pub fn touchpad_in_game(face: &Face) -> Option<((i32, i32, u32, u32), Vec<Layer>)> {
+    with(|w| {
+        if w.face != *face {
+            w.face = face.clone();
+        }
+        w.lay_out_touchpad();
+        let touch = w.touch.as_mut()?;
+        Some((touch.pad.pad.room, touch.pad.layers()))
+    })
+}
+
+/// How much of the window's top, in pixels, has a camera in it or is otherwise not for words
+pub fn top_inset() -> u32 {
+    with(|w| {
+        let mut safe = sys::SDL_Rect::default();
+        let (mut width, mut height) = (0, 0);
+        let known = unsafe { sys::SDL_GetWindowSafeArea(w.window, &mut safe) && sys::SDL_GetWindowSize(w.window, &mut width, &mut height) };
+        if known && height > 0 { (safe.y.max(0) as f64 * w.pixels().1 as f64 / height as f64) as u32 } else { 0 }
+    })
 }
 
 #[no_mangle]
@@ -724,15 +1103,19 @@ pub extern "C" fn rfq_menu_show(rgba: *const u8, width: u32, height: u32) {
             w.in_menu = true;
             w.release_keys();
         }
+        w.changed = Instant::now();
+        let pixels = unsafe { std::slice::from_raw_parts(rgba, width as usize * height as usize * 4) };
         if w.away {
+            w.missed = Some((pixels.to_vec(), (width, height)));
             return;
         }
-        let pixels = w.pixels();
-        unsafe { sys::SDL_GL_MakeCurrent(w.window, w.menu) };
+        w.missed = None;
+        w.lay_out_touchpad();
+        w.enter_menu();
         if let Some(painter) = &mut w.painter {
-            painter.show(unsafe { std::slice::from_raw_parts(rgba, width as usize * height as usize * 4) }, (width, height), pixels);
+            painter.take(pixels, (width, height));
         }
-        unsafe { sys::SDL_GL_SwapWindow(w.window) };
+        w.paint_menu();
     })
 }
 
@@ -767,7 +1150,13 @@ pub extern "C" fn rfq_menu_close(_title: *const c_char) {
 
 /// api: 0 compatible, 1 core profile, 2 ES; only ES is there.
 #[no_mangle]
-pub extern "C" fn rfq_view_open(_title: *const c_char, _aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool {
+pub extern "C" fn rfq_view_open(_title: *const c_char, aspect: f32, api: c_int, major: c_int, minor: c_int, debug: bool, for_core: bool) -> bool {
+    // Others can be played either way.
+    if aspect >= 1.0 {
+        if let Err(e) = call_activity("turnWide", &[]) {
+            eprintln!("rfe: {e}");
+        }
+    }
     with(|w| unsafe {
         let (major, minor) = if api == 2 { (major, minor) } else { (3, 0) };
         want_es(major, minor);
@@ -827,7 +1216,8 @@ pub extern "C" fn rfq_swap() {
 
 #[no_mangle]
 pub extern "C" fn rfq_size(width: *mut u32, height: *mut u32) {
-    rfq_menu_size(width, height)
+    let (w, h) = with(|w| w.pixels());
+    unsafe { (*width, *height) = (w.max(1), h.max(1)) };
 }
 
 #[no_mangle]
@@ -855,7 +1245,19 @@ pub extern "C" fn rfq_swap_interval(interval: c_int) {
 #[no_mangle]
 pub extern "C" fn rfq_poll(out: *mut ZqEvents) {
     let events = with(|w| {
+        w.look_for_gamepads();
+        w.lay_out_touchpad();
         w.pump();
+        if let Some(touch) = &mut w.touch {
+            touch.press();
+            let looks: Vec<_> = touch.pad.layers().iter().map(|l| (l.id, l.at)).collect();
+            let room = touch.pad.pad.room;
+            // The menu draws itself again if its room is another one.
+            if w.in_menu && !w.away && looks != touch.shown && w.painter.as_ref().is_some_and(|p| p.size == (room.2, room.3)) {
+                w.enter_menu();
+                w.paint_menu();
+            }
+        }
         let e = w.events;
         let keep = &mut w.events;
         (keep.moved_x, keep.moved_y) = (0, 0);

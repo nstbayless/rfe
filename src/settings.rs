@@ -1,5 +1,6 @@
 //! settings.json: what is set while playing. The options of each core, and the shader of each system.
 use crate::look::{self, Look};
+use crate::stress::{Test, MOST_CONSOLES, MOST_FRAMES};
 use crate::warm::{Limits, GIB, MIB};
 use crate::cores::write_atomic;
 use serde_json::{Map, Value};
@@ -95,6 +96,7 @@ const LIBRARY: &str = "library";
 const MANUALS: &str = "manuals";
 const INTERFACE: &str = "interface";
 const ACHIEVEMENTS: &str = "achievements";
+const NETPLAY: &str = "netplay";
 /// What was set or edited for single games, and the options of cores for them
 const GAMES: &str = "games";
 const GAME_OPTIONS: &str = "game core options";
@@ -333,6 +335,19 @@ impl Settings {
         self.set(ACHIEVEMENTS, "retroachievements", key, on.into())
     }
 
+    pub fn stress_test(&self) -> Test {
+        let all = self.section(NETPLAY, "stress test");
+        let number = |key: &str, least, most| all.get(key).and_then(Value::as_u64).unwrap_or(least).clamp(least, most);
+        Test { on: all.get("enabled").is_some_and(|v| v == true), consoles: number("consoles", 1, MOST_CONSOLES as u64), rollback: number("rollback", 0, MOST_FRAMES), delay: number("delay", 0, MOST_FRAMES) }
+    }
+
+    pub fn set_stress_test(&self, test: Test) -> Result<(), String> {
+        for (key, value) in [("enabled", test.on.into()), ("consoles", test.consoles.into()), ("rollback", test.rollback.into()), ("delay", test.delay.into())] {
+            self.set(NETPLAY, "stress test", key, value)?;
+        }
+        Ok(())
+    }
+
     /// Are RetroAchievements used at all? That takes an account, too.
     pub fn achievements(&self) -> bool {
         self.of_achievements("enabled", false)
@@ -482,6 +497,10 @@ mod tests {
         s.set_small_games(50.0, 8.0).unwrap();
         assert_eq!((s.cache_limits().reserve, s.cache_limits().small), (50 << 20, 8 << 20));
         assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
+        let test = Test { on: false, consoles: 1, rollback: 0, delay: 0 };
+        assert_eq!(s.stress_test(), test);
+        s.set_stress_test(Test { on: true, consoles: 99, rollback: 32, ..test }).unwrap();
+        assert_eq!(s.stress_test(), Test { on: true, consoles: MOST_CONSOLES as u64, rollback: 32, delay: 0 });
         assert_eq!(s.look(), look::DEFAULT);
         s.set_colour(2, 8).unwrap();
         s.set_sound(1, 0).unwrap();

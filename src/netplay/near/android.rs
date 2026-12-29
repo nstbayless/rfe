@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 /// As long as the user looks at Android's questions
 const PATIENCE: Duration = Duration::from_secs(100);
 
+/// So often a cable is tried again.
+const AGAIN: u32 = 5;
+
 fn failed(what: &str) -> String {
     match what {
         "permission" => t!("Android did not permit it.").into(),
@@ -18,6 +21,7 @@ fn failed(what: &str) -> String {
         "none" => t!("This device does not support it.").into(),
         "off" => t!("Wi-Fi is turned off.").into(),
         "host" => t!("The Wi-Fi adapter cannot host.").into(),
+        "vpn" => t!("A VPN on this device, such as Tailscale, blocks this connection. Turn it off, or exclude ReallyFriendlyEmulator in its settings.").into(),
         "nobody" => t!("No connection").into(),
         "ended" => t!("The Wi-Fi connection ended.").into(),
         other => other.into(),
@@ -101,7 +105,9 @@ pub fn host(way: Way, name: &str, band: Band) -> Result<Hosting, String> {
         Band::Low => "low",
         Band::High => "high",
     };
-    ask(&["host", &network_name(name), PASSPHRASE, band])?;
+    // Others with Android only see what the device is called, and tell the network's name by that: see `There`.
+    let device = wait(&["name"]).unwrap_or_default();
+    ask(&["host", &network_name(if device.is_empty() { name } else { &device }), PASSPHRASE, band])?;
     wait(&["state"])?;
     Ok((None, Box::new(network)))
 }
@@ -111,13 +117,21 @@ fn cable(stop: &Arc<AtomicBool>) -> Result<(std::os::fd::OwnedFd, Arc<AtomicBool
     use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
     // Which devices have already been asked to become an accessory: they leave and come back as one.
     let mut last = Instant::now().checked_sub(PATIENCE).unwrap_or_else(Instant::now);
+    // The cable's connection breaks when a device becomes an accessory, or when another program lets go of it.
+    let mut broken = 0;
     while !stop.load(Ordering::Relaxed) {
         let answer = ask(&["usb"])?;
         let words: Vec<&str> = answer.split(' ').collect();
         match words[..] {
             ["accessory", fd] => {
                 let file = unsafe { OwnedFd::from_raw_fd(fd.parse().map_err(|_| "?".to_string())?) };
-                return usb::as_accessory(file, stop);
+                match usb::as_accessory(file, stop) {
+                    Err(e) if broken < AGAIN && !stop.load(Ordering::Relaxed) => {
+                        eprintln!("rfe: netplay: {e}");
+                        broken += 1;
+                    }
+                    done => return done,
+                }
             }
             ["device", fd, descriptors] => {
                 // Android's object keeps the file, and closes it: this is another one of it.
@@ -125,8 +139,14 @@ fn cable(stop: &Arc<AtomicBool>) -> Result<(std::os::fd::OwnedFd, Arc<AtomicBool
                 let file = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().map_err(|e| e.to_string())?;
                 if last.elapsed() > Duration::from_secs(5) || usb::is_accessory(&decode(descriptors)) {
                     last = Instant::now();
-                    if let Some(got) = usb::through(file, &decode(descriptors), stop)? {
-                        return Ok(got);
+                    match usb::through(file, &decode(descriptors), stop) {
+                        Ok(Some(got)) => return Ok(got),
+                        Ok(None) => {}
+                        Err(e) if broken < AGAIN && usb::is_accessory(&decode(descriptors)) && !stop.load(Ordering::Relaxed) => {
+                            eprintln!("rfe: netplay: {e}");
+                            broken += 1;
+                        }
+                        Err(e) => return Err(e),
                     }
                 }
             }
@@ -151,21 +171,48 @@ fn decode(text: &str) -> Vec<u8> {
     out
 }
 
-/// Android shows the networks by itself, and which device is at a cable is seen when it is used.
-struct There(Place);
+/// Which device is at a cable is seen when it is used.
+struct AtCable;
+
+impl Search for AtCable {
+    fn found(&mut self) -> Result<Vec<Place>, String> {
+        Ok(vec![Place { name: t!("Connect through the cable").into(), id: String::new(), hosts: true }])
+    }
+}
+
+/// Hosts with Android are seen by Wi-Fi Direct itself. Those on a PC only have a network that is called like one of its groups:
+/// Android does not tell apps of these without knowing where the user is, but shows them by itself.
+#[derive(Default)]
+struct There {
+    /// May this look for the first?
+    may: Option<bool>,
+}
 
 impl Search for There {
     fn found(&mut self) -> Result<Vec<Place>, String> {
-        Ok(vec![self.0.clone()])
+        let may = *self.may.get_or_insert_with(|| wait(&["permit"]).is_ok());
+        let seen = if may { ask(&["seek"]) } else { Err(String::new()) };
+        let other = if seen.is_ok() { t!("Join a PC...") } else { t!("Search for a host...") };
+        let mut all: Vec<Place> = seen.unwrap_or_default().lines().filter(|n| !n.is_empty())
+            .map(|n| Place { name: n.chars().filter(|c| !c.is_control()).collect(), id: network_name(n), hosts: true }).collect();
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all.dedup();
+        all.push(Place { name: other.into(), id: String::new(), hosts: true });
+        Ok(all)
+    }
+}
+
+impl Drop for There {
+    fn drop(&mut self) {
+        let _ = ask_near(&["unseek"]);
     }
 }
 
 pub fn search(way: Way) -> Result<Box<dyn Search>, String> {
-    let name = if way == Way::Usb { t!("Connect through the cable") } else { t!("Search for a host...") };
-    Ok(Box::new(There(Place { name: name.into(), id: String::new(), hosts: true })))
+    Ok(if way == Way::Usb { Box::new(AtCable) } else { Box::<There>::default() })
 }
 
-pub fn join(way: Way, _id: &str) -> Result<Joined, String> {
+pub fn join(way: Way, id: &str) -> Result<Joined, String> {
     if way == Way::Usb {
         let hold = usb::Hold::default();
         let (stop, done) = (hold.stop.clone(), Arc::new(AtomicBool::new(false)));
@@ -181,9 +228,12 @@ pub fn join(way: Way, _id: &str) -> Result<Joined, String> {
         return Ok((At::Stream(stream, usb::there()), Box::new(hold)));
     }
     let network = Network;
-    ask(&["join", NETWORK, PASSPHRASE])?;
+    ask(&if id.is_empty() { ["join", NETWORK, PASSPHRASE] } else { ["meet", id, PASSPHRASE] })?;
     let answer = wait(&["state"])?;
     let host: IpAddr = answer.strip_prefix("ready ").and_then(|a| a.parse().ok()).ok_or_else(|| t!("No connection").to_string())?;
+    // Whether sockets may go through it at all: else the host would seem not to answer.
+    let trial = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    ask(&["lead", &std::os::fd::AsRawFd::as_raw_fd(&trial).to_string()])?;
     Ok((At::Address(SocketAddr::new(host, PORT)), Box::new(network)))
 }
 

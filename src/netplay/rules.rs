@@ -46,10 +46,10 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// The rules that a game begins with
-    pub fn usual(system: &str, core: &str) -> Rules {
+    /// The rules that a game begins with. `quick`: over a cable. Only there is what the core itself sends always in time.
+    pub fn usual(system: &str, core: &str, quick: bool) -> Rules {
         let can = abilities(core);
-        Rules { packets: can.packets.is_some(), each: can.each.is_some(), rollback: KNOWN["systems"][system]["rollback"].as_u64().unwrap_or(0).min(can.most_rollback), delay: None }
+        Rules { packets: quick && can.packets.is_some(), each: can.each.is_some(), rollback: KNOWN["systems"][system]["rollback"].as_u64().unwrap_or(0).min(can.most_rollback), delay: None }
     }
 
     pub fn json(&self) -> Value {
@@ -92,8 +92,9 @@ mod tests {
         for (core, _) in KNOWN["cores"].as_object().unwrap() {
             assert!(all.contains(&core.as_str()), "{core}");
         }
-        assert_eq!(Rules::usual("nes", "fceumm"), Rules { packets: false, each: false, rollback: 5, delay: None });
-        assert_eq!((Rules::usual("gba", "mgba").rollback, Rules::usual("psx", "swanstation").rollback, Rules::usual("nds", "melondsds").packets), (0, 0, true));
+        assert_eq!(Rules::usual("nes", "fceumm", true), Rules { packets: false, each: false, rollback: 5, delay: None });
+        assert_eq!((Rules::usual("gba", "mgba", false).rollback, Rules::usual("psx", "swanstation", false).rollback), (0, 0));
+        assert!(Rules::usual("nds", "melondsds", true).packets && !Rules::usual("nds", "melondsds", false).packets);
         let r = Rules { packets: true, each: true, rollback: 3, delay: Some(4) };
         assert_eq!((Rules::read(&r.json()), Rules::read(&json!({ "packets": false, "rollback": 31, "delay": null }))), (Some(r), None));
     }

@@ -108,7 +108,14 @@ impl Qt {
     pub(super) fn game_lines(&self, dirs: &Dirs, game: &Entry) -> Vec<(What, Line)> {
         let line = |what, name: &str, value: String, note: &str| (what, Line { name: name.into(), value, note: note.into(), ..Default::default() });
         let old = crate::updates::is_outdated(dirs, &game.path);
-        let launch = if old { t!("Update & Launch") } else { t!("Launch") };
+        // For a host it leads to the lobby, with this game.
+        let hosts = self.is_hosting();
+        let plain = if hosts { t!("Launch (Netplay)") } else { t!("Launch") };
+        let launch = match (old, hosts) {
+            (true, true) => t!("Update & Launch (Netplay)"),
+            (true, false) => t!("Update & Launch"),
+            (false, _) => plain,
+        };
         let (star, first) = match Warm::new(dirs, 0).is_here(&game.path) {
             true if old => ("*", t!("* Update available")),
             true => ("", ""),
@@ -119,7 +126,7 @@ impl Qt {
             None => line(What::Launch, &format!("{launch}{star}"), String::new(), first),
         }];
         if old {
-            lines.push(line(What::LaunchOld, t!("Launch"), String::new(), t!("Current version, without updating")));
+            lines.push(line(What::LaunchOld, plain, String::new(), t!("Current version, without updating")));
         }
         if is_remote(&game.path) {
             let on = self.keeps(dirs, &game.path);
@@ -201,6 +208,9 @@ impl Qt {
         let mut fetch = match fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
             Some(fetch) => fetch,
             None => {
+                if !self.may_download() {
+                    return Ok(Download::Cancelled);
+                }
                 // This asks for a password and the like, which the other process could not.
                 if self.connect(&address)?.is_none() {
                     return Ok(Download::Cancelled);
@@ -416,6 +426,13 @@ impl Qt {
             let core = *known.get(at)?;
             if there(core) {
                 return Some(core);
+            }
+            problem = String::new();
+            if !self.may_download() {
+                if self.closing {
+                    return None;
+                }
+                continue;
             }
             let (progress, dest) = (Arc::new(Progress::default()), dirs.core_path(core));
             let shared = progress.clone();

@@ -341,7 +341,7 @@ impl Lobby {
     /// Something else is played from now on. For the host
     pub fn choose(&mut self, choice: Choice) {
         let number = self.offer.as_ref().map_or(0, |o| o.number) + 1;
-        let usual = Rules::usual(&choice.system, &choice.core);
+        let usual = Rules::usual(&choice.system, &choice.core, self.way == Way::Usb);
         let rollback = if self.rollback_set { self.rules.rollback.min(abilities(&choice.core).most_rollback) } else { usual.rollback };
         self.rules = Rules { rollback, delay: self.rules.delay, ..usual };
         let settings = Settings { path: self.dirs.settings.clone(), game: Some(game_key(&choice.system, &choice.game)) };

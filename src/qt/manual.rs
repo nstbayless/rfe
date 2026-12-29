@@ -106,6 +106,9 @@ impl Qt {
 
     /// Lists what the site has, first for this very ROM, and downloads what is chosen.
     fn scrape_manual(&mut self, dirs: &Dirs, title: &str, system: &str, rom: &Path, key: String) -> Result<(), String> {
+        if !self.may_download() {
+            return Ok(());
+        }
         let release = crate::library::entry_of(dirs, rom).unwrap_or_default().release;
         let file = match Address::of(rom) {
             Some(_) => Warm::new(dirs, self.settings.cache_limits()).as_it_is(rom),

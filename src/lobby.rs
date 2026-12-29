@@ -1,6 +1,6 @@
 //! Who plays with what. In big picture mode every player goes through the steps of `Step` with
 //! their own gamepad; the desktop window sets the same things from a table.
-use crate::input::{Host, Layout, Player, Source};
+use crate::input::{Host, Kind, Layout, Player, Source};
 use crate::multitap::{Pad, Socket};
 use crate::mappings::{mappings, Mapping, CUSTOM};
 use crate::setup::{Layouts, PadType, Setup};
@@ -86,6 +86,8 @@ pub struct Lobby {
     pub others: Vec<(usize, Option<usize>)>,
     /// The multitap is chosen here, not at another device.
     pub leads: bool,
+    /// Others wait for this device: no single press leaves the setup.
+    pub holds_out: bool,
 }
 
 /// What is plugged in where, for the core
@@ -101,7 +103,7 @@ pub struct Plugged {
 
 impl Lobby {
     pub fn new(setup: Setup, layouts: Layouts) -> Lobby {
-        Lobby { testing: false, types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new(), others: Vec::new(), leads: true }
+        Lobby { testing: false, types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new(), others: Vec::new(), leads: true, holds_out: false }
     }
 
     pub fn pad(&self, port: usize) -> &PadType {
@@ -149,7 +151,7 @@ impl Lobby {
     /// What the players here have, for the other devices
     pub fn taken(&self, ready: bool) -> crate::netplay::seats::Taken {
         let ports = self.seats.iter().map(|s| (s.port, (s.step > Step::Type || self.setup.ports[s.port].len() < 2).then_some(self.types[s.port]))).collect();
-        crate::netplay::seats::Taken { ports, tap: self.tap, ready }
+        crate::netplay::seats::Taken { console: None, ports, tap: self.tap, ready }
     }
 
     /// As it was agreed on: the same everywhere
@@ -302,7 +304,7 @@ impl Lobby {
     /// Does going back leave the setup, if it is this gamepad that does? Among several, those who have
     /// joined only give up their own place.
     pub fn is_way_out(&self, id: u32) -> bool {
-        !self.setup.in_game && !self.is_settled() && (self.seat(id).is_none() || self.seats.len() == 1)
+        !self.setup.in_game && !self.holds_out && !self.is_settled() && (self.seat(id).is_none() || self.seats.len() == 1)
     }
 
     pub fn press(&mut self, host: &Host, press: Press) -> Outcome {
@@ -312,6 +314,10 @@ impl Lobby {
         };
         if self.seats[at].edit.is_some() {
             return self.edit(at, press);
+        }
+        // The buttons on a touch screen are the emulated ones: there is nothing to change or to try.
+        if host.model.kind == Kind::Touch && matches!(press, Press::Customize | Press::Test | Press::Delete) {
+            return Outcome::Nothing;
         }
         let port = self.seats[at].port;
         let turn = |now: usize, count: usize| (now + if press == Press::Right { 1 } else { count - 1 }) % count;
@@ -508,7 +514,7 @@ impl Lobby {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Bus, Kind, KEYBOARD};
+    use crate::input::{Bus, KEYBOARD};
     use Press::*;
 
     #[test]
@@ -562,7 +568,9 @@ mod tests {
         assert!(l.is_settled() && !l.is_way_out(1) && !l.is_way_out(2));
         run(&mut l, &a, &[Back]);
         assert!(l.is_way_out(1));
-        l.setup.in_game = true;
+        l.holds_out = true;
+        assert!(!l.is_way_out(1));
+        (l.holds_out, l.setup.in_game) = (false, true);
         assert!(!l.is_way_out(1));
     }
 

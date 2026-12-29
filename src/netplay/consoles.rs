@@ -6,7 +6,7 @@
 use super::clock;
 use super::play::Player;
 use super::wire::{Event, Pad, SLOT_COUNT};
-use crate::core::{be_console, state, Carrier, Core, TO_ALL};
+use crate::core::{be_console, state, Carrier, Core, Input, TO_ALL};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
@@ -106,11 +106,14 @@ impl Carrier for Air {
 }
 
 enum Job {
-    Run(Pad),
+    /// Which of them it is now, what is pressed, and whether the frame is seen
+    Run(usize, Box<Input>, bool),
     Do(Box<dyn FnOnce(&mut Core) + Send>),
 }
 
 struct Other {
+    /// Whose it is
+    owner: u8,
     index: usize,
     jobs: Sender<Job>,
     thread: Option<JoinHandle<()>>,
@@ -167,11 +170,15 @@ impl Consoles {
             let (options, game, name) = (with.options.clone(), with.game.to_path_buf(), CString::new(player.name.as_str()).ok());
             // The first is this device's own.
             let (place, stage) = (all.others.len() + 1, all.stage.clone());
+            let (rolls_back, only_software) = { let s = state(); (s.rolls_back, s.only_software) };
             let (jobs, to_do) = channel();
             let (out, opened) = channel();
             let thread = std::thread::Builder::new().name(format!("console {index}")).stack_size(8 << 20).spawn(move || {
                 be_console(place);
-                state().username = name;
+                {
+                    let mut s = state();
+                    (s.username, s.rolls_back, s.only_software) = (name, rolls_back, only_software);
+                }
                 let core = Core::open(&library, &dirs, options).and_then(|mut core| core.load_game(&game).map(|_| core));
                 let mut core = match core {
                     Ok(core) => core,
@@ -180,21 +187,34 @@ impl Consoles {
                 let _ = out.send(Ok(()));
                 while let Ok(job) = to_do.recv() {
                     match job {
-                        Job::Run(pad) => {
-                            press(&pad);
+                        Job::Run(index, input, seen) => {
+                            {
+                                let mut s = state();
+                                (s.input, s.unseen) = (*input, !seen);
+                                // Nobody has heard it.
+                                s.audio.clear();
+                            }
                             stage.run(index, &core);
-                            // Nobody hears it.
-                            state().audio.clear();
                         }
                         Job::Do(what) => what(&mut core),
                     }
                 }
                 core.stop_packets();
             }).map_err(|e| e.to_string())?;
-            all.others.push(Other { index, jobs, thread: Some(thread) });
+            all.others.push(Other { owner: player.id, index, jobs, thread: Some(thread) });
             opened.recv().map_err(|_| t!("The emulator ended.").to_string())??;
         }
         Ok(all)
+    }
+
+    /// Only these are needed, in this order, with this device's among them.
+    pub fn keep(&mut self, owners: &[u8]) {
+        let own = self.owners[self.own];
+        self.others.retain(|o| owners.contains(&o.owner));
+        self.owners = owners.to_vec();
+        let place = |owner: u8| owners.iter().position(|o| *o == owner).unwrap_or(0);
+        self.own = place(own);
+        self.others.iter_mut().for_each(|o| o.index = place(o.owner));
     }
 
     /// They hear each other from now on, and each has what its player had saved.
@@ -227,16 +247,24 @@ impl Consoles {
         Ok(())
     }
 
-    /// One frame of each. The player with slot n is the one with that number.
+    /// One frame of each. Slot n is for the console of the player with that number: whoever is at it has that slot.
     pub fn run(&self, core: &Core, pads: &[Pad; SLOT_COUNT]) {
-        let pad = |index: usize| pads[(self.owners[index] as usize).min(SLOT_COUNT - 1)];
+        self.go(core, |index| of(&pads[(self.owners[index] as usize).min(SLOT_COUNT - 1)]), true);
+    }
+
+    /// One frame of each, with all input for one of them
+    pub fn run_one(&self, core: &Core, which: usize, input: &Input, seen: bool) {
+        self.go(core, |index| if index == which { input.clone() } else { Input::default() }, seen);
+    }
+
+    fn go(&self, core: &Core, input: impl Fn(usize) -> Input, seen: bool) {
         {
             let mut turns = self.stage.lock();
             (0..self.owners.len()).for_each(|n| turns.busy[n] = true);
             turns.now = Some(0);
         }
         for other in &self.others {
-            if other.jobs.send(Job::Run(pad(other.index))).is_err() {
+            if other.jobs.send(Job::Run(other.index, Box::new(input(other.index)), seen)).is_err() {
                 // Its thread is gone.
                 let mut turns = self.stage.lock();
                 turns.busy[other.index] = false;
@@ -246,9 +274,25 @@ impl Consoles {
             }
         }
         self.stage.changed.notify_all();
-        press(&pad(self.own));
+        (state().input, state().unseen) = (input(self.own), !seen);
         self.stage.run(self.own, core);
+        state().unseen = false;
         self.stage.wait_for(self.stage.lock(), None);
+    }
+
+    /// Does this with one of the others.
+    pub fn ask<T: Send + 'static>(&self, index: usize, what: impl FnOnce(&mut Core) -> T + Send + 'static) -> Result<T, String> {
+        self.others.iter().find(|o| o.index == index).ok_or("no such console")?.ask(what)
+    }
+
+    /// Does this with all but this device's own.
+    pub fn others(&self, what: impl Fn(&mut Core) + Clone + Send + 'static) -> Result<(), String> {
+        self.others.iter().try_for_each(|other| other.ask(what.clone()))
+    }
+
+    /// Where the state of one of the others is, for `core::state_of`
+    pub fn place(&self, index: usize) -> usize {
+        self.others.iter().position(|o| o.index == index).map_or(0, |n| n + 1)
     }
 
     /// Something of each, in their order
@@ -297,19 +341,18 @@ impl Consoles {
 }
 
 /// On its first gamepad, and the screen
-fn press(pad: &Pad) {
-    let mut s = state();
-    (s.input.buttons[0], s.input.sticks[0], s.input.points[0]) = (pad.buttons, pad.sticks, pad.point);
+fn of(pad: &Pad) -> Input {
+    let mut input = Input::default();
+    (input.buttons[0], input.sticks[0], input.points[0]) = (pad.buttons, pad.sticks, pad.point);
+    input
 }
 
-impl Drop for Consoles {
+impl Drop for Other {
     fn drop(&mut self) {
-        for other in &mut self.others {
-            // It ends when nobody can ask it for anything.
-            other.jobs = channel().0;
-            if let Some(thread) = other.thread.take() {
-                let _ = thread.join();
-            }
+        // It ends when nobody can ask it for anything.
+        self.jobs = channel().0;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }

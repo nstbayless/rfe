@@ -15,6 +15,14 @@ pub enum Glyph {
     Yellow(char),
 }
 
+/// On the gamepad of a touch screen, in the menus (touchpad.rs); the first two are rfe's own.
+pub const OK: char = '\u{f130}';
+pub const BACK: char = '\u{f131}';
+pub const TRIANGLE: char = '\u{21e1}';
+pub const SQUARE: char = '\u{21e0}';
+/// To the pause menu
+pub const HOME: char = '\u{221c}';
+
 /// By a letter or a word that is printed on it.
 fn printed(label: &str) -> Option<char> {
     Some(match label {
@@ -150,6 +158,11 @@ fn way(label: &str) -> Option<usize> {
     DIRECTIONS.iter().position(|d| label.ends_with(d))
 }
 
+/// An arrow by itself, for something whose name ends in the way it goes
+pub fn arrow(label: &str) -> char {
+    ARROWS[way(label).unwrap_or(0)]
+}
+
 /// Like `printed`, on the pads that have six buttons in front: X, Y and Z are smaller.
 fn six(label: &str) -> Option<Glyph> {
     match label {
@@ -162,9 +175,13 @@ fn six(label: &str) -> Option<Glyph> {
 pub fn host(model: Model, source: Source, key: &str) -> Glyph {
     use Kind::*;
     let label = source.label(model);
-    let old = matches!(model.kind, Nes | Snes | N64 | GameCube | Genesis | Genesis3 | Saturn | Dreamcast);
+    let old = matches!(model.kind, Nes | Snes | N64 | GameCube | Genesis | Genesis3 | Saturn | Dreamcast | Touch);
     let icon = match source {
         Source::Key(k) => return keyboard(k, key),
+        Source::Button(Button::South) if model.kind == Touch => Some(OK),
+        Source::Button(Button::East) if model.kind == Touch => Some(BACK),
+        Source::Button(Button::North) if model.kind == Touch => Some(TRIANGLE),
+        Source::Button(Button::West) if model.kind == Touch => Some(SQUARE),
         Source::Button(Button::DPadLeft) => Some(dpad(model)[1]),
         Source::Button(Button::DPadRight) => Some(dpad(model)[2]),
         Source::Button(Button::DPadUp) => Some(dpad(model)[3]),

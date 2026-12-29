@@ -97,6 +97,10 @@ enum Setting {
     Key(usize),
     Username,
     OwnColour,
+    Stress,
+    /// Only on Android
+    #[cfg(target_os = "android")]
+    Orientation,
     Exit,
 }
 
@@ -118,6 +122,9 @@ enum Shown {
     Folders,
     /// Choosing one: where the user is looking
     Browse(PathBuf),
+    /// Android does not let rfe read this one yet.
+    #[cfg(target_os = "android")]
+    Allow(PathBuf),
     /// This one is to be taken from the list.
     Remove(PathBuf),
     /// BIOS files in the games folders
@@ -445,6 +452,7 @@ impl Qt {
         }
         // Its page comes first for those who joined, and for a host whose game is over.
         let mut in_lobby = self.netplay.is_some();
+        self.say_stress();
         self.mode = Mode::Home;
         self.forget_presses();
         let mut raw: Vec<Entry> = Vec::new();
@@ -570,6 +578,10 @@ impl Qt {
                         break game;
                     }
                     self.home.iter_mut().for_each(Home::show_again);
+                    // They may host now, or not any more.
+                    if self.home.as_ref().is_some_and(Home::is_on_page) {
+                        self.show_game_page(dirs);
+                    }
                 }
                 Some(Outcome::Chosen) => {
                     self.picking = self.copies_of_selected().is_some();
@@ -853,7 +865,7 @@ impl Qt {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
                 open(Group::Interface, t!("Colours, sounds, pause menu")),
-                open(Group::Netplay, t!("Username and colour")),
+                open(Group::Netplay, t!("Username, colour, stress test")),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
@@ -871,6 +883,12 @@ impl Qt {
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("What opens it during play")),
+                #[cfg(target_os = "android")]
+                line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
+                    Ok("landscape") => t!("Landscape"),
+                    Ok("portrait") => t!("Portrait"),
+                    _ => t!("Automatic"),
+                }.into(), t!("For the menus and all games")),
             ],
             Group::Cache => {
                 let (reserve, small) = self.settings.small_games();
@@ -893,6 +911,7 @@ impl Qt {
                 vec![
                     line(Setting::Username, t!("Username"), own.name, t!("Shown to other players, and in games that ask for a name")),
                     Line { colour: Some(format!("rgb({r}, {g}, {b})")), ..line(Setting::OwnColour, t!("Colour"), format!("#{r:02x}{g:02x}{b:02x}"), t!("Shown to other players. Select to restore the default.")) },
+                    line(Setting::Stress, t!("Stress-test"), "...".into(), if self.netplay.is_some() { t!("Unavailable during netplay") } else { t!("Emulate the load of netplay on this device") }),
                 ]
             }
             Group::Colours => look.colours.iter().enumerate().map(|(i, colour)| {
@@ -928,6 +947,29 @@ impl Qt {
         (unsafe { rfq_menu_alt() }) || self.pads.hosts().iter().any(|h| is_fine(h.model, |s| self.pads.is_down(h.id, s)))
     }
 
+    fn add_folder(&self, folder: &Path) -> Result<(), String> {
+        self.settings.set_folder(folder.to_str().ok_or(t!("Folder name is not valid UTF-8."))?, true)?;
+        self.menu.iter().for_each(Menu::saved);
+        Ok(())
+    }
+
+    /// Lets the user choose one in Android's own way, and adds it if rfe may read it. Returns the page to go on with.
+    #[cfg(target_os = "android")]
+    fn choose_folder(&mut self) -> Result<Shown, String> {
+        use crate::android::Chosen;
+        let progress = std::sync::Arc::<crate::cores::Progress>::default();
+        let stop = progress.clone();
+        Ok(match self.wait(t!("Waiting for Android"), &progress, move || crate::android::choose_folder(&stop.cancel)).transpose()? {
+            Some(Chosen::Folder(folder)) if crate::android::may_read_folders() => {
+                self.add_folder(&folder)?;
+                Shown::Folders
+            }
+            Some(Chosen::Folder(folder)) => Shown::Allow(folder),
+            Some(Chosen::NoPicker) => Shown::Browse("/storage".into()),
+            Some(Chosen::Nothing) | None => Shown::Folders,
+        })
+    }
+
     /// Changes one that has a value. `up`: to the right or left; None: it was chosen.
     fn change_setting(&mut self, setting: Setting, up: Option<bool>) -> Result<(), String> {
         let (settings, look) = (&self.settings, look::now());
@@ -936,6 +978,13 @@ impl Qt {
             Setting::OwnColour => {
                 let Some((dirs, _)) = disk::state() else { return Ok(()) };
                 identity::set_colour(&dirs, up.map(|up| identity::turned(identity::own(&dirs).colour, up)))
+            }
+            #[cfg(target_os = "android")]
+            Setting::Orientation => {
+                let all = ["", "landscape", "portrait"];
+                let now = crate::android::orientation(None)?;
+                let now = all.iter().position(|o| *o == now).unwrap_or(0);
+                crate::android::orientation(Some(all[(now + if up == Some(false) { all.len() - 1 } else { 1 }) % all.len()])).map(drop)
             }
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
@@ -1004,6 +1053,8 @@ impl Qt {
         let mut lines: Vec<(String, String, String)> = Vec::new();
         let mut looks = Vec::new();
         let mut own_colours: Vec<Option<String>> = Vec::new();
+        // The one that does not work now
+        let mut off = None;
         let subtitle: &str;
         let mut text = String::new();
         match page {
@@ -1015,6 +1066,7 @@ impl Qt {
                     Group::Pause => t!("User Interface: pause menu"),
                     group => group.name(),
                 };
+                off = list.iter().position(|l| l.setting == Setting::Stress).filter(|_| self.netplay.is_some());
                 own_colours = list.iter().map(|l| l.colour.clone()).collect();
                 for line in list {
                     let opens = line.value == "...";
@@ -1034,6 +1086,12 @@ impl Qt {
                 lines.push((t!("Use this folder").into(), String::new(), t!("Subfolders are included").into()));
                 lines.push((t!("Up").into(), String::new(), at.parent().map_or(t!("Top level").into(), |p| p.to_string_lossy().into_owned())));
                 lines.extend(folders_in(at).iter().map(|f| (last_name(f), String::new(), String::new())));
+            }
+            #[cfg(target_os = "android")]
+            Shown::Allow(folder) => {
+                (subtitle, text) = (t!("Library: add a folder"), t!("{folder}\n\nAndroid does not let rfe read this folder yet. Turn on access to files for rfe in Android's settings, then come back.", folder = folder.display()));
+                lines.push((t!("Open Android's settings").into(), String::new(), String::new()));
+                lines.push((t!("Cancel").into(), String::new(), String::new()));
             }
             Shown::Remove(folder) => {
                 (subtitle, text) = (t!("Library: games folders"), t!("Remove this games folder?\n{folder}\n\nNo files are deleted.", folder = folder.display()));
@@ -1104,10 +1162,10 @@ impl Qt {
         let fixed = |i: usize| own.get(i).is_some_and(|o| *o) || matches!(page, Shown::Disk if !disk::KINDS[i].0.has_list());
         let items = lines.iter().enumerate().map(|(i, (name, value, note))| {
             let (swatch, level, mark) = looks.get(i).copied().unwrap_or_default();
-            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), ..Default::default() }
         }).collect();
         // Only where something has a value
-        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Interface | Group::Integrations));
+        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations) && (*g != Group::Interface || cfg!(target_os = "android")));
         let volumes = matches!(page, Shown::List(Group::Sounds));
         let actions = if matches!(page, Shown::Browse(_)) { 2 } else { 0 };
         let shares = if matches!(page, Shown::Disk) { self.usage.sizes.map(|s| s as f64).into() } else { Vec::new() };
@@ -1229,7 +1287,7 @@ impl Qt {
                     };
                     let up = if let Answer::Turn(_, up) = answer { Some(up) } else { None };
                     match setting {
-                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Username | Setting::Exit if up.is_some() => {
+                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Username | Setting::Stress | Setting::Exit if up.is_some() => {
                             page = Shown::List(group);
                             continue;
                         }
@@ -1287,6 +1345,15 @@ impl Qt {
                             }
                             Shown::List(group)
                         }
+                        Setting::Stress => {
+                            if self.netplay.is_none() {
+                                self.run_stress();
+                            }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
                         Setting::Exit => return None,
                         setting => {
                             problem = self.change_setting(setting, up).err().unwrap_or_default();
@@ -1333,7 +1400,22 @@ impl Qt {
                         line = usize::MAX;
                         Shown::Folders
                     }
-                    None => Shown::Browse(std::env::var_os("HOME").map_or("/".into(), PathBuf::from)),
+                    None => {
+                        #[cfg(target_os = "android")]
+                        let next = self.choose_folder().unwrap_or_else(|e| {
+                            problem = e;
+                            Shown::Folders
+                        });
+                        #[cfg(not(target_os = "android"))]
+                        let next = Shown::Browse(std::env::var_os("HOME").map_or("/".into(), PathBuf::from));
+                        if self.closing {
+                            return None;
+                        }
+                        if matches!(next, Shown::Folders) {
+                            line = n;
+                        }
+                        next
+                    }
                 },
                 (Shown::Folders, Answer::Back) => Shown::List(Group::Library),
                 (Shown::Bios, answer @ (Answer::Line(_) | Answer::Turn(..))) => {
@@ -1409,12 +1491,26 @@ impl Qt {
                     }
                     Shown::Folders
                 }
-                (Shown::Browse(at), Answer::Line(0)) => {
-                    match at.to_str().map(|a| self.settings.set_folder(a, true)) {
-                        Some(Ok(())) => self.menu.iter().for_each(Menu::saved),
-                        Some(Err(e)) => problem = e,
-                        None => problem = t!("Folder name is not valid UTF-8.").into(),
+                #[cfg(target_os = "android")]
+                (Shown::Allow(folder), Answer::Line(0)) => {
+                    let progress = std::sync::Arc::<crate::cores::Progress>::default();
+                    let stop = progress.clone();
+                    problem = match self.wait(t!("Waiting for Android"), &progress, move || crate::android::ask_to_read_folders(&stop.cancel)) {
+                        Some(Ok(true)) => self.add_folder(&folder).err().unwrap_or_default(),
+                        Some(Ok(false)) => t!("Android did not permit it.").into(),
+                        Some(Err(e)) => e,
+                        None => String::new(),
+                    };
+                    if self.closing {
+                        return None;
                     }
+                    line = usize::MAX;
+                    Shown::Folders
+                }
+                #[cfg(target_os = "android")]
+                (Shown::Allow(_), _) => Shown::Folders,
+                (Shown::Browse(at), Answer::Line(0)) => {
+                    problem = self.add_folder(&at).err().unwrap_or_default();
                     line = usize::MAX;
                     Shown::Folders
                 }

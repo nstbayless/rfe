@@ -15,6 +15,7 @@ use crate::settings::{game_key, Settings};
 use crate::lobby::Plugged;
 use crate::multitap;
 use crate::setup::Setup;
+use crate::stress::Stress;
 use crate::ui::{After, Choice, Game, Ui};
 use crate::video::Picture;
 use std::path::{Path, PathBuf};
@@ -80,14 +81,18 @@ struct Running<'a> {
     achievements: &'a mut Option<Session>,
     /// Others play as well, and would not have the same state.
     netplay: bool,
+    stress: Option<&'a mut Stress>,
 }
 
-fn load_state(core: &Core, achievements: &mut Option<Session>, path: &Path) -> Result<(), String> {
+fn load_state(core: &Core, stress: Option<&mut Stress>, achievements: &mut Option<Session>, path: &Path) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(session) = achievements {
         session.may_load_state()?;
     }
-    core.restore(&data)?;
+    match stress {
+        Some(stress) => stress.load_state(core, data)?,
+        None => core.restore(&data)?,
+    }
     if let Some(session) = achievements {
         session.set_progress(std::fs::read(saves::progress_of(path)).ok());
     }
@@ -116,7 +121,7 @@ impl Game for Running<'_> {
     }
 
     fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String> {
-        let data = self.core.save_state()?;
+        let data = self.stress.as_ref().map_or_else(|| self.core.save_state(), |s| s.save_state(self.core))?;
         let progress = self.achievements.as_ref().map(Session::progress).unwrap_or_default();
         saves::store_state(&saves::state(self.states, slot), &data, &progress, self.slot, picture.as_deref())
     }
@@ -125,7 +130,15 @@ impl Game for Running<'_> {
         if self.netplay {
             return Err(t!("Not available in netplay.").into());
         }
-        load_state(self.core, self.achievements, &saves::state(self.states, slot))
+        load_state(self.core, self.stress.as_deref_mut(), self.achievements, &saves::state(self.states, slot))
+    }
+
+    fn consoles(&self) -> Option<(usize, usize)> {
+        self.stress.as_ref()?.consoles()
+    }
+
+    fn turn_console(&mut self, up: bool) {
+        self.stress.iter_mut().for_each(|s| s.turn(up));
     }
 
     fn refresh_options(&mut self) {
@@ -159,7 +172,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         with_bios.system = folder;
         dirs = &with_bios;
     }
-    let options = match &netplay {
+    let mut options: std::collections::HashMap<_, _> = match &netplay {
         Some(n) => n.options.clone().into_iter().collect(),
         None => Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id),
     };
@@ -168,6 +181,8 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         s.username = n.players.iter().find(|p| p.id == n.me).and_then(|p| std::ffi::CString::new(p.name.as_str()).ok());
         s.rolls_back = n.rollback > 0 && !n.packets;
     }
+    let test = Settings::new(dirs.settings.clone()).stress_test();
+    let mut stress = if netplay.is_none() && test.does_something() { Some(Stress::prepare(test, info, dirs, &mut options)?) } else { None };
     let each = netplay.as_ref().filter(|n| n.each).and_then(|n| n.folder.clone());
     let mut core = match (&netplay, &each) {
         (Some(n), Some(folder)) => {
@@ -208,8 +223,36 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         (Some(n), Some(folder)) => Some(Consoles::open(&n.players, n.me, &consoles::With { core: &dirs.core_path(info), dirs, options: &options, game: &content.path, folder })?),
         _ => None,
     };
+    if let Some(stress) = &mut stress {
+        stress.open(&dirs.core_path(info), dirs, &options, &content.path)?;
+    }
     let mut screen_open = false;
-    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load), (netplay, others));
+    let everyone = netplay.as_ref().map(|n| n.players.clone()).unwrap_or_default();
+    let with = match (netplay, others) {
+        (Some(start), others) => With::Others(start, others),
+        _ => With::Nobody(stress),
+    };
+    let mut elsewhere = None;
+    let mut result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load), with, &mut elsewhere);
+    if let (Some((settled, plugged)), Some(folder)) = (elsewhere, &each) {
+        // Its console was opened as this device's own. Now it has to be the same one as at that player's device.
+        if state().hw.is_some() { std::mem::forget(core) } else { drop(core) }
+        let players: Vec<_> = settled.used.iter().filter_map(|id| everyone.iter().find(|p| p.id == *id)).cloned().collect();
+        state().username = players.iter().find(|p| p.id == settled.console).and_then(|p| std::ffi::CString::new(p.name.as_str()).ok());
+        // What that player saves is not for this device to keep.
+        let mut theirs = dirs.clone();
+        (theirs.saves, theirs.states) = (folder.join("saves"), folder.join("states"));
+        for d in [&theirs.saves, &theirs.states] {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        // The library that was used once stays loaded, with what it remembers.
+        let library = folder.join(format!("core-own{}", std::env::consts::DLL_SUFFIX));
+        std::fs::copy(dirs.core_path(info), &library).map_err(|e| format!("{}: {e}", library.display()))?;
+        let bare = Dirs { saves: consoles::folder_of(folder, crate::core::CONSOLES)?, ..dirs.clone() };
+        core = Core::open(&library, &bare, options.clone())?;
+        let others = Consoles::open(&players, settled.console, &consoles::With { core: &dirs.core_path(info), dirs, options: &options, game: &content.path, folder })?;
+        result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, &theirs, &mut screen_open, (patched, None), With::Settled(settled, plugged, others), &mut None);
+    }
     // The game goes before its files do, and while its OpenGL context still exists.
     if screen_open {
         let _ = ui.screen().enter_core();
@@ -228,15 +271,27 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
     result
 }
 
+/// Who else plays
+enum With {
+    Nobody(Option<Stress>),
+    /// Who has which gamepads may not be known yet.
+    Others(Start, Option<Consoles>),
+    /// It is, and this device's players are at another player's console.
+    Settled(seats::Settled, Plugged, Consoles),
+}
+
 /// What the core was told about multitaps, and what its options were before
 #[derive(Default)]
 struct Wiring {
+    /// All of what was plugged in last
+    last: Plugged,
     ports: Vec<usize>,
     before: Vec<(String, Option<String>)>,
 }
 
 impl Wiring {
     fn change(&mut self, core: &Core, new: &Plugged) {
+        self.last = new.clone();
         {
             let mut s = state();
             // Not kept as settings: they are for these players only.
@@ -257,6 +312,12 @@ impl Wiring {
             self.ports.push(*port);
         }
     }
+}
+
+/// For a console in a thread of its own
+pub fn wire(core: &Core, new: &Plugged) {
+    thread_local!(static WIRING: std::cell::RefCell<Wiring> = std::cell::RefCell::default());
+    WIRING.with_borrow_mut(|w| w.change(core, new));
 }
 
 /// Stella knows which games are played with paddles, but does not say so. If plugging them in changes
@@ -299,7 +360,7 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 #[allow(clippy::too_many_arguments)]
 fn play_loaded(
     ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, [rom, played]: [&Path; 2], system: &str, dirs: &Dirs, screen_open: &mut bool,
-    (patched, mut load): (Option<u32>, Option<PathBuf>), (netplay, others): (Option<Start>, Option<Consoles>),
+    (patched, mut load): (Option<u32>, Option<PathBuf>), with: With, elsewhere: &mut Option<(seats::Settled, Plugged)>,
 ) -> Result<Outcome, String> {
     if crate::stream::is_active() {
         let name = rom.file_name().unwrap_or_default().to_string_lossy();
@@ -326,9 +387,20 @@ fn play_loaded(
         Setup::new(system, &stem, &s.descriptors, &s.controllers).with_paddles(&paddles).with_taps(taps, tap, &s.controllers)
     };
     let mut wiring = Wiring::default();
-    let is_guest = netplay.as_ref().is_some_and(|n| !n.is_host());
-    let (mut netplay, left) = match netplay {
-        Some(start) if start.sets_up => {
+    let is_guest = matches!(&with, With::Others(start, _) | With::Settled(seats::Settled { start, .. }, ..) if !start.is_host());
+    let mut stress = None;
+    let (mut netplay, left) = match with {
+        With::Settled(mut settled, plugged, others) => {
+            // Nobody was heard while the consoles were opened.
+            settled.link.wait_for(Some(seats::PATIENCE));
+            wiring.change(core, &plugged);
+            if let Some(saved) = settled.each_saved.get(&settled.console) {
+                save.replace(core, saved);
+            }
+            (Some(Playing::begin(settled, core, Some(others))?), None)
+        }
+        With::Others(start, others) if start.sets_up => {
+            let (me, each) = (start.me, start.each);
             let saved = core.save_ram().to_vec();
             let (left, taking) = seats::during(start, saved, || set_up_pads(ui, core, &setup, &mut wiring, &settings))?;
             if left.is_some() {
@@ -336,18 +408,28 @@ fn play_loaded(
                 (None, left)
             } else {
                 let settled = taking.done();
+                if each && settled.console != me {
+                    *elsewhere = Some((settled, std::mem::take(&mut wiring.last)));
+                    return Ok(Outcome::Quit);
+                }
                 if let Some(saved) = &settled.saved {
                     save.replace(core, saved);
                 }
                 (Some(Playing::begin(settled, core, others)?), None)
             }
         }
-        Some(start) => {
+        With::Others(start, _) => {
             let mut playing = Playing::new(start, core)?;
-            let left = playing.during(core, || set_up_pads(ui, core, &setup, &mut wiring, &settings));
+            let left = playing.during(core, None, || set_up_pads(ui, core, &setup, &mut wiring, &settings));
             (Some(playing), left)
         }
-        None => (None, set_up_pads(ui, core, &setup, &mut wiring, &settings)),
+        With::Nobody(test) => {
+            stress = test;
+            stress.iter_mut().try_for_each(|s| s.begin(core))?;
+            let left = set_up_pads(ui, core, &setup, &mut wiring, &settings);
+            stress.iter_mut().try_for_each(|s| s.plug_in(&wiring.last))?;
+            (None, left)
+        }
     };
     if let Some(outcome) = left {
         netplay.iter_mut().for_each(|n| n.stop(core));
@@ -401,7 +483,7 @@ fn play_loaded(
         }
         if changes.replace(crate::settings::changes()) != Some(crate::settings::changes()) {
             // Not in netplay: others press buttons as well, and a frame may be run more than once.
-            let account = Account::load(&secrets).filter(|_| settings.achievements() && netplay.is_none());
+            let account = Account::load(&secrets).filter(|_| settings.achievements() && netplay.is_none() && stress.is_none());
             if achievements.as_ref().map(|a| &a.account) != account.as_ref() {
                 achievements.take().into_iter().for_each(Session::finish);
                 ui.screen().set_layers(Vec::new());
@@ -428,14 +510,14 @@ fn play_loaded(
             break Outcome::Open(path);
         }
         if let Some(n) = &mut netplay {
-            // The menu opens once the game is paused for everybody.
+            // The host's menu opens once the game is paused for everybody. For the others it goes on behind their menu.
             menu = events.menu.take().or(menu);
             if n.is_deserted() {
                 menu = Some(crate::ui::Place::Alone);
             }
             n.pause(menu.is_some() || events.paused);
             events.paused = false;
-            if menu.is_some() && (n.is_paused() || n.is_stuck()) {
+            if menu.is_some() && (!n.may_pause() || n.is_paused() || n.is_stuck()) {
                 events.menu = menu.take();
             }
             if std::mem::take(&mut events.reset) {
@@ -444,16 +526,30 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()) };
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut() };
             let choice = match &mut netplay {
                 Some(n) => {
                     let before = play::options();
-                    let choice = n.during(core, || ui.pause(&mut game, place));
+                    let goes_on = !n.may_pause();
+                    let mut ran = || {
+                        std::mem::swap(&mut state().audio, &mut samples);
+                        // It would wait for room, and nothing else is to wait here.
+                        if audio.occupancy().is_none_or(|full| full < 75) {
+                            audio.write(&samples);
+                        }
+                        samples.clear();
+                    };
+                    let choice = n.during(core, goes_on.then_some(&mut ran as &mut dyn FnMut()), || ui.pause(&mut game, place));
                     n.share_options(&before);
                     n.pause(false);
                     choice
                 }
-                None => ui.pause(&mut game, place),
+                None => {
+                    let before = play::options();
+                    let choice = ui.pause(&mut game, place);
+                    stress.iter_mut().try_for_each(|s| s.share_options(&before))?;
+                    choice
+                }
             };
             match choice {
                 Choice::Picked(After::Resume) => {}
@@ -475,6 +571,7 @@ fn play_loaded(
             if let Some(outcome) = set_up_pads(ui, core, &setup, &mut wiring, &settings) {
                 break outcome;
             }
+            stress.iter_mut().try_for_each(|s| s.plug_in(&wiring.last))?;
             was_paused = true;
             continue;
         }
@@ -504,7 +601,10 @@ fn play_loaded(
         let video = ui.screen();
         if events.reset {
             video.enter_core()?;
-            core.reset();
+            match &mut stress {
+                Some(stress) => stress.reset(core)?,
+                None => core.reset(),
+            }
             achievements.iter_mut().for_each(Session::was_reset);
         }
 
@@ -547,7 +647,7 @@ fn play_loaded(
         }
         if let Some((callback, reference)) = frame_time.and_then(|f| Some((f.callback?, f.reference))) {
             // Every device has to do the same in netplay.
-            unsafe { callback(previous.filter(|_| netplay.is_none()).map_or(reference, |p| (now - p).as_micros() as i64)) };
+            unsafe { callback(previous.filter(|_| netplay.is_none() && stress.is_none()).map_or(reference, |p| (now - p).as_micros() as i64)) };
         }
         if let Some(callback) = buffer_status {
             let full = audio.occupancy();
@@ -558,7 +658,7 @@ fn play_loaded(
         video.enter_core()?;
         // Some cores have to have begun.
         if frames == 3 {
-            if let Some(Err(e)) = load.take().map(|file| load_state(core, &mut achievements, &file)) {
+            if let Some(Err(e)) = load.take().map(|file| load_state(core, stress.as_mut(), &mut achievements, &file)) {
                 eprintln!("{e}");
                 match &mut achievements {
                     Some(session) => session.say(t!("Load State"), &e),
@@ -569,10 +669,22 @@ fn play_loaded(
         // Hardcore mode is without them.
         let allowed = !cheats.is_empty() && netplay.is_none() && !achievements.as_ref().is_some_and(Session::is_hardcore);
         if std::mem::replace(&mut cheating, allowed) != allowed {
-            core.set_cheats(if allowed { &cheats } else { &[] });
+            let codes: &[String] = if allowed { &cheats } else { &[] };
+            core.set_cheats(codes);
+            stress.iter_mut().try_for_each(|s| s.set_cheats(codes))?;
         }
         match &mut netplay {
-            None => core.run(),
+            None => match &mut stress {
+                None => core.run(),
+                Some(stress) => {
+                    let input = std::mem::take(&mut state().input);
+                    stress.frame(core, input)?;
+                    while let Some(news) = stress.news() {
+                        let (title, about) = news.split_once('\n').unwrap_or((&news, ""));
+                        notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: title.into(), about: about.into(), ..Default::default() });
+                    }
+                }
+            },
             Some(n) => {
                 let input = std::mem::take(&mut state().input);
                 let frame = n.frame(core, input)?;

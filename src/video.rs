@@ -215,6 +215,9 @@ pub struct Layer {
 
 pub struct Video {
     layers: Vec<Layer>,
+    /// The buttons on a touch screen, and what they leave of the window: its left and top edge, width and height
+    touchpad: Vec<Layer>,
+    room: Option<(i32, i32, u32, u32)>,
     /// Those of the layers, by their ids
     layer_textures: HashMap<u64, glow::Texture>,
     layer_program: Option<glow::Program>,
@@ -328,7 +331,7 @@ impl Video {
             }
             (program, vertices, texture)
         };
-        Ok(Video { layers: Vec::new(), layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chain: None, version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), split: false, rows: (0.0, 1.0), second_place: None })
+        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chain: None, version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), split: false, rows: (0.0, 1.0), second_place: None })
     }
 
     /// Leaves the core's context current.
@@ -392,7 +395,7 @@ impl Video {
         let second = self.surface.second().filter(|_| self.split && p.height > p.width);
         let half = p.height / 2;
         let rows = second.map(|_| (0, half));
-        self.viewport = self.paint(p, self.surface.size(), None, again, rows);
+        self.viewport = self.paint(p, self.surface.size(), self.room(), None, again, rows);
         self.rows = rows.map_or((0.0, 1.0), |_| (0.0, 0.5));
         self.paint_layers(self.surface.size());
         self.surface.swap();
@@ -400,7 +403,7 @@ impl Video {
         if let Some(size) = second.filter(|_| self.surface.begin_second()) {
             // The texture already has the frame.
             let rest = Picture { rgba: None, ..*p };
-            let place = self.paint(&rest, size, None, again, Some((half, p.height)));
+            let place = self.paint(&rest, size, (0, 0, size.0, size.1), None, again, Some((half, p.height)));
             self.surface.end_second();
             self.second_place = Some((place, (half as f32 / p.height as f32, 1.0 - half as f32 / p.height as f32)));
         }
@@ -414,26 +417,39 @@ impl Video {
         crate::input::pointer(x, y, place).map(|at| in_rows(at, rows))
     }
 
-    /// The window's size, in pixels
+    fn room(&self) -> (i32, i32, u32, u32) {
+        let (w, h) = self.surface.size();
+        self.room.unwrap_or((0, 0, w, h))
+    }
+
+    /// The size of what there is for the game, in pixels: the window without the buttons on a touch screen
     pub fn size(&self) -> (u32, u32) {
-        self.surface.size()
+        let (_, _, w, h) = self.room();
+        (w, h)
     }
 
-    /// What `show` puts over the picture from now on, the last on top
-    /// How much of the window is empty left of the game
+    /// How much of that is empty left of the game
     pub fn beside(&self) -> u32 {
-        self.viewport.0.max(0) as u32
+        (self.viewport.0 - self.room().0).max(0) as u32
     }
 
+    /// The buttons on the touch screen, placed in the window, and what they leave of it. None: there are none.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_touchpad(&mut self, room: Option<(i32, i32, u32, u32)>, layers: Vec<Layer>) {
+        (self.room, self.touchpad) = (room, layers);
+    }
+
+    /// What `show` puts over the picture from now on, the last on top; placed in what `size` is of
     pub fn set_layers(&mut self, layers: Vec<Layer>) {
         self.layers = layers;
     }
 
     fn paint_layers(&mut self, (win_w, win_h): (u32, u32)) {
+        let (left, top, _, _) = self.room();
         let gl = &self.gl;
-        let layers = &self.layers;
+        let layers: Vec<(&Layer, (i32, i32))> = self.layers.iter().map(|l| (l, (l.at.0 + left, l.at.1 + top))).chain(self.touchpad.iter().map(|l| (l, l.at))).collect();
         self.layer_textures.retain(|id, texture| {
-            let used = layers.iter().any(|l| l.id == *id);
+            let used = layers.iter().any(|l| l.0.id == *id);
             if !used {
                 unsafe { gl.delete_texture(*texture) };
             }
@@ -445,7 +461,7 @@ impl Video {
             gl.viewport(0, 0, win_w as i32, win_h as i32);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            for layer in layers {
+            for (layer, at) in layers {
                 let texture = match self.layer_textures.get(&layer.id) {
                     Some(texture) => *texture,
                     None => {
@@ -465,8 +481,8 @@ impl Video {
                 // From the window's pixels to -1..1, upwards
                 let x = |x: i32| x as f32 * 2.0 / win_w.max(1) as f32 - 1.0;
                 let y = |y: i32| 1.0 - y as f32 * 2.0 / win_h.max(1) as f32;
-                let (left, top) = (x(layer.at.0), y(layer.at.1));
-                let (right, bottom) = (x(layer.at.0 + layer.size.0 as i32), y(layer.at.1 + layer.size.1 as i32));
+                let (left, top) = (x(at.0), y(at.1));
+                let (right, bottom) = (x(at.0 + layer.size.0 as i32), y(at.1 + layer.size.1 as i32));
                 let corners = [left, top, 0.0, 0.0, left, bottom, 0.0, 1.0, right, top, 1.0, 0.0, right, bottom, 1.0, 1.0f32];
                 let data: Vec<u8> = corners.iter().flat_map(|v| v.to_ne_bytes()).collect();
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STREAM_DRAW);
@@ -498,7 +514,7 @@ impl Video {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             self.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
             self.restore();
-            self.paint(p, (width, height), Some(framebuffer), again, None);
+            self.paint(p, (width, height), (0, 0, width, height), Some(framebuffer), again, None);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             self.gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
             self.gl.delete_framebuffer(framebuffer);
@@ -510,17 +526,18 @@ impl Video {
     }
 
     /// Draws into the window, or into a framebuffer of this size: only lines `rows.0` to `rows.1` of
-    /// the picture if there are rows, and then without a shader. Returns where the picture is.
-    fn paint(&mut self, p: &Picture, (win_w, win_h): (u32, u32), framebuffer: Option<glow::Framebuffer>, again: bool, rows: Option<(u32, u32)>) -> (i32, i32, i32, i32) {
+    /// the picture if there are rows, and then without a shader. `room`: the part of it to use. Returns where the picture is.
+    fn paint(&mut self, p: &Picture, (win_w, win_h): (u32, u32), room: (i32, i32, u32, u32), framebuffer: Option<glow::Framebuffer>, again: bool, rows: Option<(u32, u32)>) -> (i32, i32, i32, i32) {
         let lines = rows.map_or(p.height, |r| r.1.saturating_sub(r.0));
         let square = p.width as f32 / lines.max(1) as f32;
         let mut aspect = if p.aspect > 0.0 { p.aspect * p.height as f32 / lines.max(1) as f32 } else { square };
         if p.rotation % 2 == 1 {
             aspect = 1.0 / aspect;
         }
-        let w = (win_w as f32).min(win_h as f32 * aspect).round();
-        let h = (win_h as f32).min(win_w as f32 / aspect).round();
-        let viewport = (((win_w as f32 - w) / 2.0) as i32, ((win_h as f32 - h) / 2.0) as i32, w as i32, h as i32);
+        let (room_w, room_h) = (room.2 as f32, room.3 as f32);
+        let w = room_w.min(room_h * aspect).round();
+        let h = room_h.min(room_w / aspect).round();
+        let viewport = (room.0 + ((room_w - w) / 2.0) as i32, room.1 + ((room_h - h) / 2.0) as i32, w as i32, h as i32);
         if let Some(rgba) = p.rgba {
             let pixels = glow::PixelUnpackData::Slice(Some(rgba));
             let (w, h) = (p.width as i32, p.height as i32);

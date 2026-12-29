@@ -94,7 +94,7 @@ fn ids_of(key: &str) -> Option<(u16, u16)> {
 /// What can be told without knowing the game
 fn mistakes(own: &Map<String, Value>) -> Vec<String> {
     let mut found = Vec::new();
-    let known = |key: &str| Kind::from_id(key).is_some_and(|k| k != Kind::Keyboard);
+    let known = |key: &str| Kind::from_id(key).is_some_and(Kind::is_mapped);
     for (key, pad) in own {
         if !known(key) && ids_of(key).is_none() {
             found.push(t!("unknown gamepad “{key}”", key));
@@ -262,7 +262,8 @@ impl Book {
                 way("up", Button::DPadUp, Axis::LeftY, true), way("down", Button::DPadDown, Axis::LeftY, false),
                 way("left", Button::DPadLeft, Axis::LeftX, true), way("right", Button::DPadRight, Axis::LeftX, false),
             ],
-            scroll: ["scroll up", "scroll down"].map(|name| list(name).unwrap_or_default()),
+            // On a touch screen there are no sticks in the menus.
+            scroll: ["scroll up", "scroll down"].map(|name| list(name).filter(|_| model.kind != Kind::Touch).unwrap_or_default()),
         }
     }
 }
@@ -308,6 +309,16 @@ enum By {
     /// By place, but the bottom button for the right one and the left one for the top one
     Transposed,
 }
+
+/// What on the gamepad of a touch screen stands for each target: src/android.rs presses it.
+const TOUCH: [Source; TARGETS] = {
+    use Source::{Axis as A, Button as B};
+    [
+        B(Button::South), B(Button::West), B(Button::Back), B(Button::Start), B(Button::DPadUp), B(Button::DPadDown), B(Button::DPadLeft), B(Button::DPadRight),
+        B(Button::East), B(Button::North), B(Button::LeftShoulder), B(Button::RightShoulder), A(Axis::TriggerLeft, false), A(Axis::TriggerRight, false), B(Button::LeftStick), B(Button::RightStick),
+        A(Axis::LeftX, true), A(Axis::LeftX, false), A(Axis::LeftY, true), A(Axis::LeftY, false), A(Axis::RightX, true), A(Axis::RightX, false), A(Axis::RightY, true), A(Axis::RightY, false),
+    ]
+};
 
 /// The four directions of the crosses and sticks, in the order of `WAYS`
 const CROSSES: [[usize; 4]; 3] = [[6, 7, 4, 5], [16, 17, 18, 19], [20, 21, 22, 23]];
@@ -494,6 +505,12 @@ impl Builder<'_> {
             (0..TARGETS).filter(|t| !self.has(*t)).for_each(|t| keys[t] = None);
             return several(keys);
         }
+        if self.model.kind == Kind::Touch {
+            // It shows what is on the emulated pad, and that is what it is.
+            let mut same = TOUCH.map(Some);
+            (0..TARGETS).filter(|t| !self.has(*t)).for_each(|t| same[t] = None);
+            return several(same);
+        }
         self.sticks();
         if by == By::Name {
             self.by_name();
@@ -501,7 +518,19 @@ impl Builder<'_> {
         self.by_place(by == By::Transposed, true);
         self.fill();
         self.by_place(by == By::Transposed, false);
-        several(self.layout)
+        self.with_triggers()
+    }
+
+    /// If only the shoulder buttons do something and not the triggers behind them, those do the same.
+    fn with_triggers(&self) -> Layout {
+        let mut layout = several(self.layout);
+        let pairs = [(Button::LeftShoulder, Axis::TriggerLeft), (Button::RightShoulder, Axis::TriggerRight)].map(|(b, a)| (Source::Button(b), Source::Axis(a, false)));
+        if !self.odd() && pairs.iter().all(|(shoulder, trigger)| self.layout.contains(&Some(*shoulder)) && self.free(*trigger)) {
+            for (shoulder, trigger) in pairs {
+                layout.iter_mut().filter(|l| l.contains(&shoulder)).for_each(|l| l.push(trigger));
+            }
+        }
+        layout
     }
 }
 
@@ -525,7 +554,14 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
     let on_host = |name: &str| labelled(model, name).is_some();
     let nominal = ["A", "B"].iter().all(|n| on_pad(n) && on_host(n));
     let (list, written_for) = book.list(model, &pad.list(system));
-    let mut list = if model.kind == Kind::Keyboard || pad.aims { vec!["automatic".into()] } else { list };
+    let mut list = match model.kind {
+        // Always the same, and nothing to change about it
+        Kind::Touch => vec!["standard".into()],
+        Kind::Keyboard => vec!["automatic".into()],
+        _ if pad.aims => vec!["automatic".into()],
+        _ => list,
+    };
+    let custom = custom.filter(|_| model.kind != Kind::Touch);
     // What goes by where Xbox's letters are is not what a gamepad with Nintendo's should begin with.
     let elsewhere = |one: &Value| nominal && model.faces == Faces::Bayx && one.get("letters").is_some_and(|l| l == "xbox");
     list.sort_by_key(elsewhere);
@@ -637,7 +673,7 @@ pub fn shortcomings(system: &str, model: Model, pad: &PadType, layout: &Layout) 
 pub fn everything() -> String {
     let book = book();
     let mut pads = Map::new();
-    for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Keyboard) {
+    for kind in Kind::ALL.into_iter().filter(|k| k.is_mapped()) {
         let model: Model = kind.into();
         let labels = |list: &[Source]| -> Vec<&str> { list.iter().map(|s| s.label(model)).collect() };
         let mut systems = Map::new();
@@ -734,6 +770,22 @@ mod tests {
         assert_eq!(on("psx", XboxOne, &all("psx", XboxOne)[0], &["Cross"]), ["A"]);
         assert_eq!(names(&all("snes", SwitchPro)), ["nominal"], "the same either way");
         assert_eq!(on("gc", XboxOne, &all("gc", XboxOne)[1], &["B"]), ["X"]);
+    }
+
+    #[test]
+    fn triggers_like_shoulders() {
+        use Kind::*;
+        let of = |system: &str, kind: Kind, name: &str| {
+            let target = pad(system).targets.iter().find(|t| t.1 == name).unwrap().0;
+            all(system, kind)[0].layout[target].clone()
+        };
+        let left = vec![Source::Button(Button::LeftShoulder), Source::Axis(Axis::TriggerLeft, false)];
+        for (system, name) in [("snes", "L"), ("gba", "L"), ("nds", "L"), ("megadrive", "X")] {
+            assert_eq!(of(system, Xbox360, name), left, "{system}");
+        }
+        assert_eq!(of("snes", SwitchPro, "R").len(), 2);
+        // Where the triggers have something else to do, or there are none
+        assert_eq!((of("psx", Xbox360, "L1").len(), of("psx", Xbox360, "L2").len(), of("n64", N64, "L").len(), of("nes", Xbox360, "A").len()), (1, 1, 1, 1));
     }
 
     #[test]
@@ -890,12 +942,12 @@ mod tests {
         assert_eq!(ui(Kind::SwitchPro).confirm[0], Source::Button(Button::East));
         assert_eq!((ui(Kind::GameCube).cancel[0], ui(Kind::GameCube).alt[0]), (Source::Button(Button::West), Source::Button(Button::North)));
         assert_eq!(ui(Kind::Wii).ways[0], [Source::Button(Button::DPadRight)]);
-        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Keyboard) {
+        for kind in Kind::ALL.into_iter().filter(|k| k.is_mapped()) {
             let ui = ui(kind);
             assert!(!ui.confirm.is_empty() && ui.finish == [Source::Button(Button::Start)] && !ui.cancel.is_empty() && !ui.alt.is_empty(), "{kind:?}");
             assert!(!ui.confirm.iter().any(|s| ui.cancel.contains(s) || ui.alt.contains(s)) && !ui.cancel.iter().any(|s| ui.alt.contains(s)), "{kind:?}");
         }
-        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Keyboard) {
+        for kind in Kind::ALL.into_iter().filter(|k| k.is_mapped()) {
             let ui = ui(kind);
             let others = [&ui.confirm, &ui.finish, &ui.cancel, &ui.alt].into_iter().chain(&ui.ways);
             assert!(!others.flatten().any(|s| ui.delete.contains(s)), "{kind:?}");
@@ -937,7 +989,7 @@ mod tests {
     #[test]
     fn printed() {
         let all = gamepads(&everything()).unwrap();
-        assert_eq!((mistakes(&all), all.len()), (Vec::new(), Kind::ALL.len() - 1));
+        assert_eq!((mistakes(&all), all.len()), (Vec::new(), Kind::ALL.len() - 2));
         let one = &all["n64"]["mappings"]["megadrive"][0];
         assert_eq!((one["name"].as_str(), one["buttons"]["B"].as_str(), one["buttons"]["D-pad"].as_str()), (Some("grid"), Some("C down"), Some("D-pad")));
     }

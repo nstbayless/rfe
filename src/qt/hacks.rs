@@ -474,6 +474,9 @@ impl Qt {
     fn find_hacks(&mut self, dirs: &Dirs, game: &Entry, there: &[There]) -> Result<(), String> {
         let title = format!("{}\n{}", self.title_of(game), t!("Download Hacks"));
         let Some(plaza) = self.plaza(&title) else { return Ok(()) };
+        if !self.may_download() {
+            return Ok(());
+        }
         let (client, system, name) = (plaza.clone(), game.system.clone(), self.title_of(game));
         let Some(found) = self.wait(t!("Searching Romhack Plaza..."), &Arc::default(), move || client.search(&system, &name)) else { return Ok(()) };
         let found = found?;
@@ -586,6 +589,9 @@ impl Qt {
         let file = cheats::database(dirs);
         let mut problem = String::new();
         if !file.is_file() {
+            if !self.may_download() {
+                return Ok(());
+            }
             let progress = Arc::new(Progress::default());
             let (d, p) = (dirs.clone(), progress.clone());
             match self.wait(t!("Downloading cheat database"), &progress, move || cheats::download(&d, &p)) {

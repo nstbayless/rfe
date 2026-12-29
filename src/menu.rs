@@ -8,6 +8,7 @@ use crate::input::Bus;
 use crate::sdl::{Effects, Sdl};
 use crate::scheme::{self, Scheme};
 use crate::stage::{Pressed, Stage};
+use crate::touchpad;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{qual_name, DocumentConfig, FontContext, LocalName, NodeId, QualName};
@@ -38,6 +39,10 @@ impl NetProvider for Assets {
             "/fonts/press-start-2p-400.woff2" => asset!("fonts/press-start-2p-400.woff2").to_vec(),
             "/fonts/promptfont.ttf" => glyphs::FONTS[0].to_vec(),
             "/fonts/kenney.ttf" => glyphs::FONTS[1].to_vec(),
+            path if path.starts_with(touchpad::PREVIEWS) => match touchpad::preview_file(&path[touchpad::PREVIEWS.len()..]) {
+                Some(data) => data,
+                None => return handler.error(url, "no such picture".into()),
+            },
             path if path.starts_with(PICTURES) => match std::fs::read(picture_file(&path[PICTURES.len()..])) {
                 Ok(data) => data,
                 Err(e) => return handler.error(url, e.to_string()),
@@ -231,6 +236,8 @@ pub struct Page<'a> {
     pub movable: bool,
     /// What Alt does on a page with a list: `Answer::Alt`
     pub alt: Option<&'a str>,
+    /// The button for going back does so only when it is held: `Menu::hold` shows for how long.
+    pub held_back: Option<Glyph>,
     /// Who takes part in netplay, with their colours and how they are: boxes above the list
     pub players: Vec<(String, [u8; 3], String)>,
 }
@@ -262,6 +269,8 @@ pub struct Item<'a> {
     pub removable: bool,
     /// It is only there to be read: it cannot be chosen.
     pub fixed: bool,
+    /// It can be chosen, but left and right do nothing, on a page where they turn others.
+    pub still: bool,
     /// It does not work here, and is shown so.
     pub grey: bool,
     /// Above it: what this and the next ones belong to
@@ -296,8 +305,8 @@ pub struct PadsPage {
     pub next_built_in: bool,
     /// The multitap that is used, and whether there are others
     pub tap: Option<(String, bool)>,
-    /// In netplay: the players at other devices, with their colours, and the port of each gamepad they have
-    pub others: Vec<(usize, String, [u8; 3], bool)>,
+    /// In netplay: whose each of `Stage::far` is, and whether they are ready
+    pub others: Vec<(String, bool)>,
     /// What this device waits for, or the seconds that are left
     pub waiting: Option<String>,
 }
@@ -312,6 +321,8 @@ pub struct PlayerPart {
     pub prompts: Vec<(Glyph, &'static str)>,
     /// The mapping, while it is being chosen
     pub mapping: Vec<(Vec<Glyph>, Glyph)>,
+    /// Instead of it, the address of a picture of the buttons that will be on the touch screen
+    pub preview: Option<String>,
     /// What is wrong with that mapping
     pub warnings: Vec<String>,
     /// Instead of it, while they change it
@@ -347,6 +358,9 @@ pub enum Action {
     Done,
     /// Only matters to the keyboard.
     Type(char),
+    /// To where another letter begins, on the home screen
+    PageUp,
+    PageDown,
     /// Erase/Delete/Alt2: deletes, on the keyboard too; opens the search on the home screen
     Erase,
 }
@@ -425,6 +439,7 @@ pub struct Menu {
     removable: Vec<bool>,
     /// See `Item::fixed`
     fixed: Vec<bool>,
+    still: Vec<bool>,
     /// The game, behind the menu: RGBA, and its size
     backdrop: Option<(Vec<u8>, (u32, u32))>,
     /// The backdrop is a paused game: how that looks behind the pages, once it was needed. A page
@@ -497,7 +512,7 @@ const ROW: usize = 30;
 const LARGE_LINES: usize = 17;
 
 /// Fewer with warnings above, or they would cover the gamepad's name. `wide`: how many times the
-/// screen's height a player has.
+/// `unit` a player has.
 fn mapping_lines(warnings: &[String], wide: f64) -> usize {
     // About, in the style sheet's pixels, of which the screen is 800 high
     let letters = ((wide * 800.0 - 66.0) / 5.5).max(10.0);
@@ -647,7 +662,7 @@ fn markup(p: &Page) -> String {
             let slider = item.level.map(|l| format!(r#"<span class="slider"><span class="level" style="width: {}%"></span></span>"#, l.min(100))).unwrap_or_default();
             let value = match item.value.as_str() {
                 "" => String::new(),
-                value if p.turns && !item.fixed && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
+                value if p.turns && !item.fixed && !item.still && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
             let grey = if item.grey { " data-disabled" } else { "" }.to_string() + if item.held { " data-selected" } else { "" };
@@ -667,7 +682,10 @@ fn markup(p: &Page) -> String {
         let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
         let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["erase"], t!("delete"))) } else { String::new() };
         let alt = p.alt.or(p.movable.then(|| t!("move"))).map(|what| badge(&["alt"], what)).unwrap_or_default();
-        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), badge(&["back"], t!("back")));
+        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), match &p.held_back {
+            Some(what) => format!(r#"<span class="mako-badge">{} {}</span>"#, held_glyph(what), t!("back")),
+            None => badge(&["back"], t!("back")),
+        });
     } else {
         let (alt, back) = match p.background {
             Some(what) => (badge(&["alt"], t!("cancel")), what),
@@ -855,6 +873,7 @@ fn edit_rows(edit: &EditPart, shown: usize, large: bool, room: f64) -> String {
 /// What goes on top of the drawing of the gamepad setup.
 fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>) -> String {
     let stage = &page.stage;
+    let wide = size.0 as f64 / unit(size);
     let place = |(left, width): (f64, f64)| format!("left: {:.3}%; width: {:.3}%", left * 100.0, width * 100.0);
     // On top of all else
     let mut large = String::new();
@@ -862,14 +881,14 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
     for (port, name) in page.ports.iter().enumerate() {
         let place = place(stage.column(port, size));
         out += &format!(r#"<div class="type" style="{place}">{}</div>"#, escape(name));
-        if !stage.cells.iter().any(|c| c.port == port) {
+        if !stage.is_used(port) {
             let (class, what) = if stage.is_next(port) { ("join next", if page.next_built_in { t!("JOIN") } else { t!("MULTITAP") }) } else { ("join", t!("JOIN")) };
             out += &format!(r#"<div class="{class}" style="{place}">P{}<br>{what}</div>"#, port + 1);
         }
     }
     for ((cell, player), own) in stage.cells.iter().zip(&page.players).zip(stage.colours()) {
         let (left, width) = stage.cell(cell, size);
-        let lines = mapping_lines(&player.warnings, width * size.0 as f64 / size.1.max(1) as f64);
+        let lines = mapping_lines(&player.warnings, width * wide);
         let place = place((left, width));
         let choice = escape(&player.choice);
         let choice = match (player.ready, player.more) {
@@ -881,19 +900,19 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
         let warnings: String = escape(&player.warnings.join(" · "));
         let warnings = if warnings.is_empty() { warnings } else { format!(r#"<div class="warning">{warnings}</div>"#) };
         // Every player has a colour. With six or more there is little room.
-        let narrow = if width * (size.0 as f64) < 0.32 * size.1 as f64 { " narrow" } else { "" };
+        let narrow = if width * wide < 0.32 { " narrow" } else { "" };
         let colour = format!("player{}{narrow}", own + 1);
         // For a line, without what is around it
-        let room = |width: f64| width * size.0 as f64 / size.1.max(1) as f64 * 800.0 - if narrow.is_empty() { 126.0 } else { 78.0 };
+        let room = |width: f64| width * wide * 800.0 - if narrow.is_empty() { 126.0 } else { 78.0 };
         if let Some(edit) = &player.edit {
             // The room above is this player's own, and a single player has all of it.
-            let wide = if stage.cells.len() == 1 { (0.75 * size.1 as f64 / size.0 as f64).min(0.98).max(width) } else { width };
-            let left = (left + (width - wide) / 2.0).clamp(0.01, (0.99 - wide).max(0.01));
+            let part = if stage.cells.len() == 1 { (0.75 / wide).min(0.98).max(width) } else { width };
+            let left = (left + (width - part) / 2.0).clamp(0.01, (0.99 - part).max(0.01));
             let shown = LARGE_LINES - if warnings.is_empty() { 0 } else { MAPPING_LINES - lines };
-            let place = format!("left: {:.3}%; width: {:.3}%", left * 100.0, wide * 100.0);
+            let place = format!("left: {:.3}%; width: {:.3}%", left * 100.0, part * 100.0);
             large += &format!(
                 r#"<div class="mapping large {colour}" style="{place}"><div class="mako-window"><div class="head">{choice}</div><div class="head small">{prompts}</div>{warnings}{}{}</div></div>"#,
-                columns(), edit_rows(edit, shown, wide * size.0 as f64 / size.1.max(1) as f64 > 0.5, room(wide))
+                columns(), edit_rows(edit, shown, part * wide > 0.5, room(part))
             );
         } else {
             out += &format!(r#"<div class="choice" style="{place}">{choice}</div><div class="prompts{narrow}" style="{place}">{prompts}</div>"#);
@@ -910,6 +929,8 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
             // The keyboard's is only pressed.
             let end = if cell.host.id == crate::input::KEYBOARD { t!("{back}: end test", back = glyph(back)) } else { t!("Hold {back} to end test", back = held_by(back, &cell.host.id.to_string())) };
             out += &format!(r#"<div class="mapping testing {colour}" style="{place}"><div class="mako-window"><div>{}</div><div class="end">{end}</div></div></div>"#, t!("Input Test"));
+        } else if let Some(preview) = &player.preview {
+            out += &format!(r#"<div class="mapping {colour}" style="{place}">{warnings}<div class="mako-window touch"><img src="{preview}"></div></div>"#);
         } else if !player.mapping.is_empty() {
             let roll = rolls.entry(cell.host.id).or_insert_with(Roll::new);
             roll.seen = (lines * ROW) as f64;
@@ -927,12 +948,14 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
         let turn = |sign| if *others { format!(r#"<span class="turn">{sign}</span>"#) } else { String::new() };
         out += &format!(r#"<div class="tap">{}&nbsp;&nbsp; {} &nbsp;&nbsp;{}</div>"#, turn('◀'), escape(name), turn('▶'));
     }
-    for port in 0..page.ports.len() {
-        let names: String = page.others.iter().filter(|o| o.0 == port).map(|(_, name, [r, g, b], ready)| {
-            format!(r#"<span class="other{}" style="border-color: rgb({r}, {g}, {b})">{}</span> "#, if *ready { " ready" } else { "" }, escape(name))
-        }).collect();
-        if !names.is_empty() {
-            out += &format!(r#"<div class="others" style="{}">{names}</div>"#, place(stage.column(port, size)));
+    out += &(0..LIT).map(|i| format!(r#"<div class="lit" id="lit{i}" style="display: none">-</div>"#)).collect::<String>();
+    for (far, (name, ready)) in stage.far.iter().zip(&page.others) {
+        let (left, width) = stage.part(far.port, far.place, size);
+        let (place, player) = (place((left, width)), format!("player{}", far.port % 8 + 1));
+        let narrow = if width * wide < 0.32 { " narrow" } else { "" };
+        out += &format!(r#"<div class="far {player}{narrow}" style="{place}"><span class="mako-window">{}</span></div>"#, escape(name));
+        if *ready {
+            out += &format!(r#"<div class="choice" style="{place}"><span class="mako-badge {player}">{}</span></div>"#, t!("READY"));
         }
     }
     if let Some(waiting) = &page.waiting {
@@ -996,14 +1019,41 @@ fn out_of_focus(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
     out
 }
 
+/// Is the window upright, as a phone's is?
+pub fn is_upright((width, height): (u32, u32)) -> bool {
+    height > width
+}
+
+/// What the pages are laid out by, in pixels: the window's height, or if it is upright its width, so
+/// that all is as large then. It is at least `UPRIGHT` times as high as that.
+pub fn unit(size: (u32, u32)) -> f64 {
+    let (width, height) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    if is_upright(size) { width.min(height / UPRIGHT) } else { height }
+}
+
+const UPRIGHT: f64 = 1.6;
+
+/// What is taken from an upright window's top by a camera, in pixels
+pub fn top_inset(size: (u32, u32)) -> f64 {
+    #[cfg(target_os = "android")]
+    if is_upright(size) {
+        return (crate::android::top_inset() as f64).min(size.1 as f64 * 0.15);
+    }
+    let _ = size;
+    0.0
+}
+
 /// Readable from across a room: how many pixels one of the style sheet's is
-pub fn scale((_, height): (u32, u32)) -> f32 {
-    (height as f32 / 800.0).clamp(0.5, 5.0)
+pub fn scale(size: (u32, u32)) -> f32 {
+    (unit(size) as f32 / 800.0).clamp(0.5, 5.0)
 }
 
 fn viewport(size: (u32, u32)) -> Viewport {
     Viewport::new(size.0, size.1, scale(size), ColorScheme::Dark)
 }
+
+/// So many buttons at most are labelled at a time, in the gamepad setup.
+const LIT: usize = 48;
 
 /// How long a toast stays
 const TOAST: Duration = Duration::from_millis(5500);
@@ -1050,7 +1100,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1104,6 +1154,23 @@ impl Menu {
     pub fn light(&mut self, pressed: Vec<Pressed>) {
         if self.pads.as_mut().is_some_and(|p| p.stage.light(pressed)) {
             self.drawn = None;
+            let labels: Vec<_> = self.pads.iter().flat_map(|p| p.stage.labels(self.size)).map(|(at, text, colour)| (at, text.to_string(), colour)).collect();
+            let scale = viewport(self.size).scale_f64();
+            for i in 0..LIT {
+                let id = format!("lit{i}");
+                let label = labels.get(i);
+                if let Some((_, text, _)) = label {
+                    self.set_text(&id, text);
+                }
+                let Some(node) = self.doc.get_element_by_id(&id) else { continue };
+                let mut change = self.doc.mutate();
+                change.set_style_property(node, "display", if label.is_some() { "block" } else { "none" });
+                if let Some((at, _, [r, g, b])) = label {
+                    change.set_style_property(node, "left", &format!("{:.1}px", at.x / scale));
+                    change.set_style_property(node, "top", &format!("{:.1}px", at.y / scale));
+                    change.set_style_property(node, "color", &format!("rgb({r}, {g}, {b})"));
+                }
+            }
         }
     }
 
@@ -1204,6 +1271,7 @@ impl Menu {
         self.visible = page.visible();
         self.removable = page.items.iter().map(|i| i.removable).collect();
         self.fixed = page.items.iter().map(|i| i.fixed).collect();
+        self.still = page.items.iter().map(|i| i.still).collect();
         self.doc = open(&markup(page), &self.fonts, self.size);
         let lines = self.doc.query_selector_all(".mako-list-item").unwrap_or_default();
         self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
@@ -1221,11 +1289,24 @@ impl Menu {
         self.selected = 0;
         self.select(0);
         self.text = None;
+        self.keep_clear();
         if !page.text.is_empty() {
             self.fit_text();
         }
         if !page.problem.is_empty() {
             self.play(Sound::Error);
+        }
+    }
+
+    /// Keeps the page below what is at the top of the window.
+    fn keep_clear(&mut self) {
+        let inset = top_inset(self.size) / viewport(self.size).scale_f64();
+        let Some(main) = self.doc.query_selector("main:not(.book)").ok().flatten() else { return };
+        let mut change = self.doc.mutate();
+        if inset > 0.0 {
+            change.set_style_property(main, "padding-top", &format!("{:.0}px", inset + 20.0));
+        } else {
+            change.remove_style_property(main, "padding-top");
         }
     }
 
@@ -1634,7 +1715,7 @@ impl Menu {
                 return Some(Answer::Line(0));
             }
             _ if count == 0 => return None,
-            Action::Left | Action::Right if self.turns && self.is_fixed(self.selected) => return None,
+            Action::Left | Action::Right if self.turns && (self.is_fixed(self.selected) || self.still.get(self.selected).is_some_and(|s| *s)) => return None,
             Action::Left | Action::Right if self.turns => {
                 if !self.volumes {
                     self.play(Sound::Cursor);
@@ -1645,7 +1726,7 @@ impl Menu {
             Action::Hover(x, y) => self.line_at(x, y)?,
             Action::Accept | Action::Done => self.selected,
             Action::Click(x, y) => self.line_at(x, y)?,
-            Action::Type(_) | Action::Erase | Action::Alt | Action::Release => return None,
+            Action::Type(_) | Action::Erase | Action::Alt | Action::Release | Action::PageUp | Action::PageDown => return None,
         };
         if let Some(k) = &mut self.keyboard {
             k.typing &= matches!(action, Action::Hover(..));
@@ -1749,6 +1830,7 @@ impl Menu {
             self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
             self.doc.set_viewport(viewport(size));
             self.drawn = None;
+            self.keep_clear();
             // Its words are placed by the shape of the window.
             if let Some(page) = self.pads.take() {
                 self.lay_out_pads(page);
@@ -2003,7 +2085,7 @@ mod tests {
             let host = Host { id: 1, model: Kind::Xbox360.into(), name: "Xbox 360".into(), bus: Bus::Usb, steams: false, address: "045E:028E".into() };
             let pad = include_str!("../assets/gamepads/emulated/n64.svg");
             PadsPage {
-                stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1) }], None), ports: vec![String::new(); 4],
+                stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1), covered: false }], Vec::new(), None), ports: vec![String::new(); 4],
                 players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None, others: Vec::new(), waiting: None,
             }
         };
@@ -2020,6 +2102,32 @@ mod tests {
         m.show_pads(page(vec![(vec![Glyph::Icon('\u{21d3}')], Glyph::Framed("A".into())); 9]));
         m.draw(SIZE).unwrap();
         assert!(bright(&m, 1, 480, 672) < picture / 2);
+    }
+
+    /// What is pressed says what it is called.
+    #[test]
+    fn labels() {
+        use crate::stage::Far;
+        let mut m = menu();
+        let pads = [("psx", include_str!("../assets/gamepads/emulated/psx.svg")), ("megadrive", include_str!("../assets/gamepads/emulated/megadrive.svg")), ("n64", include_str!("../assets/gamepads/emulated/n64.svg")), ("snes", include_str!("../assets/gamepads/emulated/snes.svg"))];
+        let far = (0..4).map(|port| Far { port, place: (0, 1) }).collect();
+        let stage = Stage::new(&pads.map(|p| p.1), Vec::new(), false, Vec::new(), far, None);
+        let others = (0..4).map(|n| (format!("Player {n}"), n % 2 == 0)).collect();
+        m.show_pads(PadsPage { stage, ports: vec![String::new(); 4], players: Vec::new(), help: String::new(), next_built_in: false, tap: None, others, waiting: None });
+        m.draw(SIZE).unwrap();
+        let before = m.pixels.clone();
+        let mut pressed = Vec::new();
+        for (port, (system, _)) in pads.iter().enumerate() {
+            pressed.extend(crate::setup::known_buttons(system).into_iter().map(|(target, name)| Pressed { port, target, names: vec![name], colour: [[40, 60, 240], [40, 200, 60], [230, 50, 50], [220, 200, 60]][port] }));
+        }
+        m.light(pressed);
+        m.draw(SIZE).unwrap();
+        // The text is outside the lit area too, in the opposite colour: orange on the first pad's blue
+        let orange = |pixels: &[u8]| pixels.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 180 && p[2] < 110).count();
+        assert!(orange(&before) == 0 && orange(&m.pixels) > 100, "{}", orange(&m.pixels));
+        m.light(Vec::new());
+        m.draw(SIZE).unwrap();
+        assert!(orange(&m.pixels) == 0);
     }
 
     #[test]

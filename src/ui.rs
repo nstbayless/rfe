@@ -96,6 +96,10 @@ pub trait Game {
     /// `picture`: what is seen, as a PNG
     fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String>;
     fn load_state(&mut self, slot: usize) -> Result<(), String>;
+    /// In a stress test with several consoles: which one is shown, and how many there are
+    fn consoles(&self) -> Option<(usize, usize)>;
+    /// Shows the next one, or the one before.
+    fn turn_console(&mut self, up: bool);
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
     /// None: RetroAchievements are off, or there is no account.
