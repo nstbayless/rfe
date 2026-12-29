@@ -20,6 +20,10 @@ struct Library;
 
 impl Drop for Library {
     fn drop(&mut self) {
+        // On Android the window is SDL's too, and stays for as long as the process does (android.rs).
+        #[cfg(target_os = "android")]
+        unsafe { sys::SDL_QuitSubSystem(sys::SDL_INIT_GAMEPAD | sys::SDL_INIT_EVENTS | sys::SDL_WasInit(sys::SDL_INIT_AUDIO)) }
+        #[cfg(not(target_os = "android"))]
         unsafe { sys::SDL_Quit() }
     }
 }

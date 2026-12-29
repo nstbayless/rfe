@@ -71,6 +71,8 @@ pub enum Place {
     /// Whether to do these after all
     Reset,
     Exit,
+    /// The others all left a game that was played over netplay.
+    Alone,
 }
 
 /// What to do after the pause menu

@@ -42,8 +42,13 @@ const MARGIN: f64 = 0.06;
 const CLOUD_SIZE: f64 = 0.075;
 /// How far the captions are from the pictures, whose shadow is between them
 const BELOW: f64 = 0.036;
-/// A line of the prompts at the top right
+/// A line at the top right
 const CORNER: (f64, f64) = (0.9, 0.075);
+/// The box there: how wide an entry is, and what comes before the first
+const ENTRY: f64 = 0.225;
+const BEFORE: f64 = 0.075;
+/// With fewer games there is no search in the box, unless some are in categories, and with fewer than that no button for it.
+const SEARCHABLE: (usize, usize) = (8, 4);
 /// From one to the next
 const CORNER_STEP: f64 = 0.09;
 /// The row above is this much less opaque, and out of focus.
@@ -142,7 +147,9 @@ enum Key {
     Head,
     Foot,
     Message,
-    Settings,
+    Corner,
+    /// Of netplay
+    Players,
     Update,
     Toast,
     /// In the place of a tile that is not drawn yet
@@ -354,10 +361,18 @@ pub enum Outcome {
     Chosen,
     /// This line of its page
     Line(usize),
-    Settings,
-    Search,
+    /// What was chosen in the box at the top right
+    Corner(Corner),
     /// The new categories are shown now.
     Updated,
+}
+
+/// What is in the box at the top right
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Corner {
+    Search,
+    Settings,
+    Netplay,
 }
 
 pub struct Home {
@@ -406,9 +421,14 @@ pub struct Home {
     pending: Option<Vec<Entry>>,
     /// How far the line about them is folded out
     fold: f64,
-    settings: Option<Glyph>,
-    /// None: the gamepad has no button left for it.
-    find: Option<Glyph>,
+    /// The buttons for the box, for search, and with a keyboard for each of its entries
+    keys: Keys,
+    /// The entry that the cursor is on, while it is in the box
+    boxed: Option<usize>,
+    /// Where the box is: left, top, width, height
+    corner: (f64, f64, f64, f64),
+    /// What is going on in netplay, instead of its name, and who takes part, with their colours
+    netplay: (Option<&'static str>, Vec<(String, [u8; 3])>),
     back: Option<Glyph>,
     prompts: Vec<(Glyph, &'static str)>,
     status: String,
@@ -491,11 +511,21 @@ fn round_the_ends(place: f64, cursor: f64, count: f64) -> (f64, f64) {
     (aside(cursor) + (aside(other) - aside(cursor)) * part.min(1.0), (place - cursor).abs().min((place - other).abs()))
 }
 
+/// The buttons for what is in the box at the top right
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Keys {
+    /// Puts the cursor into it
+    pub enter: Option<Glyph>,
+    pub search: Option<Glyph>,
+    pub settings: Option<Glyph>,
+    pub netplay: Option<Glyph>,
+}
+
 impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
             entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None),
-            pending: None, also: HashMap::new(), fold: 0.0, settings: None, find: None, back: None, puts: Vec::new(), toasts: Vec::new(),
+            pending: None, also: HashMap::new(), fold: 0.0, keys: Keys::default(), boxed: None, corner: Default::default(), netplay: Default::default(), back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
         };
@@ -664,22 +694,29 @@ impl Home {
         self.entries.is_empty()
     }
 
-    /// `buttons`: to choose, to go back, for the settings. `status`: what goes on. `scan`: how
+    /// Who takes part in netplay, and what there is in place of its name
+    pub fn set_netplay(&mut self, state: Option<&'static str>, players: Vec<(String, [u8; 3])>) {
+        let new = (state, players);
+        if self.netplay != new {
+            (self.netplay, self.stale) = (new, true);
+        }
+    }
+
+    /// `buttons`: to choose, to go back. `status`: what goes on. `scan`: how
     /// far a search is, up to 1. `message`: instead
     /// of games
-    pub fn say(&mut self, [accept, back, settings]: [Glyph; 3], find: Option<Glyph>, status: String, scan: Option<f64>, message: String) {
+    pub fn say(&mut self, [accept, back]: [Glyph; 2], keys: Keys, status: String, scan: Option<f64>, message: String) {
         let mut prompts = Vec::new();
         if !self.is_empty() {
             prompts.push((accept, t!("Select")));
         }
         // While there is something to update, that is what the button is for.
-        if self.open || self.is_deeper() && self.pending.is_none() {
+        if self.boxed.is_some() || self.open || self.is_deeper() && self.pending.is_none() {
             prompts.push((back.clone(), t!("Back")));
         }
-        let (settings, back) = (Some(settings), Some(back));
-        let find = find.filter(|_| !self.open && !self.is_empty());
-        if (&prompts, &status, &message, &settings, &find, &back, scan) != (&self.prompts, &self.status, &self.message, &self.settings, &self.find, &self.back, self.scan) {
-            (self.prompts, self.status, self.message, self.settings, self.find, self.back, self.scan, self.stale) = (prompts, status, message, settings, find, back, scan, true);
+        let back = Some(back);
+        if (&prompts, &status, &message, &keys, &back, scan) != (&self.prompts, &self.status, &self.message, &self.keys, &self.back, self.scan) {
+            (self.prompts, self.status, self.message, self.keys, self.back, self.scan, self.stale) = (prompts, status, message, keys, back, scan, true);
         }
     }
 
@@ -812,29 +849,91 @@ impl Home {
 
     pub fn handle(&mut self, action: Action) -> Outcome {
         let outcome = self.act(action);
-        if !matches!(outcome, Outcome::Nothing | Outcome::Settings | Outcome::Search) {
+        if !matches!(outcome, Outcome::Nothing | Outcome::Corner(_)) && self.boxed.is_none() {
             // From here on the player decides.
             (self.wanted, self.stale) = (None, true);
         }
         match outcome {
-            Outcome::Moved | Outcome::Chosen => self.remember(self.levels.len() - 1),
+            Outcome::Moved | Outcome::Chosen if self.boxed.is_none() => self.remember(self.levels.len() - 1),
             Outcome::Opened => self.remember(self.levels.len() - 2),
             _ => {}
         }
         outcome
     }
 
+    fn has_folders(&self) -> bool {
+        self.items.iter().skip(1).any(|i| !matches!(i.kind, Kind::Game(_) | Kind::Search))
+    }
+
+    /// What is in the box now
+    fn in_corner(&self) -> Vec<Corner> {
+        let search = !self.open && (self.entries.len() >= SEARCHABLE.0 || self.has_folders());
+        search.then_some(Corner::Search).into_iter().chain([Corner::Settings, Corner::Netplay]).collect()
+    }
+
+    /// While the cursor is in the box at the top right
+    fn act_in_corner(&mut self, action: Action, at: usize) -> Outcome {
+        let all = self.in_corner();
+        let at = at.min(all.len() - 1);
+        let to = match action {
+            Action::Left => (at + all.len() - 1) % all.len(),
+            Action::Right => (at + 1) % all.len(),
+            Action::Accept | Action::Done => {
+                self.boxed = None;
+                return Outcome::Corner(all[at]);
+            }
+            Action::Back | Action::Alt | Action::Down => {
+                (self.boxed, self.stale) = (None, true);
+                return Outcome::Closed;
+            }
+            _ => at,
+        };
+        self.boxed = Some(to);
+        if to == at { Outcome::Nothing } else { Outcome::Moved }
+    }
+
+    fn corner_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (left, top, width, height) = self.corner;
+        let (x, y) = (x as f64 - left, y as f64 - top);
+        let entry = ENTRY * self.size.1 as f64;
+        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((x - (width - entry * self.in_corner().len() as f64)) / entry).max(0.0) as usize)
+    }
+
     fn act(&mut self, action: Action) -> Outcome {
-        if self.open && !matches!(action, Action::Alt | Action::Erase | Action::Type(_)) {
+        match action {
+            Action::Click(x, y) => {
+                if let Some(at) = self.corner_at(x, y) {
+                    return self.act_in_corner(Action::Accept, at);
+                }
+                self.boxed = None;
+            }
+            Action::Hover(..) => {}
+            Action::Type(key @ ('c' | 'C' | 'n' | 'N')) => {
+                self.boxed = None;
+                return Outcome::Corner(if matches!(key, 'c' | 'C') { Corner::Settings } else { Corner::Netplay });
+            }
+            // Erase/Delete/Alt2
+            Action::Erase | Action::Type('s' | 'S') => {
+                self.boxed = None;
+                let can = !self.open && self.entries.len() >= SEARCHABLE.1;
+                return if can { Outcome::Corner(Corner::Search) } else { Outcome::Nothing };
+            }
+            _ => {
+                if let Some(at) = self.boxed {
+                    return self.act_in_corner(action, at);
+                }
+                if action == Action::Alt || action == Action::Up && !self.is_deeper() {
+                    (self.boxed, self.stale) = (Some(0), true);
+                    return Outcome::Moved;
+                }
+            }
+        }
+        if self.open {
             return self.act_on_page(action);
         }
         let level = self.levels.last().expect("the root's at least");
         let (count, selected) = (self.items[level.item].children.len(), level.selected);
         match action {
-            Action::Erase | Action::Type('c' | 'C') => Outcome::Settings,
-            Action::Alt | Action::Type('s' | 'S') if !self.open && !self.is_empty() => Outcome::Search,
-            // Its button in the corner, for touch screens
-            Action::Click(x, y) if self.settings.is_some() && self.is_on_corner(x, y) => Outcome::Settings,
             Action::Left | Action::Right if count > 1 => {
                 let right = action == Action::Right;
                 // Past an end it goes on in the same direction, and the other end comes from there.
@@ -891,13 +990,6 @@ impl Home {
             }
             _ => Outcome::Nothing,
         }
-    }
-
-    /// Is this on the corner where Settings is, as `compose` puts it?
-    fn is_on_corner(&self, x: i32, y: i32) -> bool {
-        let height = self.size.1 as f64;
-        let left = (self.size.0 as f64 / height.max(1.0) - CORNER.0 - 0.03) * height;
-        (left..left + CORNER.0 * height).contains(&(x as f64)) && (0.03 * height..(0.03 + CORNER.1) * height).contains(&(y as f64))
     }
 
     /// Lets go of the rows from this one on.
@@ -1286,9 +1378,26 @@ impl Home {
             // It comes out from under the line above.
             fading |= self.put(Key::Update, left, (0.03 + self.fold * CORNER_STEP) * height, self.fold);
         }
-        if let Some(html) = self.settings.as_ref().map(|g| corner(self.find.as_ref().map_or(String::new(), |f| window(f, t!("Search"))) + &window(g, t!("Settings")))) {
-            self.ask_for_words(Key::Settings, html, CORNER);
-            fading |= self.put(Key::Settings, left, 0.03 * height, 1.0);
+        let all = self.in_corner();
+        let keys = &self.keys;
+        let entries: String = all.iter().enumerate().map(|(i, what)| {
+            let (name, key) = match what {
+                Corner::Search => (t!("Search"), keys.search.as_ref().filter(|_| self.entries.len() >= SEARCHABLE.1)),
+                Corner::Settings => (t!("Settings"), keys.settings.as_ref()),
+                Corner::Netplay => (self.netplay.0.unwrap_or(t!("Netplay")), keys.netplay.as_ref()),
+            };
+            let class = if self.boxed.map(|b| b.min(all.len() - 1)) == Some(i) { "entry here" } else { "entry" };
+            format!(r#"<div class="{class}">{} {name}</div>"#, key.map(menu::glyph).unwrap_or_default())
+        }).collect();
+        let before = keys.enter.as_ref().map(|g| format!(r#"<div class="enter">{}</div>"#, menu::glyph(g))).unwrap_or_default();
+        let size = (all.len() as f64 * ENTRY + if before.is_empty() { 0.02 } else { BEFORE }, 0.075);
+        self.corner = ((wide - size.0 - 0.03) * height, 0.03 * height, size.0 * height, size.1 * height);
+        self.ask_for_words(Key::Corner, format!(r#"<div class="corner-box mako-window">{before}{entries}</div>"#), size);
+        fading |= self.put(Key::Corner, self.corner.0, self.corner.1, 1.0);
+        if !self.netplay.1.is_empty() {
+            let html: String = self.netplay.1.iter().map(|(name, colour)| menu::player_box(name, *colour, "")).collect();
+            self.ask_for_words(Key::Players, format!(r#"<div class="players">{html}</div>"#), ((wide - size.0 - 0.1).max(0.3), 0.14));
+            fading |= self.put(Key::Players, 0.03 * height, 0.03 * height, 1.0);
         }
         if let Some((text, _)) = self.toasts.first() {
             let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
@@ -1442,13 +1551,21 @@ mod tests {
         again.set_games(entries());
         assert_eq!(again.handle(Accept), Outcome::Chosen);
         assert_eq!((again.handle(Back), again.handle(Accept), again.handle(Accept)), (Outcome::Closed, Outcome::Opened, Outcome::Chosen));
-        assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Search));
-        h.size = (1920, 1080);
-        h.settings = Some(Glyph::Icon('S'));
-        assert_eq!(h.handle(Action::Click(1800, 60)), Outcome::Settings);
-        assert_ne!(h.handle(Action::Click(1800, 600)), Outcome::Settings);
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Type('c'))), (Outcome::Corner(Corner::Search), Outcome::Corner(Corner::Settings)));
+        // The box: search is its first entry
+        let depth = h.levels.len();
+        assert_eq!((h.handle(Action::Alt), h.handle(Accept)), (Outcome::Moved, Outcome::Corner(Corner::Search)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Right), h.handle(Right), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Netplay)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Action::Type('n')), h.boxed), (Outcome::Moved, Outcome::Corner(Corner::Netplay), None));
+        assert_eq!((h.handle(Action::Alt), h.handle(Action::Alt), h.handle(Action::Alt), h.handle(Back), h.levels.len()), (Outcome::Moved, Outcome::Closed, Outcome::Moved, Outcome::Closed, depth));
         h.show_lines(vec![Line::default()], None);
-        assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt)), (Outcome::Settings, Outcome::Nothing));
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Alt), h.handle(Accept)), (Outcome::Nothing, Outcome::Moved, Outcome::Corner(Corner::Settings)));
+        assert!(h.is_on_page());
+        // Few games, none of them in a category
+        let few = |n: usize| (0..n).map(|i| Entry { path: format!("/{i}").into(), tags: crate::tree::tests::game(&format!("Game {i}"), "NES"), ..Default::default() }).collect::<Vec<_>>();
+        let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        h.set_games(few(3));
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Moved, Some(0)));
     }
 
     #[test]
@@ -1528,6 +1645,10 @@ mod tests {
                 last = p.to_vec();
                 quiet = Instant::now();
             }
+            // On a busy system the pictures may take longer than that.
+            if !h.ready {
+                quiet = Instant::now();
+            }
             std::thread::sleep(Duration::from_millis(4));
         }
         last
@@ -1542,7 +1663,6 @@ mod tests {
         (h.levels[0].selected, h.levels[0].cursor) = (with_rows, with_rows as f64);
         assert_eq!(h.handle(Action::Down), Outcome::Opened);
         settle(&mut h, size);
-        let since = Instant::now();
         assert_eq!(h.handle(Action::Up), Outcome::Closed);
         // Both ways, before it is gone
         assert_eq!([h.handle(Action::Right), h.handle(Action::Left), h.handle(Action::Right)], [Outcome::Moved, Outcome::Moved, Outcome::Moved]);
@@ -1553,7 +1673,8 @@ mod tests {
             if h.draw(size).is_some() && !h.leaving.is_empty() {
                 let top = h.puts.iter().find(|p| p.0 == Key::Tile(id.clone())).map(|p| p.2);
                 // On a busy system the last frame may come when it is below the screen.
-                assert!(top.is_some() || since.elapsed().as_secs_f64() > RISE * 0.8, "it is still seen");
+                let gone = h.leaving[0].1.rise.time;
+                assert!(top.is_some() || gone > 0.8, "it is still seen: {gone}");
                 tops.push(top.unwrap_or(size.1 as _));
             }
             std::thread::sleep(Duration::from_millis(2));

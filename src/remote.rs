@@ -547,7 +547,7 @@ impl Sftp {
 
     #[cfg(not(target_os = "android"))]
     fn connect(address: &Address, trust: Option<&str>) -> Result<Sftp, Trouble> {
-        let exe = std::env::current_exe().map_err(|e| Trouble::Other(e.to_string()))?;
+        let exe = crate::cores::program().map_err(|e| Trouble::Other(e.to_string()))?;
         let mut ssh = Command::new("ssh");
         for option in [
             "ConnectTimeout=15", "ServerAliveInterval=15", "ServerAliveCountMax=3", "NumberOfPasswordPrompts=1", "ForwardAgent=no", "ForwardX11=no",

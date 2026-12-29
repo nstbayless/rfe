@@ -323,9 +323,20 @@ pub fn is_unfinished() -> bool {
     UNFINISHED.load(Relaxed)
 }
 
+/// What the process before this one says
+pub fn begin() {
+    now(std::env::var_os(SCANNED).is_some(), std::env::var_os(SCANNING).is_some());
+}
+
+/// What a game did meanwhile with the search that it went on with
+pub fn now(finished: bool, unfinished: bool) {
+    FINISHED.store(finished, Relaxed);
+    UNFINISHED.store(unfinished, Relaxed);
+}
+
 /// Each game has a process of its own, which goes on with what the main screen's had begun, until `rest`.
 pub fn go_on(dirs: &Dirs) {
-    if std::env::var_os(SCANNING).is_some() {
+    if is_unfinished() {
         tidy_up(dirs);
         let folders = Settings::new(dirs.settings.clone()).folders();
         *MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Library::search(dirs.clone(), folders, Scan::Quiet));
@@ -335,6 +346,20 @@ pub fn go_on(dirs: &Dirs) {
 /// The game runs, and has the machine for itself.
 pub fn rest() {
     drop(MEANWHILE.lock().unwrap_or_else(|e| e.into_inner()).take());
+}
+
+/// Of the last search
+static LAST: Mutex<Option<Glance>> = Mutex::new(None);
+
+/// The games that were found so far, and whether there may be more soon
+pub fn so_far() -> (Vec<Entry>, bool) {
+    match &*LAST.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(glance) => {
+            let found = glance.found.lock().unwrap_or_else(|e| e.into_inner());
+            (found.entries.clone(), !found.finished)
+        }
+        None => (Vec::new(), false),
+    }
 }
 
 /// Dropping it stops the search.
@@ -373,7 +398,9 @@ impl Library {
             run(&dirs, &folders, scan, &shared.0, &shared.1);
             shared.0.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
         });
-        Library { found, stop }
+        let library = Library { found, stop };
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(library.glance());
+        library
     }
 
     /// The games, if they are not the same as at `version`, which is then brought up to date.

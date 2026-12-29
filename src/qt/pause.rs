@@ -214,6 +214,10 @@ impl Qt {
                 (subtitle, text) = (question.into(), t!("Unsaved progress will be lost."));
                 vec![Line::new(t!("Cancel"), "", ""), Line::new(name, "", "")]
             }
+            Place::Alone => {
+                (subtitle, text) = (t!("Netplay").into(), t!("All other players left."));
+                vec![Line::new(t!("OK"), "", "")]
+            }
             // Has pages of its own
             Place::Achievements | Place::Manual => return,
         };
@@ -323,7 +327,7 @@ impl Qt {
                 }
                 Step::Show(Place::Settings, line)
             }
-            Place::Achievements | Place::Manual => Step::Show(Place::Main, 0),
+            Place::Achievements | Place::Manual | Place::Alone => Step::Show(Place::Main, 0),
             Place::Reset if line == 1 => Step::Leave(After::Reset),
             Place::Exit if line == 1 => Step::Quit,
             Place::Reset | Place::Exit => self.back(&system, place, &Place::Main),
@@ -340,6 +344,7 @@ impl Qt {
         let at = |name: &str| self.main_lines().position(|l| l.0 == name).unwrap_or(0);
         match place {
             Place::Options(Some(c)) => Step::Show(Place::Options(None), categories().iter().position(|k| k.0 == *c).unwrap_or(0)),
+            Place::Alone => Step::Show(Place::Main, 0),
             place if place == start || *place == Place::Main => Step::Leave(After::Resume),
             Place::Save => Step::Show(Place::Main, at("Save State")),
             Place::Load => Step::Show(Place::Main, at("Load State")),

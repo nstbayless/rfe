@@ -129,7 +129,7 @@ impl Qt {
     pub(super) fn type_in(&mut self, title: &str, note: &str, problem: &str, typed: Option<&str>) -> Option<String> {
         if self.menu.is_none() {
             let note = [problem, note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-            let text = unsafe { rfq_ask_text(c(title).as_ptr(), c(&note).as_ptr(), c(typed.unwrap_or_default()).as_ptr()) };
+            let text = self.with_dialogs(|| unsafe { rfq_ask_text(c(title).as_ptr(), c(&note).as_ptr(), c(typed.unwrap_or_default()).as_ptr()) });
             return (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned());
         }
         self.answers.clear();

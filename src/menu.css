@@ -44,6 +44,11 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 .mapping.large { top: 6.5%; padding: 0 9px; z-index: 1; color: #fff; }
 .mapping.large .mako-window { opacity: 1; }
 .tap { top: 1%; left: 0; width: 100%; font-size: 19px; color: #fff; }
+.others { top: 43.5%; font-size: 15px; line-height: 1.7; color: #fff; }
+.other { padding: 1px 9px; border: 2px solid; border-radius: 8px; background: rgba(0, 0, 0, .65); white-space: nowrap; opacity: .75; }
+.other.ready { opacity: 1; }
+.waiting { top: 26%; left: 0; width: 100%; font-size: 30px; color: #fff; z-index: 2; }
+.waiting .mako-window { display: inline-block; padding: 12px 34px; }
 .head { font-size: 21px; text-align: center; }
 .head.small { font-size: 16px; height: 24px; margin: 6px 0 10px; }
 .rows, .roll { position: relative; }
@@ -98,6 +103,14 @@ main .mako-list-item .value.turns { white-space: nowrap; }
 .foot .prompt { display: inline-block; margin: 0 30px 0 0; }
 .corner { display: flex; justify-content: flex-end; gap: 12px; font-size: 22px; white-space: nowrap; }
 .corner .mako-window { padding: 5px 16px; }
+.corner-box { box-sizing: border-box; display: flex; align-items: center; height: 100vh; padding: 0 8px; font-size: 21px; white-space: nowrap; color: #fff; }
+.corner-box .enter { width: 44px; text-align: center; }
+.corner-box .entry { flex: 1; padding: 5px 0; text-align: center; border-radius: 7px; }
+.corner-box .here { background: rgba(255, 255, 255, .28); }
+.players { display: flex; flex-wrap: wrap; gap: 8px; font-size: 20px; }
+main .players { margin: 10px 0; }
+.player { padding: 4px 14px; border: 2.5px solid; border-radius: 10px; background: rgba(8, 8, 14, .82); color: #fff; white-space: nowrap; }
+.player .state { margin-left: 8px; font-size: 16px; color: #b8c4e4; }
 .toast { display: flex; justify-content: flex-start; align-items: flex-end; height: 100vh; font-size: 21px; line-height: 1.3; }
 .toast .mako-window { padding: 12px 20px; border-color: #ff9d5c; }
 .tile { box-sizing: border-box; width: 100vw; height: 100vh; }

@@ -32,9 +32,10 @@ classes here, and packs and signs them with the SDK's tools.
 - SDL's `SDLActivity` loads `librfe.so` and calls `SDL_main` (src/android.rs). SDL has the window,
   OpenGL ES, gamepads and sound; src/android.rs does what src/qt.cpp does on the desktop, for big
   picture mode only.
-- A process runs one game, as on the desktop, where rfe execs itself for the next one. Android
-  cannot exec an app, so two activities, `Rfe` and `RfeB`, take turns in processes of their own
-  (`restart` in src/android.rs and RfeActivity.java).
+- The main screen and a game are a process each, as on the desktop. `Rfe` is the main screen's
+  activity and stays; `RfeB`, in another process, is put in front of it for each game (`start_game`
+  in src/android.rs). A socket between the two takes the place of what a process inherits on the
+  desktop, the connection to the others in netplay included.
 - Programs that only help rfe (core options, downloads) run `librfe_helper.so`, a little
   executable that loads librfe.so (helper.c).
 - Cores come from libretro's buildbot for Android, as RetroArch's do, and are checked against
@@ -59,3 +60,8 @@ In the emulator a second display can be had with
     adb shell settings put global overlay_display_devices 1240x1080/240
 
 and touched with `adb shell input -d 2 tap X Y`.
+
+## Netplay
+- Wi-Fi Direct: the host opens a group (WifiP2pManager, permission "nearby devices", up to Android 12 "location"). Others join with Android 10 or
+  newer: Android itself lists the hosts and asks. Only the socket of netplay goes through that network (Near.java), so downloads still work.
+- Direct USB: the PC is the host, and the phone its accessory (Android Open Accessory). Not tried on a real phone yet.

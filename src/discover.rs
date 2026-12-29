@@ -144,6 +144,11 @@ fn unescaped(name: &str) -> String {
     String::from_utf8_lossy(&out).chars().filter(|c| !c.is_control()).collect()
 }
 
+/// The addresses of the user's other computers that are in their tailnet now. This can take a few seconds.
+pub fn tailnet() -> Vec<IpAddr> {
+    peers(&run("tailscale", &["status", "--json"]), 0).into_iter().map(|f| f.ip).collect()
+}
+
 /// From `tailscale status --json`: the others that are there now
 fn peers(said: &str, port: u16) -> Vec<Found> {
     let Ok(status) = serde_json::from_str::<serde_json::Value>(said) else { return Vec::new() };

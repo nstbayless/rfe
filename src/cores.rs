@@ -56,6 +56,10 @@ pub fn for_system(system: &str) -> &'static [CoreInfo] {
     }
 }
 
+pub fn by_id(id: &str) -> Option<&'static CoreInfo> {
+    gamechecker::systems::SYSTEMS.iter().find_map(|s| for_system(&s.id).iter().find(|c| c.id == id))
+}
+
 /// How a core reads discs through libretro's file system, so that they can be streamed
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Streams {
@@ -313,11 +317,22 @@ pub fn receive(mut response: ureq::http::Response<ureq::Body>, progress: &Progre
     }
 }
 
+/// What libretro says about the version of a core that is on its server now, see `netplay::versions`
+pub fn signature(core: &str) -> Result<Vec<u8>, String> {
+    let file = format!("{}.sig", server_name(core));
+    let response = agent().get(format!("{}/{file}", server()?)).call().map_err(|e| format!("{file}: {e}"))?;
+    receive(response, &Progress::default(), 1 << 16)
+}
+
+/// What a core's file is called on the server. Android's have another name there, which their signatures name too.
+fn server_name(core: &str) -> String {
+    format!("{core}_libretro{}.so", if cfg!(target_os = "android") { "_android" } else { "" })
+}
+
 /// Downloads, checks and installs a core. The file only appears under its name when complete.
 pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
     let server = server()?;
-    // Android's have another name there, which their signatures name too.
-    let name = if cfg!(target_os = "android") { format!("{}_libretro_android.so", core.id) } else { format!("{}_libretro.so", core.id) };
+    let name = server_name(core.id);
     let file = format!("{name}.zip");
     let response = match agent().get(format!("{server}/{file}")).call() {
         Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),

@@ -22,13 +22,13 @@ import org.libsdl.app.SDLActivity;
 
 /**
  * rfe, which SDL starts in its library (src/android.rs). A process has one game, as cores cannot be
- * started twice in one; Rfe and RfeB, each in a process of its own, take turns.
+ * started twice in one: Rfe is the main screen, and RfeB, in a process of its own, a game.
  */
 public abstract class RfeActivity extends SDLActivity {
     static final String ARGUMENTS = "rfe.arguments", ENVIRONMENT = "rfe.environment";
 
-    /** The other one, whose process is not this one's */
-    protected abstract Class<? extends RfeActivity> other();
+    /** There is another one in this process, which goes on. */
+    protected boolean twice;
 
     /** On the second screen, such as the AYN Thor's lower one: what rfe draws there */
     private Presentation second;
@@ -144,6 +144,20 @@ public abstract class RfeActivity extends SDLActivity {
         }
     }
 
+    private final Near near = new Near(this);
+
+    /** From rfe, on any thread: see Near. */
+    public String near(String[] what) {
+        return near.ask(what);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == Near.PERMISSION)
+            near.answered(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+    }
+
     private static void set(String name, String value) throws ErrnoException {
         Os.setenv(name, value, true);
     }
@@ -159,13 +173,10 @@ public abstract class RfeActivity extends SDLActivity {
         return arguments != null ? arguments : new String[] {"--big-picture"};
     }
 
-    /**
-     * From rfe, on SDL's thread: the next game, or the main screen, in the other process, which takes
-     * the task over. rfe ends this process then.
-     */
-    public void restart(String[] arguments, String[] environment) {
-        startActivity(new Intent(this, other()).putExtra(ARGUMENTS, arguments).putExtra(ENVIRONMENT, environment)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+    /** From rfe, on SDL's thread: a game, in the other process, in front of this one */
+    public void play(String[] arguments, String[] environment) {
+        startActivity(new Intent(this, RfeB.class).putExtra(ARGUMENTS, arguments).putExtra(ENVIRONMENT, environment)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
     }
 
     @Override
@@ -175,7 +186,7 @@ public abstract class RfeActivity extends SDLActivity {
         super.onDestroy();
         // No process outlives its activity: a core may have been loaded in it. Not System.exit, whose
         // destructors would pull the rug from under Android's threads that still draw.
-        if (isFinishing())
+        if (isFinishing() && !twice)
             android.os.Process.killProcess(android.os.Process.myPid());
     }
 }

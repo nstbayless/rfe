@@ -3,8 +3,8 @@
 //! picture mode, the only one there is on Android: its menus are drawn by `menu` as on the desktop,
 //! and only shown here. The desktop window's parts do nothing.
 //!
-//! A process has one game, as everywhere (main.rs). Android has no exec for an app, so `restart` has
-//! another activity, in a process of its own, take over; and processes that only help rfe (`program`
+//! A process has one game, as everywhere (main.rs): `start_game` has another activity show it, in a
+//! process of its own; and processes that only help rfe (`program`
 //! in cores.rs) run librfe_helper.so, a little program that loads this library.
 use crate::qt::ZqEvents;
 use sdl3_sys::everything as sys;
@@ -14,6 +14,11 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::os::android::net::SocketAddrExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
 
 extern "C" {
     /// SDL's own, renamed by .cargo/config.toml as only what Rust defines is exported.
@@ -44,6 +49,10 @@ pub extern "C" fn SDL_main(argc: c_int, argv: *mut *mut c_char) -> c_int {
         args.push("--big-picture".into());
     }
     eprintln!("rfe: started with {:?}", &args[1..]);
+    // A game rests while it is not in view. The main screen goes on: it may have a lobby, or a game in front of it. SDL
+    // wants to know before it is asked for anything.
+    let rests = if std::env::var_os(crate::cover::LINE).is_some() { c"1" } else { c"0" };
+    unsafe { sys::SDL_SetHint(sys::SDL_HINT_ANDROID_BLOCK_ON_PAUSE, rests.as_ptr()) };
     exit_code(crate::start(args))
 }
 
@@ -99,15 +108,176 @@ pub fn helper_program() -> std::io::Result<PathBuf> {
     Ok(PathBuf::from(folder).join("librfe_helper.so"))
 }
 
-/// Has the activity start rfe again in another process, with these arguments and variables (None:
-/// not set), and ends this one. Only returns if that fails.
-pub fn restart(arguments: Vec<OsString>, env: &[(&str, Option<String>)]) -> Result<std::convert::Infallible, String> {
-    let set: Vec<String> = env.iter().filter_map(|(name, value)| Some(format!("{name}={}", value.as_ref()?))).collect();
-    let arguments: Vec<String> = arguments.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    call_activity("restart", &[&arguments, &set])?;
-    // The other process has been asked for; this one must not linger with its core. Without the C
-    // library's exit, whose destructors pull the rug from under Android's threads that still draw.
-    unsafe { libc::_exit(0) }
+// The main screen and a game, as cover.rs has them on the desktop: Rfe is the main screen's activity and stays, and RfeB, in
+// a process of its own, is put on top of it for each game. Processes of an app cannot inherit files from each other here, so
+// the game connects to a socket whose name it is told, and is sent them there.
+
+/// The process of a game
+pub struct Game(i32);
+
+/// That of the game before. Android would use it for the next one, too, and it ends any moment.
+static BEFORE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+impl Game {
+    pub fn id(&self) -> u32 {
+        self.0 as u32
+    }
+
+    /// Some: it is gone.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<()>> {
+        Ok((unsafe { libc::kill(self.0, 0) } != 0).then_some(()))
+    }
+
+    pub fn kill(&mut self) -> std::io::Result<()> {
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+        Ok(())
+    }
+}
+
+/// How long a game's process may take to come
+const COMING: Duration = Duration::from_secs(20);
+
+fn pump() {
+    with(|w| w.pump());
+}
+
+/// Has Android start a game with the arguments and variables of `command`; `line` is the variable for the socket's name.
+pub fn start_game(command: std::process::Command, line: &str, files: &[i32]) -> std::io::Result<(UnixStream, Game)> {
+    let before = BEFORE.swap(0, Relaxed);
+    let since = Instant::now();
+    while before > 1 && unsafe { libc::kill(before, 0) } == 0 {
+        if since.elapsed() > Duration::from_secs(4) {
+            unsafe { libc::kill(before, libc::SIGKILL) };
+        }
+        pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let name = format!("rfe-{}-{:x}", std::process::id(), crate::netplay::link::random());
+    let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name)?)?;
+    listener.set_nonblocking(true)?;
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    let arguments: Vec<String> = command.get_args().map(text).collect();
+    let mut set: Vec<String> = command.get_envs().filter_map(|(name, value)| Some(format!("{}={}", text(name), text(value?)))).collect();
+    set.push(format!("{line}={name}"));
+    call_activity("play", &[&arguments, &set]).map_err(std::io::Error::other)?;
+    let since = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let Some(pid) = peer(&stream) else { continue };
+                stream.set_nonblocking(false)?;
+                send_files(&stream, files)?;
+                BEFORE.store(pid, Relaxed);
+                return Ok((stream, Game(pid)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && since.elapsed() < COMING => {
+                // Android waits for this one to let go of its window.
+                pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The process at the other end, if it is of this app: anybody can connect to a name.
+fn peer(stream: &UnixStream) -> Option<i32> {
+    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&who) as libc::socklen_t;
+    let got = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut who).cast(), &mut size) };
+    (got == 0 && who.uid == unsafe { libc::getuid() } && who.pid > 1).then_some(who.pid)
+}
+
+/// The most files that go to a game: one for each device, and the socket for all
+const MOST_FILES: usize = 64;
+
+/// Space for a message's files, aligned as it has to be
+#[repr(C, align(16))]
+struct Control([u8; 512]);
+
+/// The files, and what they are called here
+fn send_files(stream: &UnixStream, files: &[i32]) -> std::io::Result<()> {
+    if files.len() > MOST_FILES {
+        return Err(std::io::Error::other("too many files"));
+    }
+    let mut names = vec![files.len() as u8];
+    files.iter().for_each(|f| names.extend(f.to_le_bytes()));
+    names.resize(1 + 4 * MOST_FILES, 0);
+    let mut part = libc::iovec { iov_base: names.as_mut_ptr().cast(), iov_len: names.len() };
+    let mut control = Control([0; 512]);
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    (message.msg_iov, message.msg_iovlen) = (&mut part, 1);
+    if !files.is_empty() {
+        let size = std::mem::size_of_val(files) as u32;
+        // SAFETY: there is space for MOST_FILES of them.
+        unsafe {
+            message.msg_control = control.0.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(size) as _;
+            let head = libc::CMSG_FIRSTHDR(&message);
+            ((*head).cmsg_level, (*head).cmsg_type, (*head).cmsg_len) = (libc::SOL_SOCKET, libc::SCM_RIGHTS, libc::CMSG_LEN(size) as _);
+            std::ptr::copy_nonoverlapping(files.as_ptr().cast::<u8>(), libc::CMSG_DATA(head), size as usize);
+        }
+    }
+    let sent = unsafe { libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_NOSIGNAL) };
+    if sent == names.len() as isize { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// What `send_files` sent: each file's number there and here
+fn receive_files(stream: &UnixStream) -> std::io::Result<Vec<(i64, i32)>> {
+    let mut names = [0u8; 1 + 4 * MOST_FILES];
+    let mut part = libc::iovec { iov_base: names.as_mut_ptr().cast(), iov_len: names.len() };
+    let mut control = Control([0; 512]);
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    (message.msg_iov, message.msg_iovlen) = (&mut part, 1);
+    (message.msg_control, message.msg_controllen) = (control.0.as_mut_ptr().cast(), control.0.len() as _);
+    let got = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC | libc::MSG_WAITALL) };
+    if got != names.len() as isize {
+        return Err(if got < 0 { std::io::Error::last_os_error() } else { std::io::Error::other("cut short") });
+    }
+    let mut files = Vec::new();
+    // SAFETY: the kernel has filled it in.
+    unsafe {
+        let head = libc::CMSG_FIRSTHDR(&message);
+        if !head.is_null() && (*head).cmsg_type == libc::SCM_RIGHTS {
+            let count = ((*head).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
+            files.extend((0..count).map(|i| libc::CMSG_DATA(head).cast::<i32>().add(i).read_unaligned()));
+        }
+    }
+    let there = names[1..].chunks_exact(4).take(names[0] as usize).map(|n| i32::from_le_bytes(n.try_into().expect("they are 4")) as i64);
+    if files.len() != names[0] as usize { Err(std::io::Error::other("files are missing")) } else { Ok(there.zip(files).collect()) }
+}
+
+/// The game's side: connects to the main screen and takes the files, for netplay (`START`), which have other numbers here.
+pub fn answer_menu(name: &str) -> std::io::Result<UnixStream> {
+    use crate::netplay::play::START;
+    let stream = UnixStream::connect_addr(&SocketAddr::from_abstract_name(name)?)?;
+    peer(&stream).ok_or_else(|| std::io::Error::other("it is not this app"))?;
+    stream.set_read_timeout(Some(COMING))?;
+    let files = receive_files(&stream)?;
+    stream.set_read_timeout(None)?;
+    if let Some(file) = std::env::var_os(START).filter(|f| !f.is_empty() && !files.is_empty()) {
+        let mut start: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?).map_err(std::io::Error::other)?;
+        let number = |v: &mut serde_json::Value| {
+            if let Some((_, here)) = v["file"].as_i64().and_then(|n| files.iter().find(|f| f.0 == n)) {
+                v["file"] = (*here).into();
+            }
+        };
+        number(&mut start["link"]);
+        start["link"]["peers"].as_array_mut().into_iter().flatten().for_each(number);
+        std::fs::write(&file, start.to_string())?;
+    }
+    Ok(stream)
+}
+
+/// Waits until the activity is in view again, after a game was in front of it.
+pub fn wait_for_view() {
+    let since = Instant::now();
+    // It may not have heard yet that it was not.
+    pump();
+    while with(|w| w.away) && since.elapsed() < Duration::from_secs(10) {
+        pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Calls a method of the activity that takes arrays of strings and returns nothing.
@@ -128,6 +298,31 @@ fn call_activity(method: &str, arrays: &[&[String]]) -> Result<(), String> {
     let signature = format!("({})V", "[Ljava/lang/String;".repeat(arrays.len()));
     let args: Vec<JValue> = values.iter().map(JValue::Object).collect();
     let result = env.call_method(&activity, method, signature, &args).map(drop).map_err(failed);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    let _ = env.delete_local_ref(activity);
+    result
+}
+
+/// Asks Near.java, from any thread.
+pub fn ask_near(what: &[&str]) -> Result<String, String> {
+    use jni::objects::{JObject, JString, JValue};
+    let failed = |e: jni::errors::Error| format!("near: {e}");
+    let mut env = unsafe { jni::JNIEnv::from_raw(sys::SDL_GetAndroidJNIEnv().cast()) }.map_err(failed)?;
+    let activity = unsafe { JObject::from_raw(sys::SDL_GetAndroidActivity().cast()) };
+    let result = env.with_local_frame(16, |env| {
+        let array = env.new_object_array(what.len() as i32, "java/lang/String", JObject::null())?;
+        for (i, s) in what.iter().enumerate() {
+            let s = env.new_string(s)?;
+            env.set_object_array_element(&array, i as i32, &s)?;
+        }
+        let answer = env.call_method(&activity, "near", "([Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&array)])?.l()?;
+        let answer = JString::from(answer);
+        let text: String = env.get_string(&answer)?.into();
+        Ok(text)
+    }).map_err(failed);
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
@@ -209,6 +404,8 @@ struct Window {
     capturing: bool,
     /// The keyboard player's keys are followed without a game.
     watching: bool,
+    /// Another activity is in front, so that there is nothing to draw on.
+    away: bool,
 }
 
 thread_local! {
@@ -223,7 +420,7 @@ fn no_events() -> ZqEvents {
     ZqEvents {
         keys: 0, mouse_x: 0, mouse_y: 0, moved_x: 0, moved_y: 0, mouse_inside: false, mouse_left: false, mouse_right: false, quit: false, retime: false,
         reset: false, paused: false, gamepads: false, captured: 0, page: 0, open: std::ptr::null(), add_folder: std::ptr::null(),
-        remove_folder: std::ptr::null(), add_server: false, cache: -1.0, game_action: 0, game: std::ptr::null(), reserve: -1.0, small: -1.0,
+        remove_folder: std::ptr::null(), add_server: false, netplay: false, cache: -1.0, game_action: 0, game: std::ptr::null(), reserve: -1.0, small: -1.0,
         scan_at_start: -1, rescan: false,
     }
 }
@@ -431,7 +628,9 @@ impl Window {
         let kind = sys::SDL_EventType(unsafe { e.r#type });
         match kind {
             sys::SDL_EVENT_QUIT | sys::SDL_EVENT_TERMINATING => self.events.quit = true,
-            sys::SDL_EVENT_DID_ENTER_FOREGROUND | sys::SDL_EVENT_WINDOW_RESIZED | sys::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+            sys::SDL_EVENT_WILL_ENTER_BACKGROUND | sys::SDL_EVENT_DID_ENTER_BACKGROUND => self.away = true,
+            sys::SDL_EVENT_DID_ENTER_FOREGROUND => (self.away, self.events.retime) = (false, true),
+            sys::SDL_EVENT_WINDOW_RESIZED | sys::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
             | sys::SDL_EVENT_WINDOW_DISPLAY_CHANGED | sys::SDL_EVENT_WINDOW_EXPOSED => self.events.retime = true,
             sys::SDL_EVENT_KEY_DOWN | sys::SDL_EVENT_KEY_UP => {
                 let k = unsafe { e.key };
@@ -464,6 +663,15 @@ impl Window {
 
 #[no_mangle]
 pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_char, _big_picture: bool) {
+    // SDL has one window there, which stays while a game's activity is in front.
+    let again = with(|w| {
+        (w.input, w.held, w.events, w.in_menu, w.fingers) = (VecDeque::new(), -1, no_events(), true, Vec::new());
+        (w.keys, w.capturing, w.watching) = (Vec::new(), false, false);
+        true
+    });
+    if again {
+        return;
+    }
     let made = (|| unsafe {
         for (hint, value) in [
             // A finger is not a mouse here: rfq_poll sees to it.
@@ -490,7 +698,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false })
+        Ok(Window { window, menu, painter, view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),
@@ -515,6 +723,9 @@ pub extern "C" fn rfq_menu_show(rgba: *const u8, width: u32, height: u32) {
             w.held = -1;
             w.in_menu = true;
             w.release_keys();
+        }
+        if w.away {
+            return;
         }
         let pixels = w.pixels();
         unsafe { sys::SDL_GL_MakeCurrent(w.window, w.menu) };
@@ -741,6 +952,11 @@ nothing! {
     rfq_pads_row(c_int, *const c_char, *const c_char, *const u8, c_int, *const c_char, c_int, *const c_char, c_int, *const c_char, c_int, *const c_char);
     rfq_pads_taps(*const c_char, c_int);
     rfq_pads_light(c_int);
+    rfq_pads_others(*const c_char, *const c_char, bool);
+    rfq_text(*const c_char, *const c_char);
+    rfq_hold_back();
+    rfq_reveal();
+    rfq_hide();
     rfq_item_picture(c_int, *const c_char);
     rfq_set_pause_on_blur(bool);
     rfq_library_show(*const c_char);
@@ -923,4 +1139,10 @@ pub fn end_second() {
             eglMakeCurrent(display, second.before.0, second.before.1, context);
         }
     })
+}
+
+/// The desktop window's page of save states
+#[no_mangle]
+pub extern "C" fn rfq_saves(_title: *const c_char, _problem: *const c_char, _chosen: *mut c_int) -> bool {
+    false
 }

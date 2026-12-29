@@ -6,7 +6,7 @@
 use crate::video::{HwTarget, ProcAddress};
 use libloading::Library;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_uint, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -248,13 +248,63 @@ pub struct Frame {
 }
 
 /// A mouse, a touch or a light gun
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     /// Position on the game's picture, -0x7fff..=0x7fff.
     pub at: Option<(i16, i16)>,
     pub moved: (i16, i16),
     pub left: bool,
     pub right: bool,
+}
+
+/// How a core talks to the same core on other devices, for consoles that do that by themselves (retro_netpacket_callback)
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Packets {
+    start: Option<unsafe extern "C" fn(u16, unsafe extern "C" fn(c_int, *const c_void, usize, u16), unsafe extern "C" fn())>,
+    receive: Option<unsafe extern "C" fn(*const c_void, usize, u16)>,
+    stop: Option<unsafe extern "C" fn()>,
+    poll: Option<unsafe extern "C" fn()>,
+    connected: Option<unsafe extern "C" fn(u16) -> bool>,
+    disconnected: Option<unsafe extern "C" fn(u16)>,
+    protocol_version: *const c_char,
+}
+
+// Functions of the core, and a text of its own
+unsafe impl Send for Packets {}
+
+/// Brings them there.
+pub trait Carrier: Send {
+    /// To this device, or `TO_ALL`. `flags`: RETRO_NETPACKET_*
+    fn send(&mut self, flags: u8, data: &[u8], to: u16);
+    /// What came since, and from whom
+    fn receive(&mut self) -> Vec<(u16, Vec<u8>)>;
+}
+
+pub const TO_ALL: u16 = 0xFFFF;
+static CARRIERS: [Mutex<Option<Box<dyn Carrier>>>; CONSOLES] = [const { Mutex::new(None) }; CONSOLES];
+
+fn carrier() -> MutexGuard<'static, Option<Box<dyn Carrier>>> {
+    CARRIERS[CONSOLE.get()].lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn with_carrier<T: Default>(act: impl FnOnce(&mut dyn Carrier) -> T) -> T {
+    carrier().as_mut().map(|c| act(c.as_mut())).unwrap_or_default()
+}
+
+unsafe extern "C" fn send_packet(flags: c_int, data: *const c_void, size: usize, to: u16) {
+    if !data.is_null() && size > 0 {
+        let data = std::slice::from_raw_parts(data as *const u8, size);
+        with_carrier(|c| c.send(flags as u8, data, to));
+    }
+}
+
+/// The core calls this again and again while it waits for something, and may send from within.
+unsafe extern "C" fn receive_packets() {
+    let Some(receive) = state().packets.and_then(|p| p.receive) else { return };
+    for (from, data) in with_carrier(|c| c.receive()) {
+        receive(data.as_ptr().cast(), data.len(), from);
+    }
 }
 
 #[derive(Default, Clone, Debug)]
@@ -302,15 +352,37 @@ pub struct State {
     format: PixelFormat,
     options: HashMap<CString, CString>,
     options_changed: bool,
+    packets: Option<Packets>,
+    /// The player's name, where a console has one. None: whatever is usual there
+    pub username: Option<CString>,
+    /// The core only catches up: nobody sees or hears this.
+    pub unseen: bool,
+    /// Its states are for going back in a game with others.
+    pub rolls_back: bool,
     system_dir: CString,
     save_dir: CString,
     core_path: CString,
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
+/// So many consoles there can be in one process, see `netplay::consoles`.
+pub const CONSOLES: usize = 4;
+static STATES: [LazyLock<Mutex<State>>; CONSOLES] = [const { LazyLock::new(|| Mutex::new(State::new())) }; CONSOLES];
+
+// Which of the consoles this thread runs. All but the first, which is this device's own, have a thread for themselves.
+thread_local!(static CONSOLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// This thread is for that console from now on.
+pub fn be_console(n: usize) {
+    CONSOLE.set(n);
+}
+
+pub fn this_console() -> usize {
+    CONSOLE.get()
+}
+
 
 pub fn state() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATES[CONSOLE.get()].lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl State {
@@ -320,7 +392,7 @@ impl State {
             hw: None, hw_target: None, input: Input::default(), frame_time: None, buffer_status: None, min_latency_ms: 0,
             shutdown: false, messages: Vec::new(), descriptors: Vec::new(), controllers: Vec::new(), display_hz: 60.0, gl_functions: None, format: PixelFormat::Rgb1555, options: HashMap::new(),
             memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), options_display: None,
-            options_changed: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
+            options_changed: false, packets: None, username: None, unseen: false, rolls_back: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
         }
     }
 
@@ -472,6 +544,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     }
     const AUDIO_VIDEO_ENABLE: c_uint = 47 | EXPERIMENTAL;
     const FASTFORWARDING: c_uint = 49 | EXPERIMENTAL;
+    const SAVESTATE_CONTEXT: c_uint = 72 | EXPERIMENTAL;
     const TARGET_REFRESH_RATE: c_uint = 50 | EXPERIMENTAL;
     const INPUT_BITMASKS: c_uint = 51 | EXPERIMENTAL;
     const MEMORY_MAPS: c_uint = 36 | EXPERIMENTAL;
@@ -640,7 +713,16 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         }
         // GET_JIT_CAPABLE
         74 => answer!(bool, true),
-        AUDIO_VIDEO_ENABLE => answer!(c_uint, 3),
+        AUDIO_VIDEO_ENABLE => answer!(c_uint, if s.unseen { 0 } else { 3 }),
+        // RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY
+        SAVESTATE_CONTEXT if s.rolls_back => answer!(c_uint, 3),
+        // GET_USERNAME
+        38 if s.username.is_some() => answer!(*const c_char, s.username.as_ref().map_or(std::ptr::null(), |n| n.as_ptr())),
+        // SET_NETPACKET_INTERFACE; without data it is taken back
+        78 => {
+            s.packets = if data.is_null() { None } else { Some(*argument!(Packets)) };
+            true
+        }
         FASTFORWARDING => answer!(bool, false),
         TARGET_REFRESH_RATE => answer!(f32, s.display_hz as f32),
         TARGET_SAMPLE_RATE => answer!(c_uint, crate::audio::DEVICE_RATE as c_uint),
@@ -701,7 +783,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
 unsafe extern "C" fn video_refresh(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
     let mut s = state();
     // NULL repeats the last frame.
-    if data.is_null() || width == 0 || height == 0 {
+    if data.is_null() || width == 0 || height == 0 || s.unseen {
         return;
     }
     let format = s.format;
@@ -736,12 +818,16 @@ fn convert(src: &[u8], pitch: usize, width: usize, format: PixelFormat, out: &mu
 }
 
 unsafe extern "C" fn audio_sample(left: i16, right: i16) {
-    state().audio.extend([left, right]);
+    let mut s = state();
+    if !s.unseen {
+        s.audio.extend([left, right]);
+    }
 }
 
 unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
-    if !data.is_null() {
-        state().audio.extend_from_slice(std::slice::from_raw_parts(data, frames * 2));
+    let mut s = state();
+    if !data.is_null() && !s.unseen {
+        s.audio.extend_from_slice(std::slice::from_raw_parts(data, frames * 2));
     }
     frames
 }
@@ -837,6 +923,7 @@ const SAVE_RAM: c_uint = 0;
 pub struct Core {
     api: Api,
     pub name: String,
+    pub version: String,
     /// Lower case, without dots.
     pub extensions: Vec<String>,
     pub need_fullpath: bool,
@@ -852,7 +939,7 @@ impl Core {
         let cstring = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
         {
             let mut s = state();
-            *s = State { display_hz: s.display_hz, ..State::new() };
+            *s = State { display_hz: s.display_hz, username: s.username.take(), rolls_back: s.rolls_back, ..State::new() };
             s.system_dir = cstring(&dirs.system);
             s.save_dir = cstring(&dirs.saves);
             s.core_path = cstring(path);
@@ -861,6 +948,7 @@ impl Core {
         unsafe {
             let lib = Library::new(path).map_err(|e| t!("cannot load the core: {e}", e))?;
             let api = Api::load(&lib).map_err(|e| t!("not a libretro core: {e}", e))?;
+            crate::netplay::clock::give(api.init as *const c_void);
             // Never unloaded: cores leave threads and thread-local destructors behind.
             std::mem::forget(lib);
             if (api.api_version)() != 1 {
@@ -871,6 +959,7 @@ impl Core {
             let text = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
             let core = Core {
                 name: text(info.library_name),
+                version: text(info.library_version),
                 extensions: text(info.valid_extensions).to_lowercase().split('|').map(String::from).collect(),
                 need_fullpath: info.need_fullpath, block_extract: info.block_extract,
                 api, loaded: false, content: Vec::new(),
@@ -916,6 +1005,43 @@ impl Core {
 
     pub fn run(&self) {
         unsafe { (self.api.run)() }
+    }
+
+    /// Does it talk to other devices itself?
+    pub fn has_packets(&self) -> bool {
+        state().packets.is_some_and(|p| p.start.is_some() && p.receive.is_some())
+    }
+
+    /// `me`: 0 for the host, for which `others` are those that are there. False: the core does not take one of them.
+    pub fn start_packets(&self, me: u16, others: &[u16], carrier: Box<dyn Carrier>) -> bool {
+        *self::carrier() = Some(carrier);
+        let Some(p) = state().packets else { return false };
+        let Some(start) = p.start else { return false };
+        unsafe {
+            start(me, send_packet, receive_packets);
+            me != 0 || others.iter().all(|o| p.connected.is_none_or(|f| f(*o)))
+        }
+    }
+
+    /// Between two frames
+    pub fn poll_packets(&self) {
+        unsafe {
+            receive_packets();
+            let poll = state().packets.and_then(|p| p.poll);
+            poll.into_iter().for_each(|f| f());
+        }
+    }
+
+    /// For the host
+    pub fn lost_player(&self, id: u16) {
+        let lost = state().packets.and_then(|p| p.disconnected);
+        lost.into_iter().for_each(|f| unsafe { f(id) });
+    }
+
+    pub fn stop_packets(&self) {
+        let stop = state().packets.and_then(|p| p.stop);
+        stop.into_iter().for_each(|f| unsafe { f() });
+        carrier().take();
     }
 
     pub fn reset(&self) {
@@ -994,7 +1120,7 @@ pub fn print_options(id: String) -> std::process::ExitCode {
         Ok(core) => {
             let s = state();
             let options: Vec<_> = s.option_list.iter().filter(|o| o.visible).map(|o| serde_json::json!([o.key, o.name, o.about, o.usual, o.category, o.values])).collect();
-            println!("\n{SAYS}{}", serde_json::json!({ "options": options, "categories": s.categories }));
+            println!("\n{SAYS}{}", serde_json::json!({ "options": options, "categories": s.categories, "version": core.version }));
             // Without the core's end, which comes too early for some.
             std::mem::forget(core);
             unsafe { libc::fflush(std::ptr::null_mut()) };
@@ -1013,6 +1139,8 @@ pub fn print_options(id: String) -> std::process::ExitCode {
 pub struct Options {
     pub all: Vec<CoreOption>,
     pub categories: Vec<(String, String)>,
+    /// What the core calls its version
+    pub version: String,
 }
 
 /// Asks for them. It can take a second.
@@ -1045,7 +1173,7 @@ fn parse_options(said: &str) -> Option<Options> {
     let all = said["options"].as_array()?.iter().map(|o| CoreOption {
         key: text(&o[0]), name: text(&o[1]), about: text(&o[2]), usual: text(&o[3]), category: text(&o[4]), values: pairs(&o[5]), visible: true,
     }).filter(|o| o.values.len() > 1).collect();
-    Some(Options { all, categories: pairs(&said["categories"]) })
+    Some(Options { all, categories: pairs(&said["categories"]), version: text(&said["version"]) })
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ required-features = ["android"]
 
 [dependencies]
 # Its databases' downloads too (src/databases.rs)
-gamechecker = { path = "misc/gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
+gamechecker = { path = "gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
 # To search for titles without their accents; gamechecker has it already.
 unicode-normalization = "0.1"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "aiff", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
@@ -50,14 +50,19 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 # GameCube and Wii discs in their many formats, for RetroAchievements; gamechecker has it already.
 nod = { version = "1.4", default-features = false, features = ["compress-zlib", "compress-zstd", "compress-lzma"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
 crc32fast = "1.5"
 # xdelta patches (src/patches.rs); nod uses it too
 liblzma = "0.3"
 memmap2 = "0.9"
 sha1 = "0.10"
+# What libretro signs its cores by (src/netplay/versions.rs); native-tls has it already.
+sha2 = "0.11"
 serde_json = "1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# To ask the system for Wi-Fi (src/netplay/near)
+zbus = "6"
 # Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro
 # gamepads apart; the window is Qt's, so SDL needs none of its own.
 sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
@@ -85,13 +90,11 @@ ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 jni = "0.21"
 # libretro's signatures of Android cores (src/coresig.rs)
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
-sha2 = "0.10"
 
 [dev-dependencies]
 ssh2 = "0.9"
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
-sha2 = "0.10"
 
 [build-dependencies]
 cc = "1"

@@ -38,7 +38,8 @@ pub struct Controls {
     pub cancel: Vec<Source>,
     /// Whatever else there is to do, like customizing a layout; with Start, the pause menu
     pub alt: Vec<Source>,
-    /// To delete with. Those with too few buttons have none, and `alt` does it there.
+    /// Erase/Delete/Alt2: to delete with, and for the settings on the home screen. Those with too few
+    /// buttons have none, and `alt` does it there.
     pub delete: Vec<Source>,
     /// A second `alt`, for testing inputs in the gamepad setup. If nothing is said, those for deleting.
     pub alt2: Vec<Source>,

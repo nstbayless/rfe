@@ -13,1042 +13,1042 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Product code"
 msgstr "Product code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Region"
 msgstr "Region"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Format"
 msgstr "Format"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG ROM"
 msgstr "PRG ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR ROM"
 msgstr "CHR ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mapper"
 msgstr "Mapper"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Submapper"
 msgstr "Submapper"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mirroring"
 msgstr "Mirroring"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Battery"
 msgstr "Battery"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trainer (512 bytes)"
 msgstr "Trainer (512 bytes)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG RAM"
 msgstr "PRG RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PRG NVRAM"
 msgstr "PRG NVRAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR RAM"
 msgstr "CHR RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "CHR NVRAM"
 msgstr "CHR NVRAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Timing"
 msgstr "Timing"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Console"
 msgstr "Console"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System PPU"
 msgstr "Vs. System PPU"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System hardware"
 msgstr "Vs. System hardware"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Other ROMs"
 msgstr "Other ROMs"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Default expansion device"
 msgstr "Default expansion device"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Vs. System"
 msgstr "Vs. System"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "PlayChoice-10"
 msgstr "PlayChoice-10"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "TV system"
 msgstr "TV system"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Flags 10 (unofficial)"
 msgstr "Flags 10 (unofficial)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Byte 11 (unused)"
 msgstr "Byte 11 (unused)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Text in unused bytes"
 msgstr "Text in unused bytes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trailing data"
 msgstr "Trailing data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Raw bytes"
 msgstr "Raw bytes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk sides"
 msgstr "Disk sides"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Maker"
 msgstr "Maker"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game name"
 msgstr "Game name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Kind"
 msgstr "Kind"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Version"
 msgstr "Version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Side"
 msgstr "Side"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk number"
 msgstr "Disk number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk type"
 msgstr "Disk type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot file ID"
 msgstr "Boot file ID"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Manufacturing date"
 msgstr "Manufacturing date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Country"
 msgstr "Country"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rewrite date"
 msgstr "Rewrite date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disk Writer serial number"
 msgstr "Disk Writer serial number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rewrite count"
 msgstr "Rewrite count"
 
-#: misc/gamechecker/src/inspect.rs src/library.rs
+#: gamechecker/src/inspect.rs src/library.rs
 #, fuzzy
 msgid "Title"
 msgstr "Title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game Boy Color"
 msgstr "Game Boy Color"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Super Game Boy"
 msgstr "Super Game Boy"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Cartridge type"
 msgstr "Cartridge type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ROM"
 msgstr "ROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "RAM"
 msgstr "RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Destination"
 msgstr "Destination"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Licensee"
 msgstr "Licensee"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Licensee (old code)"
 msgstr "Licensee (old code)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Header checksum"
 msgstr "Header checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Global checksum"
 msgstr "Global checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Nintendo logo valid"
 msgstr "Nintendo logo valid"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Entry point"
 msgstr "Entry point"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Unit code"
 msgstr "Unit code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Device type"
 msgstr "Device type"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Fixed byte valid (0x96)"
 msgstr "Fixed byte valid (0x96)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Japanese)"
 msgstr "Title in the menu (Japanese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (English)"
 msgstr "Title in the menu (English)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (French)"
 msgstr "Title in the menu (French)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (German)"
 msgstr "Title in the menu (German)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Italian)"
 msgstr "Title in the menu (Italian)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title in the menu (Spanish)"
 msgstr "Title in the menu (Spanish)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Cartridge size"
 msgstr "Cartridge size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Region lock"
 msgstr "Region lock"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Autostart"
 msgstr "Autostart"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Encryption seed"
 msgstr "Encryption seed"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM9 program"
 msgstr "ARM9 program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM7 program"
 msgstr "ARM7 program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "File names"
 msgstr "File names"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "File table"
 msgstr "File table"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM9 overlays"
 msgstr "ARM9 overlays"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "ARM7 overlays"
 msgstr "ARM7 overlays"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Icon/title offset"
 msgstr "Icon/title offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Used ROM size"
 msgstr "Used ROM size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Secure area checksum"
 msgstr "Secure area checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Logo checksum"
 msgstr "Logo checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Media id"
 msgstr "Media id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Partition"
 msgstr "Partition"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Program id"
 msgstr "Program id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Format version"
 msgstr "Format version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Encryption"
 msgstr "Encryption"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Byte order"
 msgstr "Byte order"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Medium"
 msgstr "Medium"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksums"
 msgstr "Checksums"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copy protection chip (CIC)"
 msgstr "Copy protection chip (CIC)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Library version"
 msgstr "Library version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Clock rate"
 msgstr "Clock rate"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bus settings"
 msgstr "Bus settings"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Memory map"
 msgstr "Memory map"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Speed"
 msgstr "Speed"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Chips"
 msgstr "Chips"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expansion RAM"
 msgstr "Expansion RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Special version"
 msgstr "Special version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksum"
 msgstr "Checksum"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Checksum complement"
 msgstr "Checksum complement"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Header offset"
 msgstr "Header offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copier header (512 bytes)"
 msgstr "Copier header (512 bytes)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Maker mark"
 msgstr "Maker mark"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Start of the header"
 msgstr "Start of the header"
 
-#: misc/gamechecker/src/inspect.rs src/qt.cpp
+#: gamechecker/src/inspect.rs src/qt.cpp
 #, fuzzy
 msgid "System"
 msgstr "System"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copyright and date"
 msgstr "Copyright and date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Domestic title"
 msgstr "Domestic title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Overseas title"
 msgstr "Overseas title"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Serial number"
 msgstr "Serial number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Devices"
 msgstr "Devices"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Regions"
 msgstr "Regions"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Extra RAM"
 msgstr "Extra RAM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Modem"
 msgstr "Modem"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Notes"
 msgstr "Notes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X module name"
 msgstr "32X module name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X module version"
 msgstr "32X module version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "32X program"
 msgstr "32X program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SH-2 entry points"
 msgstr "SH-2 entry points"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mark"
 msgstr "Mark"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System and region"
 msgstr "System and region"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC version"
 msgstr "SDSC version"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC date"
 msgstr "SDSC date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC author"
 msgstr "SDSC author"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC name"
 msgstr "SDSC name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "SDSC notes"
 msgstr "SDSC notes"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bank 0"
 msgstr "Bank 0"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bank 1"
 msgstr "Bank 1"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Orientation"
 msgstr "Orientation"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "AUDIN"
 msgstr "AUDIN"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "EEPROM"
 msgstr "EEPROM"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Port 1"
 msgstr "Port 1"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Port 2"
 msgstr "Port 2"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Save device"
 msgstr "Save device"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expansion module"
 msgstr "Expansion module"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "License"
 msgstr "License"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game number"
 msgstr "Game number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Save memory"
 msgstr "Save memory"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Clock"
 msgstr "Clock"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title id"
 msgstr "Title id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Age rating"
 msgstr "Age rating"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Required IOS"
 msgstr "Required IOS"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hardware access"
 msgstr "Hardware access"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Contents"
 msgstr "Contents"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Installed size"
 msgstr "Installed size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot content"
 msgstr "Boot content"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "TMD signature"
 msgstr "TMD signature"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Ticket signature"
 msgstr "Ticket signature"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Ticket id"
 msgstr "Ticket id"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bound to console"
 msgstr "Bound to console"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Trial limit"
 msgstr "Trial limit"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Certificates"
 msgstr "Certificates"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Data"
 msgstr "Data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Japanese)"
 msgstr "Title (Japanese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (English)"
 msgstr "Title (English)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (German)"
 msgstr "Title (German)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (French)"
 msgstr "Title (French)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Spanish)"
 msgstr "Title (Spanish)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Italian)"
 msgstr "Title (Italian)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Dutch)"
 msgstr "Title (Dutch)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Simplified Chinese)"
 msgstr "Title (Simplified Chinese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Traditional Chinese)"
 msgstr "Title (Traditional Chinese)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Title (Korean)"
 msgstr "Title (Korean)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Build"
 msgstr "Build"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Icon"
 msgstr "Icon"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Banner"
 msgstr "Banner"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Banner sound"
 msgstr "Banner sound"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Description"
 msgstr "Description"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disc"
 msgstr "Disc"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Audio streaming"
 msgstr "Audio streaming"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Mastering date"
 msgstr "Mastering date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Game partition offset"
 msgstr "Game partition offset"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Date"
 msgstr "Date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Allowed media"
 msgstr "Allowed media"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rating"
 msgstr "Rating"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System identifier"
 msgstr "System identifier"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume identifier"
 msgstr "Volume identifier"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume size"
 msgstr "Volume size"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Disc number"
 msgstr "Disc number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume set"
 msgstr "Volume set"
 
-#: misc/gamechecker/src/inspect.rs src/library.rs src/qt.cpp
+#: gamechecker/src/inspect.rs src/library.rs src/qt.cpp
 #, fuzzy
 msgid "Publisher"
 msgstr "Publisher"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Data preparer"
 msgstr "Data preparer"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Application"
 msgstr "Application"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Copyright file"
 msgstr "Copyright file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Abstract file"
 msgstr "Abstract file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bibliography file"
 msgstr "Bibliography file"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Created"
 msgstr "Created"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Modified"
 msgstr "Modified"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Expires"
 msgstr "Expires"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Effective"
 msgstr "Effective"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "System name"
 msgstr "System name"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Main program"
 msgstr "Main program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Sub program"
 msgstr "Sub program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Build date"
 msgstr "Build date"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hardware"
 msgstr "Hardware"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Boot code"
 msgstr "Boot code"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Master SH-2 stack"
 msgstr "Master SH-2 stack"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "First program load address"
 msgstr "First program load address"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Rights"
 msgstr "Rights"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "First program"
 msgstr "First program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Program"
 msgstr "Program"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Threads (TCB)"
 msgstr "Threads (TCB)"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Events"
 msgstr "Events"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Stack"
 msgstr "Stack"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Hard disk"
 msgstr "Hard disk"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Required firmware"
 msgstr "Required firmware"
 
-#: misc/gamechecker/src/inspect.rs src/qt/inspect.rs
+#: gamechecker/src/inspect.rs src/qt/inspect.rs
 #, fuzzy
 msgid "Discs"
 msgstr "Discs"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Parental level"
 msgstr "Parental level"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Bootable"
 msgstr "Bootable"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "UMD data"
 msgstr "UMD data"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Volume number"
 msgstr "Volume number"
 
-#: misc/gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Block size"
 msgstr "Block size"
@@ -1530,6 +1530,11 @@ msgstr "download failed"
 
 #: src/game.rs
 #, fuzzy
+msgid "Not available in netplay."
+msgstr "Not available in netplay."
+
+#: src/game.rs
+#, fuzzy
 msgid "Games with hacks cannot be streamed."
 msgstr "Games with hacks cannot be streamed."
 
@@ -1578,7 +1583,7 @@ msgstr "unsupported file names in {file}"
 msgid "Not enough memory to patch this game: {n} MiB required"
 msgstr "Not enough memory to patch this game: {n} MiB required"
 
-#: src/hacks.rs
+#: src/hacks.rs src/netplay/parcel.rs
 #, fuzzy
 msgid "cannot read {file}"
 msgstr "cannot read {file}"
@@ -1624,6 +1629,11 @@ msgstr "Search"
 #, fuzzy
 msgid "Settings"
 msgstr "Settings"
+
+#: src/home.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs
+#, fuzzy
+msgid "Netplay"
+msgstr "Netplay"
 
 #: src/inspect.rs src/warm.rs
 #, fuzzy
@@ -1877,6 +1887,16 @@ msgstr "unknown option {option}"
 #, fuzzy
 msgid "only one game can be specified"
 msgstr "only one game can be specified"
+
+#: src/main.rs
+#, fuzzy
+msgid "cannot start {game}: {e}"
+msgstr "cannot start {game}: {e}"
+
+#: src/main.rs
+#, fuzzy
+msgid "{game} ended unexpectedly."
+msgstr "{game} ended unexpectedly."
 
 #: src/main.rs
 #, fuzzy
@@ -2292,6 +2312,236 @@ msgstr "Famicom 4-player adapter"
 msgid "6Player adapter"
 msgstr "6Player adapter"
 
+#: src/netplay/consoles.rs
+#, fuzzy
+msgid "The emulator ended."
+msgstr "The emulator ended."
+
+#: src/netplay/consoles.rs src/netplay/lobby.rs
+#, fuzzy
+msgid "At most {n} consoles"
+msgstr "At most {n} consoles"
+
+#: src/netplay/consoles.rs src/netplay/play.rs
+#, fuzzy
+msgid "{core} does not support wireless play."
+msgstr "{core} does not support wireless play."
+
+#: src/netplay/consoles.rs src/netplay/play.rs
+#, fuzzy
+msgid "{core} does not take that many players."
+msgstr "{core} does not take that many players."
+
+#: src/netplay/find.rs
+#, fuzzy
+msgid "Invalid address: {address}"
+msgstr "Invalid address: {address}"
+
+#: src/netplay/link.rs src/qt/netplay.rs
+#, fuzzy
+msgid "TCP/IP"
+msgstr "TCP/IP"
+
+#: src/netplay/link.rs src/qt/netplay.rs
+#, fuzzy
+msgid "UDP/IP"
+msgstr "UDP/IP"
+
+#: src/netplay/link.rs
+#, fuzzy
+msgid "Wi-Fi Direct"
+msgstr "Wi-Fi Direct"
+
+#: src/netplay/link.rs
+#, fuzzy
+msgid "Direct USB"
+msgstr "Direct USB"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Checking files: {part}%"
+msgstr "Checking files: {part}%"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Receiving files: {part}%"
+msgstr "Receiving files: {part}%"
+
+#: src/netplay/lobby.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core missing"
+msgstr "Emulator core missing"
+
+#: src/netplay/lobby.rs src/qt.cpp
+#, fuzzy
+msgid "Ready"
+msgstr "Ready"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Still in the last game"
+msgstr "Still in the last game"
+
+#: src/netplay/lobby.rs src/netplay/near.rs
+#, fuzzy
+msgid "Port {port}: {e}"
+msgstr "Port {port}: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Cannot join: {e}"
+msgstr "Cannot join: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Cannot join {host}: {e}"
+msgstr "Cannot join {host}: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The lobby is locked."
+msgstr "The lobby is locked."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The lobby is full."
+msgstr "The lobby is full."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host has another version of ReallyFriendlyEmulator."
+msgstr "The host has another version of ReallyFriendlyEmulator."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The game has already started."
+msgstr "The game has already started."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host refused."
+msgstr "The host refused."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "no answer"
+msgstr "no answer"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The connection to {host} was lost."
+msgstr "The connection to {host} was lost."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Player"
+msgstr "Player"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{player} joined."
+msgstr "{player} joined."
+
+#: src/netplay/lobby.rs src/netplay/play.rs
+#, fuzzy
+msgid "{player} left."
+msgstr "{player} left."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host removed you from the lobby."
+msgstr "The host removed you from the lobby."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{host} closed the lobby."
+msgstr "{host} closed the lobby."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{file} arrived damaged"
+msgstr "{file} arrived damaged"
+
+#: src/netplay/lobby.rs src/qt/netplay.rs
+#, fuzzy
+msgid "No game is selected."
+msgstr "No game is selected."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Nobody has joined yet."
+msgstr "Nobody has joined yet."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Not ready: {players}"
+msgstr "Not ready: {players}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The game ended unexpectedly, and with it the connection."
+msgstr "The game ended unexpectedly, and with it the connection."
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "Auto"
+msgstr "Auto"
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "2.4 GHz"
+msgstr "2.4 GHz"
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "5 GHz"
+msgstr "5 GHz"
+
+#: src/netplay/parcel.rs
+#, fuzzy
+msgid "{file} is not in the folder of the game"
+msgstr "{file} is not in the folder of the game"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: {player}'s device or connection is too slow."
+msgstr "Only {speed} frames a second: {player}'s device or connection is too slow."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: this device is too slow."
+msgstr "Only {speed} frames a second: this device is too slow."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: this device is too slow for {n} rollback frames."
+msgstr "Only {speed} frames a second: this device is too slow for {n} rollback frames."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "{player} paused the game."
+msgstr "{player} paused the game."
+
+#: src/netplay/play.rs src/qt.rs
+#, fuzzy
+msgid "Waiting for {players}…"
+msgstr "Waiting for {players}…"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "different versions of the core"
+msgstr "different versions of the core"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "The emulators have drifted apart: {e}"
+msgstr "The emulators have drifted apart: {e}"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "The emulators had drifted apart. All go on with the host's state."
+msgstr "The emulators had drifted apart. All go on with the host's state."
+
 #: src/partial.rs
 #, fuzzy
 msgid "cannot write to {folder}: {e}"
@@ -2347,12 +2597,12 @@ msgstr "Romhack Plaza: rate limit reached. Try again in a minute."
 msgid "Romhack Plaza: unexpected download address"
 msgstr "Romhack Plaza: unexpected download address"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/shader.rs
 #, fuzzy
 msgid "On"
 msgstr "On"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt.cpp src/settings.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/qt.cpp src/settings.rs src/shader.rs
 #, fuzzy
 msgid "Off"
 msgstr "Off"
@@ -2479,7 +2729,7 @@ msgstr "Indicators"
 msgid "Challenges, progress and leaderboard timers during play"
 msgstr "Challenges, progress and leaderboard timers during play"
 
-#: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/saves.rs src/qt/servers.rs src/qt.cpp
+#: src/qt/achievements.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/saves.rs src/qt/servers.rs src/qt.cpp
 #, fuzzy
 msgid "Cancel"
 msgstr "Cancel"
@@ -2499,7 +2749,7 @@ msgstr "Signed in as {user}"
 msgid "Sign in to RetroAchievements"
 msgstr "Sign in to RetroAchievements"
 
-#: src/qt/achievements.rs src/qt/servers.rs
+#: src/qt/achievements.rs src/qt/home.rs src/qt/servers.rs
 #, fuzzy
 msgid "Username"
 msgstr "Username"
@@ -2539,7 +2789,7 @@ msgstr "Retrying every 30 seconds."
 msgid "RetroAchievements has no achievements for this file."
 msgstr "RetroAchievements has no achievements for this file."
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/servers.rs src/qt.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.rs
 #, fuzzy
 msgid "OK"
 msgstr "OK"
@@ -2799,12 +3049,12 @@ msgstr "Installed"
 msgid "Download"
 msgstr "Download"
 
-#: src/qt/game_page.rs src/qt/inspect.rs src/qt/servers.rs src/qt.rs
+#: src/qt/game_page.rs src/qt/inspect.rs src/qt/netplay.rs src/qt/servers.rs src/qt.rs
 #, fuzzy
 msgid "Downloading {name}"
 msgstr "Downloading {name}"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Download failed: {e}"
 msgstr "Download failed: {e}"
@@ -2819,7 +3069,7 @@ msgstr "{n} enabled"
 msgid "Next Value"
 msgstr "Next Value"
 
-#: src/qt/game_page.rs src/qt/pause.rs
+#: src/qt/game_page.rs src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Choose"
 msgstr "Choose"
@@ -3195,6 +3445,11 @@ msgstr "No games found."
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Netplay needs a game from a games folder."
+msgstr "Netplay needs a game from a games folder."
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Downloading: {part}%"
 msgstr "Downloading: {part}%"
 
@@ -3205,8 +3460,8 @@ msgstr "Downloading {n} games: {part}%"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "No games folders.<br>Press {button} to add one in the settings."
-msgstr "No games folders.<br>Press {button} to add one in the settings."
+msgid "No games folders.<br>Press {button} for settings to add one."
+msgstr "No games folders.<br>Press {button} for settings to add one."
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3247,6 +3502,11 @@ msgstr "Games folders, box art, scanning and the server cache"
 #, fuzzy
 msgid "Colours, sounds, pause menu"
 msgstr "Colours, sounds, pause menu"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Username and colour"
+msgstr "Username and colour"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3402,6 +3662,21 @@ msgstr "Not available to larger games. At most half of the cache"
 #, fuzzy
 msgid "Small game limit"
 msgstr "Small game limit"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Shown to other players, and in games that ask for a name"
+msgstr "Shown to other players, and in games that ask for a name"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Colour"
+msgstr "Colour"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Shown to other players. Select to restore the default."
+msgstr "Shown to other players. Select to restore the default."
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3843,6 +4118,423 @@ msgstr "Exact match"
 msgid "Similar name"
 msgstr "Similar name"
 
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Local network, Tailscale or internet"
+msgstr "Local network, Tailscale or internet"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Same, usually with less delay"
+msgstr "Same, usually with less delay"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "No router needed. Wi-Fi leaves its current network."
+msgstr "No router needed. Wi-Fi leaves its current network."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Cable to an Android device"
+msgstr "Cable to an Android device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Host"
+msgstr "Host"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Others join this device"
+msgstr "Others join this device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Join"
+msgstr "Join"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Join another device"
+msgstr "Join another device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Username: {name}"
+msgstr "Username: {name}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connection"
+msgstr "Connection"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Band"
+msgstr "Band"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not every device can host on 5 GHz"
+msgstr "Not every device can host on 5 GHz"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Start Hosting"
+msgstr "Start Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Starting…"
+msgstr "Starting…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting ({connection}). Select a game."
+msgstr "Hosting ({connection}). Select a game."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connect an Android device with a USB cable, and open ReallyFriendlyEmulator on both."
+msgstr "Connect an Android device with a USB cable, and open ReallyFriendlyEmulator on both."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Searching for lobbies…"
+msgstr "Searching for lobbies…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "No lobbies found."
+msgstr "No lobbies found."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Broadcast on LAN"
+msgstr "Broadcast on LAN"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Off: others must enter this device's address"
+msgstr "Off: others must enter this device's address"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Port {port}"
+msgstr "Port {port}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting on port {port}. Select a game."
+msgstr "Hosting on port {port}. Select a game."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Direct IP..."
+msgstr "Direct IP..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Enter the host's address"
+msgstr "Enter the host's address"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Rescan Local Area Network..."
+msgstr "Rescan Local Area Network..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Tailscale devices too"
+msgstr "Tailscale devices too"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "no game selected"
+msgstr "no game selected"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "{n} player"
+msgid_plural "{n} players"
+msgstr[0] "{n} player"
+msgstr[1] "{n} players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "another version of ReallyFriendlyEmulator"
+msgstr "another version of ReallyFriendlyEmulator"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Direct IP"
+msgstr "Direct IP"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Address or name of the host, with :port if not 5893"
+msgstr "Address or name of the host, with :port if not 5893"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not an address."
+msgstr "Not an address."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting..."
+msgstr "Hosting..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lobby..."
+msgstr "Lobby..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting: {players}"
+msgstr "Hosting: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lobby: {players}"
+msgstr "Lobby: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Netplay needs the whole game: disc streaming is not available."
+msgstr "Netplay needs the whole game: disc streaming is not available."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "The game is not downloaded."
+msgstr "The game is not downloaded."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator versions differ. The latest is {user}'s: {core} {version}"
+msgstr "Emulator versions differ. The latest is {user}'s: {core} {version}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator versions differ: {core}"
+msgstr "Emulator versions differ: {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Should update: {players}"
+msgstr "Should update: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Download {core}"
+msgstr "Download {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core of the host. Needs internet access."
+msgstr "Emulator core of the host. Needs internet access."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core of the host"
+msgstr "Emulator core of the host"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Update {core}"
+msgstr "Update {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Newest version from libretro"
+msgstr "Newest version from libretro"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Leave Lobby"
+msgstr "Leave Lobby"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select a Game"
+msgstr "Select a Game"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "From the main screen"
+msgstr "From the main screen"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Stop Hosting"
+msgstr "Stop Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Disconnects all players"
+msgstr "Disconnects all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lockstep"
+msgstr "Lockstep"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Protocol"
+msgstr "Protocol"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Each device runs its own console"
+msgstr "Each device runs its own console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Every device runs all consoles"
+msgstr "Every device runs all consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Every device runs the same console"
+msgstr "Every device runs the same console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Consoles"
+msgstr "Consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Per player"
+msgstr "Per player"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Needs a fast device"
+msgstr "Needs a fast device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Number of emulated consoles"
+msgstr "Number of emulated consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lockstep only"
+msgstr "Lockstep only"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Only with one console"
+msgstr "Only with one console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hides delay by predicting input. Needs a fast device."
+msgstr "Hides delay by predicting input. Needs a fast device."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not supported by this core"
+msgstr "Not supported by this core"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Rollback frames"
+msgstr "Rollback frames"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Auto ({n})"
+msgstr "Auto ({n})"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Delay frames"
+msgstr "Delay frames"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Input delay for all players"
+msgstr "Input delay for all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Proceed"
+msgstr "Proceed"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Start for all players"
+msgstr "Start for all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lock Lobby"
+msgstr "Lock Lobby"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Nobody else can join"
+msgstr "Nobody else can join"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Kick..."
+msgstr "Kick..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Remove a player"
+msgstr "Remove a player"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select Another Game"
+msgstr "Select Another Game"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connecting…"
+msgstr "Connecting…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connecting to {host}…"
+msgstr "Connecting to {host}…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Port {port}. No game is selected."
+msgstr "Port {port}. No game is selected."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Waiting for host to start..."
+msgstr "Waiting for host to start..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "{n} ms"
+msgstr "{n} ms"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting"
+msgstr "Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Update"
+msgstr "Update"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "They cannot join again until hosting stops."
+msgstr "They cannot join again until hosting stops."
+
 #: src/qt/pause.rs
 #, fuzzy
 msgid "Resume"
@@ -3983,6 +4675,11 @@ msgstr "Exit the game?"
 #, fuzzy
 msgid "Unsaved progress will be lost."
 msgstr "Unsaved progress will be lost."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "All other players left."
+msgstr "All other players left."
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -4735,6 +5432,11 @@ msgstr "Add &Server…"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "&Netplay…"
+msgstr "&Netplay…"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "&Rescan"
 msgstr "&Rescan"
 
@@ -5056,6 +5758,11 @@ msgstr "Start Game"
 msgid "Not used"
 msgstr "Not used"
 
+#: src/qt.cpp
+#, fuzzy
+msgid "Not ready"
+msgstr "Not ready"
+
 #: src/qt.rs
 #, fuzzy
 msgid "cannot use the OpenGL context"
@@ -5128,6 +5835,11 @@ msgstr "Press a button"
 
 #: src/qt.rs
 #, fuzzy
+msgid "The game starts in {n}…"
+msgstr "The game starts in {n}…"
+
+#: src/qt.rs
+#, fuzzy
 msgid "Press any button to join. {back}: back to the game."
 msgstr "Press any button to join. {back}: back to the game."
 
@@ -5165,6 +5877,11 @@ msgstr "Wireless "
 #, fuzzy
 msgid "Built in "
 msgstr "Built in "
+
+#: src/qt.rs
+#, fuzzy
+msgid "ready"
+msgstr "ready"
 
 #: src/qt.rs
 #, fuzzy
