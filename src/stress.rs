@@ -5,13 +5,15 @@ use crate::cores::{CoreInfo, Dirs};
 use crate::lobby::Plugged;
 use crate::netplay::consoles::{Consoles, With};
 use crate::netplay::play::{self, Player};
-use crate::netplay::{clock, identity, rules};
+use crate::netplay::{clock, rules};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 pub use crate::netplay::consoles::MOST as MOST_CONSOLES;
 /// Frames of rollback, and of delay
 pub const MOST_FRAMES: u64 = 32;
+/// What each console is told that its user is called
+const NAMES: [&str; MOST_CONSOLES] = ["rfeOne", "rfeTwo", "rfeThree", "rfeFour"];
 
 /// As it is in the settings
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,13 +22,6 @@ pub struct Test {
     pub consoles: u64,
     pub rollback: u64,
     pub delay: u64,
-}
-
-impl Test {
-    /// Is there anything that a game would do differently?
-    pub fn does_something(&self) -> bool {
-        self.on && (self.consoles > 1 || self.rollback > 0 || self.delay > 0)
-    }
 }
 
 /// What is shown of a console
@@ -102,17 +97,16 @@ impl Stress {
             return Err(t!("Streamed games can only run on one console. Change this in the stress test's settings.").into());
         }
         let connects = several && can.each.is_some();
+        // Among them is that the console takes the name.
+        options.extend(can.options);
         if connects {
-            options.extend(can.options);
             options.extend(can.each.unwrap_or_default());
             clock::begin(clock::now());
         }
         {
             let mut s = state();
             (s.rolls_back, s.only_software) = (test.rollback > 0, several);
-            if several {
-                s.username = std::ffi::CString::new(identity::own(dirs).name).ok();
-            }
+            s.username = std::ffi::CString::new(NAMES[0]).ok();
         }
         let folder = dirs.cache.join("stress-test");
         let _ = std::fs::remove_dir_all(&folder);
@@ -126,7 +120,7 @@ impl Stress {
             return Ok(());
         }
         std::fs::create_dir_all(&self.folder).map_err(|e| format!("{}: {e}", self.folder.display()))?;
-        let players: Vec<Player> = (0..self.test.consoles as u8).map(|id| Player { id, name: format!("Console {}", id + 1), colour: [0; 3], slots: 1 << id }).collect();
+        let players: Vec<Player> = (0..self.test.consoles as u8).map(|id| Player { id, name: NAMES[id as usize].into(), colour: [0; 3], slots: 1 << id }).collect();
         self.others = Some(Consoles::open(&players, 0, &With { core, dirs, options, game, folder: &self.folder })?);
         Ok(())
     }
@@ -207,13 +201,16 @@ impl Stress {
         s.frame.fresh |= switched;
     }
 
-    /// Which console is shown, and how many there are, if it can be another one
-    pub fn consoles(&self) -> Option<(usize, usize)> {
-        self.others.as_ref().map(|_| (self.shown, self.test.consoles as usize))
+    /// Which console is shown, and how many there are
+    pub fn consoles(&self) -> (usize, usize) {
+        (self.shown, self.test.consoles as usize)
     }
 
     pub fn turn(&mut self, up: bool) {
-        let Some((shown, count)) = self.consoles() else { return };
+        let (shown, count) = self.consoles();
+        if count < 2 {
+            return;
+        }
         self.shown = (shown + if up { 1 } else { count - 1 }) % count;
         self.switched = true;
         if let Some(own) = self.own.take() {
@@ -289,6 +286,40 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// RFE_TRIAL_CORE: melonDS DS, RFE_TRIAL_ROM: a DS game
+    #[test]
+    #[ignore = "needs a core and a game"]
+    fn names() {
+        let of = |name: &str| PathBuf::from(std::env::var(format!("RFE_TRIAL_{name}")).unwrap());
+        let (lib, game) = (of("CORE"), of("ROM"));
+        let (_root, dirs) = crate::warm::tests::dirs("stress-names");
+        std::fs::create_dir_all(&dirs.system).unwrap();
+        std::fs::create_dir_all(&dirs.saves).unwrap();
+        let info = crate::cores::by_id("melondsds").unwrap();
+        let mut options = HashMap::new();
+        let test = Test { on: true, consoles: MOST_CONSOLES as u64, rollback: 0, delay: 0 };
+        let mut stress = Stress::prepare(test, info, &dirs, &mut options).unwrap();
+        let mut core = Core::open(&lib, &dirs, options.clone()).unwrap();
+        core.load_game(&game).unwrap();
+        stress.open(&lib, &dirs, &options, &game).unwrap();
+        stress.begin(&mut core).unwrap();
+        for _ in 0..5 {
+            stress.frame(&core, Input::default()).unwrap();
+        }
+        // As the DS has it in its memory
+        let has = |state: &[u8], name: &str| {
+            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            state.windows(name.len()).any(|w| w == name)
+        };
+        let of_each = |state: &[u8]| NAMES.map(|name| has(state, name));
+        assert_eq!(of_each(&core.save_state().unwrap()), [true, false, false, false]);
+        let (out, states) = std::sync::mpsc::channel();
+        stress.others(move |core| drop(out.send(core.save_state().unwrap()))).unwrap();
+        let mut all: Vec<_> = states.iter().map(|s| of_each(&s)).collect();
+        all.sort();
+        assert_eq!(all, [[false, false, false, true], [false, false, true, false], [false, true, false, false]]);
+    }
+
     #[test]
     fn going_back() {
         // A console that only remembers what was pressed
@@ -313,11 +344,5 @@ mod tests {
         let (mut back, mut tape) = (Back::default(), Tape::default());
         (1..=3).for_each(|n| press(&mut back, &mut tape, 0, n));
         assert_eq!((tape.0, back.states.len()), (vec![1, 2, 3], 0));
-    }
-
-    #[test]
-    fn what_counts() {
-        let test = Test { on: true, consoles: 1, rollback: 0, delay: 0 };
-        assert!(!test.does_something() && Test { delay: 1, ..test }.does_something() && !Test { on: false, delay: 1, ..test }.does_something());
     }
 }

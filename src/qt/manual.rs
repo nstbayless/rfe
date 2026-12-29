@@ -20,6 +20,11 @@ fn line(name: &str, note: &str) -> Line {
     Line { name: name.into(), note: note.into(), ..Default::default() }
 }
 
+/// The key is entered on the main screen only, also for a game that is being played.
+fn no_key() -> &'static str {
+    t!("Sign-in required: enter your ScreenScraper key in ReallyFriendlyEmulator's library, under Settings > Integrations")
+}
+
 /// Where to look for other manuals
 enum Look {
     Server,
@@ -58,10 +63,8 @@ impl Qt {
             }
             if manuals::has_system(system) {
                 more.push(Look::ScreenScraper);
-                lines.push(match key.is_empty() {
-                    true => line(t!("Enter ScreenScraper API Key..."), t!("Developer ID and password. Format: id:password")),
-                    false => line(t!("Search ScreenScraper..."), t!("Manuals for this ROM and for games with similar names")),
-                });
+                let note = if key.is_empty() { no_key() } else { t!("Manuals for this ROM and for games with similar names") };
+                lines.push(Line { grey: key.is_empty(), ..line(t!("Search ScreenScraper..."), note) });
             }
             let text = match std::mem::take(&mut said) {
                 said if !said.is_empty() => said,
@@ -81,7 +84,7 @@ impl Qt {
                     said = if new == 0 { t!("No other manuals on {server}", server = name) } else { tn!("{n} manual found", "{n} manuals found", new as u64) };
                     at = if new == 0 { n } else { 0 };
                 }),
-                (_, Some(Look::ScreenScraper)) if key.is_empty() => self.enter_scraper_key(),
+                (_, Some(Look::ScreenScraper)) if key.is_empty() => Err(no_key().into()),
                 (_, Some(Look::ScreenScraper)) => self.scrape_manual(dirs, &title, system, rom, key),
                 _ => Ok(()),
             };
@@ -97,11 +100,6 @@ impl Qt {
             manuals::there(&mut *server, &address)
         });
         found.unwrap_or(Ok(Vec::new())).map_err(|e| e.to_string())
-    }
-
-    fn enter_scraper_key(&mut self) -> Result<(), String> {
-        let typed = self.type_in(t!("ScreenScraper API key"), t!("Developer ID and password. Format: id:password"), "", None);
-        typed.filter(|k| !k.trim().is_empty()).map_or(Ok(()), |key| self.save_key(SCREENSCRAPER, &key))
     }
 
     /// Lists what the site has, first for this very ROM, and downloads what is chosen.

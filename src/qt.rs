@@ -331,8 +331,8 @@ pub struct Qt {
     passed_on: Option<Events>,
     /// The game that is paused has a session with RetroAchievements.
     achieving: bool,
-    /// Consoles, in a stress test
-    several: bool,
+    /// In a stress test: how many consoles there are
+    several: Option<usize>,
     book: Option<crate::booklet::Booklet>,
     shaders: crate::shader::Library,
     /// The pause menu is open.
@@ -517,7 +517,7 @@ impl Qt {
         }
         Ok(Qt {
             video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
-            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: false, book: None,
+            pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
             pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,

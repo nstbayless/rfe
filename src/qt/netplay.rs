@@ -114,7 +114,7 @@ impl Qt {
     /// Shows a page of netplay's. `at`: the line that the hand is on
     fn show_netplay(&mut self, page: &Shown, at: usize) {
         let items: Vec<Item> = page.lines.iter().map(|(name, value, note, works)| {
-            Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, still: value.is_empty(), picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
         }).collect();
         if let Some(menu) = &mut self.menu {
             menu.show(&Page { title: &page.title, text: &page.text, turns: !page.still, players: page.players.clone(), aside: page.cover.is_some(), actions: page.actions, held_back: page.held_back.clone(), items, ..Default::default() });
@@ -142,9 +142,14 @@ impl Qt {
 
     /// Shows a page of lines until one of them is chosen. None: back, or it is over
     fn pick_netplay(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, at: usize) -> Option<(usize, Option<bool>)> {
+        self.pick_with_actions(title, text, lines, 0, at)
+    }
+
+    /// The same. `actions`: see `Shown::actions`
+    fn pick_with_actions(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, actions: usize, at: usize) -> Option<(usize, Option<bool>)> {
         let works: Vec<bool> = lines.iter().map(|l| l.3).collect();
         self.answers.clear();
-        self.show_netplay(&Shown { title: title.into(), text: text.into(), lines, ..Default::default() }, at);
+        self.show_netplay(&Shown { title: title.into(), text: text.into(), lines, actions, ..Default::default() }, at);
         loop {
             if self.poll().quit {
                 return None;
@@ -210,14 +215,18 @@ impl Qt {
         loop {
             let mut test = self.settings.stress_test();
             let lines = vec![
-                (t!("Stress test").to_string(), if test.on { t!("On") } else { t!("Off") }.to_string(), t!("Netplay is unavailable while this is on").to_string(), true),
+                (if test.on { t!("End Stress Test") } else { t!("Begin Stress Test") }.to_string(), String::new(), t!("Netplay is unavailable during the test").to_string(), true),
                 (t!("Consoles").to_string(), test.consoles.to_string(), t!("Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu").to_string(), true),
                 (t!("Perpetual rollback").to_string(), frames(test.rollback), t!("Input counts for this many frames ago, and all frames since are emulated again").to_string(), true),
                 (t!("Perpetual delay").to_string(), frames(test.delay), t!("Input arrives this much later. No extra work for the device").to_string(), true),
             ];
             let text = if problem.is_empty() { t!("Emulates the load of netplay, without other players") } else { &problem };
-            let Some((n, up)) = self.pick_netplay(t!("Stress test"), text, lines, at) else { break };
+            let Some((n, up)) = self.pick_with_actions(t!("Stress test"), text, lines, 1, at) else { break };
             at = n;
+            // That is not a value to be turned.
+            if n == 0 && up.is_some() {
+                continue;
+            }
             let up = up.unwrap_or(true);
             // Round the ends
             let turned = |now: u64, least: u64, most: u64| match up {

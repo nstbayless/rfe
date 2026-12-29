@@ -146,8 +146,14 @@ fn clean(system: &str, name: &str) -> Option<String> {
 
 fn named_buttons(system: &str, descriptors: &[Descriptor]) -> Vec<(usize, String)> {
     let mut targets: Vec<(usize, String)> = Vec::new();
+    let known = known_buttons(system);
     for d in descriptors.iter().filter(|d| d.port == 0) {
-        let Some(name) = clean(system, &d.name) else { continue };
+        let Some(mut name) = clean(system, &d.name) else { continue };
+        // melonDS DS also says what a button does while another one is held: "A / ---", "Y / Close Lid".
+        let first = name.split(" / ").next().unwrap_or_default();
+        if d.device == 1 && known.iter().any(|(id, known)| *id == d.id as usize && known == first) {
+            name = first.into();
+        }
         let mut add = |target: usize, name: String| {
             if !targets.iter().any(|t| t.0 == target) {
                 targets.push((target, name));
@@ -496,6 +502,21 @@ mod tests {
         assert!(names(&Setup::new("fds", "", &all, &[])).contains(&(10, "Disk Side Change".into())));
         assert_eq!((s.ports.len(), s.plugs), (2, true));
         assert_eq!((setup("arcade").ports.len(), setup("gb").ports.len(), setup("gb").plugs), (2, 1, false));
+    }
+
+    #[test]
+    fn letters_of_melonds() {
+        use crate::input::Model;
+        let all = descriptors(&[(1, 0, 8, "A / ---"), (1, 0, 0, "B / ---"), (1, 0, 9, "X / ---"), (1, 0, 1, "Y / Close Lid"), (1, 0, 12, "Speedup/Slowdown Pointer"), (1, 0, 14, "This / That")]);
+        let pad = Setup::new("nds", "", &all, &[]).ports[0][0].clone();
+        let name = |target: usize| pad.targets.iter().find(|t| t.0 == target).unwrap().1.clone();
+        assert_eq!([8, 0, 9, 1, 12, 14].map(name), ["A", "B", "X", "Y", "Speedup/Slowdown Pointer", "This / That"]);
+        // So it begins with A on A, wherever that is on the gamepad.
+        for kind in [Kind::Standard, Kind::Xbox360, Kind::SwitchPro] {
+            let model = Model::from(kind);
+            let first = &crate::mappings::mappings("nds", model, &pad, None).0[0];
+            assert_eq!([8, 0, 9, 1].map(|t| first.layout[t][0].label(model)), ["A", "B", "X", "Y"], "{kind:?}");
+        }
     }
 
     #[test]

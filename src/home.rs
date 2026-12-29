@@ -182,6 +182,8 @@ pub struct Line {
     pub note: String,
     /// Left and right change the value, as choosing it does.
     pub turns: bool,
+    /// It cannot be chosen now, only read.
+    pub grey: bool,
     /// The file that it is about, if that is not the selected game's
     pub path: String,
 }

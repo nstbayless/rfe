@@ -134,7 +134,7 @@ impl Game for Running<'_> {
     }
 
     fn consoles(&self) -> Option<(usize, usize)> {
-        self.stress.as_ref()?.consoles()
+        self.stress.as_ref().map(|s| s.consoles())
     }
 
     fn turn_console(&mut self, up: bool) {
@@ -182,7 +182,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         s.rolls_back = n.rollback > 0 && !n.packets;
     }
     let test = Settings::new(dirs.settings.clone()).stress_test();
-    let mut stress = if netplay.is_none() && test.does_something() { Some(Stress::prepare(test, info, dirs, &mut options)?) } else { None };
+    let mut stress = if netplay.is_none() && test.on { Some(Stress::prepare(test, info, dirs, &mut options)?) } else { None };
     let each = netplay.as_ref().filter(|n| n.each).and_then(|n| n.folder.clone());
     let mut core = match (&netplay, &each) {
         (Some(n), Some(folder)) => {

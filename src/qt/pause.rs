@@ -1,6 +1,8 @@
 //! The pause menu, the same in both modes: as pages of `menu`, over the game's picture, or as
 //! lists in the desktop window.
 use super::*;
+use super::achievements::Ra;
+use crate::achievements::Account;
 use crate::core::{state, CoreOption};
 use crate::ui::Shading;
 use std::time::SystemTime;
@@ -20,7 +22,7 @@ const MAIN: [(&str, &str); 12] = [
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Shader"), mark!("Display filters")),
-    (mark!("Settings..."), ""),
+    (mark!("Achievement Settings..."), ""),
     (mark!("Reset"), mark!("Restart the console")),
     (mark!("Exit Game"), ""),
 ];
@@ -171,7 +173,7 @@ impl Qt {
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
                 let manual = manual::count(game.dirs(), game.rom());
                 let console = game.consoles().map_or(String::new(), |(shown, count)| t!("{n} of {count}", n = shown + 1, count));
-                turns = self.several;
+                turns = self.several.is_some();
                 let value = |name| match name {
                     "Console" => &console,
                     "Shader" => shader.as_str(),
@@ -179,7 +181,10 @@ impl Qt {
                     "Manual..." => &manual,
                     _ => "",
                 };
-                self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), crate::text::of(note))).collect()
+                self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), match self.several {
+                    Some(1) if name == "Console" => t!("The stress test has only one. Add more in its settings, in the library"),
+                    _ => crate::text::of(note),
+                })).collect()
             }
             Place::Save | Place::Load => {
                 subtitle = if *place == Place::Save { t!("Save State") } else { t!("Load State") }.into();
@@ -215,7 +220,7 @@ impl Qt {
             }
             Place::Settings => {
                 (subtitle, turns) = ("RetroAchievements".into(), true);
-                self.ra_lines().into_iter().map(|l| Line::new(l.name, l.value, l.note)).collect()
+                self.ra_lines().into_iter().filter(|l| l.what != Ra::Account).map(|l| Line::new(l.name, l.value, l.note)).collect()
             }
             Place::Reset | Place::Exit => {
                 let (question, name) = if *place == Place::Reset { (t!("Reset the game?"), t!("Reset")) } else { (t!("Exit the game?"), t!("Exit Game")) };
@@ -239,16 +244,17 @@ impl Qt {
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), still: *place == Place::Main && l.name != t!("Console"), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
             menu.point_at(line.min(lines.len().saturating_sub(1)));
         }
     }
 
-    /// The desktop window has its settings in a window of their own.
+    /// The desktop window has its settings in a window of their own. Signing in is for the main screen only.
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let signed_in = Account::load(&self.secrets).is_some();
         let (desktop, achieving, several) = (self.menu.is_none(), self.achieving, self.several);
-        MAIN.into_iter().filter(move |l| !(desktop && l.0 == "Settings..." || !achieving && l.0 == "Achievements" || !several && l.0 == "Console"))
+        MAIN.into_iter().filter(move |l| !((desktop || !signed_in) && l.0 == "Achievement Settings..." || !achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console"))
     }
 
     /// `name`: as in `secrets`
@@ -283,7 +289,7 @@ impl Qt {
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Shader" => Step::Show(Place::Shaders(Shading::Main), 0),
-                "Settings..." => Step::Show(Place::Settings, 0),
+                "Achievement Settings..." => Step::Show(Place::Settings, 0),
                 "Reset" => Step::Show(Place::Reset, 0),
                 "Exit Game" => Step::Show(Place::Exit, 0),
                 _ => Step::Leave(After::Resume),
@@ -337,7 +343,7 @@ impl Qt {
                 self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
-                if let Some(what) = self.ra_lines().get(line).map(|l| l.what).filter(|w| turn.is_none() || w.turns()) {
+                if let Some(what) = self.ra_lines().iter().map(|l| l.what).filter(|w| *w != Ra::Account).nth(line).filter(|w| turn.is_none() || w.turns()) {
                     self.change_ra(what)?;
                 }
                 Step::Show(Place::Settings, line)
@@ -369,13 +375,13 @@ impl Qt {
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
-            Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
+            Place::Settings | Place::Main => Step::Show(Place::Main, at("Achievement Settings...")),
         }
     }
 
     pub(super) fn run_pause(&mut self, game: &mut dyn Game, mut start: Place) -> Choice<After> {
         let mut place = start.clone();
-        (self.achieving, self.several) = (game.achievements().is_some(), game.consoles().is_some());
+        (self.achieving, self.several) = (game.achievements().is_some(), game.consoles().map(|c| c.1));
         self.passed_on = None;
         self.backdrop(false);
         self.show_place(game, &place, 0, "");

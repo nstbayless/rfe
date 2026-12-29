@@ -110,12 +110,12 @@ impl Qt {
         let old = crate::updates::is_outdated(dirs, &game.path);
         // For a host it leads to the lobby, with this game.
         let hosts = self.is_hosting();
-        let plain = if hosts { t!("Launch (Netplay)") } else { t!("Launch") };
-        let launch = match (old, hosts) {
-            (true, true) => t!("Update & Launch (Netplay)"),
-            (true, false) => t!("Update & Launch"),
-            (false, _) => plain,
+        let (plain, updating) = match hosts {
+            true => (t!("Launch (Netplay)"), t!("Update & Launch (Netplay)")),
+            false if self.settings.stress_test().on => (t!("Launch (Stress Test)"), t!("Update & Launch (Stress Test)")),
+            false => (t!("Launch"), t!("Update & Launch")),
         };
+        let launch = if old { updating } else { plain };
         let (star, first) = match Warm::new(dirs, 0).is_here(&game.path) {
             true if old => ("*", t!("* Update available")),
             true => ("", ""),
@@ -450,7 +450,7 @@ impl Qt {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading, ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, ..Default::default() }).collect();
             menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {

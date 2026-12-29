@@ -2839,15 +2839,25 @@ msgstr "No entries"
 msgid "Launch (Netplay)"
 msgstr "Launch (Netplay)"
 
-#: src/qt/game_page.rs src/qt/saves.rs src/qt.cpp
-#, fuzzy
-msgid "Launch"
-msgstr "Launch"
-
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Update & Launch (Netplay)"
 msgstr "Update & Launch (Netplay)"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Launch (Stress Test)"
+msgstr "Launch (Stress Test)"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Update & Launch (Stress Test)"
+msgstr "Update & Launch (Stress Test)"
+
+#: src/qt/game_page.rs src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Launch"
+msgstr "Launch"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -2939,7 +2949,7 @@ msgstr "Set Core..."
 msgid "Emulator core for this game"
 msgstr "Emulator core for this game"
 
-#: src/qt/game_page.rs src/qt/pause.rs
+#: src/qt/game_page.rs
 #, fuzzy
 msgid "Settings..."
 msgstr "Settings..."
@@ -3403,7 +3413,7 @@ msgstr "Hack downloads"
 msgid "romhackplaza.org > Settings > API Keys"
 msgstr "romhackplaza.org > Settings > API Keys"
 
-#: src/qt/home.rs src/qt/manual.rs
+#: src/qt/home.rs
 #, fuzzy
 msgid "ScreenScraper API key"
 msgstr "ScreenScraper API key"
@@ -3413,7 +3423,7 @@ msgstr "ScreenScraper API key"
 msgid "Manual downloads"
 msgstr "Manual downloads"
 
-#: src/qt/home.rs src/qt/manual.rs
+#: src/qt/home.rs
 #, fuzzy
 msgid "Developer ID and password. Format: id:password"
 msgstr "Developer ID and password. Format: id:password"
@@ -4150,6 +4160,11 @@ msgstr[1] "{n} PDFs"
 
 #: src/qt/manual.rs
 #, fuzzy
+msgid "Sign-in required: enter your ScreenScraper key in ReallyFriendlyEmulator's library, under Settings > Integrations"
+msgstr "Sign-in required: enter your ScreenScraper key in ReallyFriendlyEmulator's library, under Settings > Integrations"
+
+#: src/qt/manual.rs
+#, fuzzy
 msgid "Manual"
 msgstr "Manual"
 
@@ -4160,18 +4175,13 @@ msgstr "Scan Server for Manuals..."
 
 #: src/qt/manual.rs
 #, fuzzy
-msgid "Enter ScreenScraper API Key..."
-msgstr "Enter ScreenScraper API Key..."
+msgid "Manuals for this ROM and for games with similar names"
+msgstr "Manuals for this ROM and for games with similar names"
 
 #: src/qt/manual.rs
 #, fuzzy
 msgid "Search ScreenScraper..."
 msgstr "Search ScreenScraper..."
-
-#: src/qt/manual.rs
-#, fuzzy
-msgid "Manuals for this ROM and for games with similar names"
-msgstr "Manuals for this ROM and for games with similar names"
 
 #: src/qt/manual.rs
 #, fuzzy
@@ -4259,15 +4269,20 @@ msgstr "Stress-test..."
 msgid "Username: {name}"
 msgstr "Username: {name}"
 
-#: src/qt/netplay.rs src/stress.rs
+#: src/qt/netplay.rs
 #, fuzzy
-msgid "Stress test"
-msgstr "Stress test"
+msgid "End Stress Test"
+msgstr "End Stress Test"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Netplay is unavailable while this is on"
-msgstr "Netplay is unavailable while this is on"
+msgid "Begin Stress Test"
+msgstr "Begin Stress Test"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Netplay is unavailable during the test"
+msgstr "Netplay is unavailable during the test"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4303,6 +4318,11 @@ msgstr "Input arrives this much later. No extra work for the device"
 #, fuzzy
 msgid "Emulates the load of netplay, without other players"
 msgstr "Emulates the load of netplay, without other players"
+
+#: src/qt/netplay.rs src/stress.rs
+#, fuzzy
+msgid "Stress test"
+msgstr "Stress test"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4811,6 +4831,11 @@ msgstr "Shader"
 msgid "Display filters"
 msgstr "Display filters"
 
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Achievement Settings..."
+msgstr "Achievement Settings..."
+
 #: src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Reset"
@@ -4871,6 +4896,11 @@ msgstr "Paused"
 #, fuzzy
 msgid "{n} of {count}"
 msgstr "{n} of {count}"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "The stress test has only one. Add more in its settings, in the library"
+msgstr "The stress test has only one. Add more in its settings, in the library"
 
 #: src/qt/pause.rs src/qt/saves.rs
 #, fuzzy
