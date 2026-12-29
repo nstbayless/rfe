@@ -45,19 +45,21 @@ struct LobbyLine {
 
 /// What a page shows; it is only drawn again if that is something else.
 #[derive(Default, PartialEq)]
-struct Shown {
-    title: String,
-    text: String,
-    lines: Vec<(String, String, String, bool)>,
+pub(super) struct Shown {
+    pub title: String,
+    pub text: String,
+    pub lines: Vec<(String, String, String, bool)>,
     /// How many of them are on their own above the others
-    actions: usize,
-    players: Vec<(String, [u8; 3], String)>,
-    cover: Option<PathBuf>,
-    about: String,
+    pub actions: usize,
+    pub players: Vec<(String, [u8; 3], String)>,
+    pub cover: Option<PathBuf>,
+    pub about: String,
     /// See `Page::held_back`.
-    held_back: Option<Glyph>,
+    pub held_back: Option<Glyph>,
     /// No line's value can be changed.
-    still: bool,
+    pub still: bool,
+    /// See `Page::alt`.
+    pub alt: Option<&'static str>,
 }
 
 fn about(way: Way) -> &'static str {
@@ -112,12 +114,12 @@ impl Qt {
     }
 
     /// Shows a page of netplay's. `at`: the line that the hand is on
-    fn show_netplay(&mut self, page: &Shown, at: usize) {
+    pub(super) fn show_netplay(&mut self, page: &Shown, at: usize) {
         let items: Vec<Item> = page.lines.iter().map(|(name, value, note, works)| {
             Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, still: value.is_empty(), picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
         }).collect();
         if let Some(menu) = &mut self.menu {
-            menu.show(&Page { title: &page.title, text: &page.text, turns: !page.still, players: page.players.clone(), aside: page.cover.is_some(), actions: page.actions, held_back: page.held_back.clone(), items, ..Default::default() });
+            menu.show(&Page { title: &page.title, text: &page.text, turns: !page.still, players: page.players.clone(), aside: page.cover.is_some(), actions: page.actions, held_back: page.held_back.clone(), alt: page.alt, items, ..Default::default() });
             menu.point_at(at);
             return;
         }
@@ -133,7 +135,7 @@ impl Qt {
         }
     }
 
-    fn line_now(&self) -> usize {
+    pub(super) fn line_now(&self) -> usize {
         match &self.menu {
             Some(menu) => menu.selected(),
             None => unsafe { rfq_selected() }.max(0) as usize,
@@ -176,12 +178,13 @@ impl Qt {
             // In big picture mode it is among the settings.
             if self.menu.is_none() {
                 lines.push((t!("Stress-test..."), t!("Emulate the load of netplay on this device")));
+                lines.push((t!("DNS Redirection..."), t!("Which DNS server is asked for the hosts that games look for")));
             }
             let lines = lines.into_iter().map(|(n, note)| (n.to_string(), String::new(), note.to_string(), true)).collect();
             let own = identity::own(dirs);
             at = self.pick_netplay(t!("Netplay"), &t!("Username: {name}", name = own.name), lines, at)?.0;
-            if at == 2 {
-                self.run_stress();
+            if at >= 2 {
+                if at == 2 { self.run_stress() } else { self.run_dns() }
                 if self.closing {
                     return None;
                 }
@@ -216,7 +219,7 @@ impl Qt {
             let mut test = self.settings.stress_test();
             let lines = vec![
                 (if test.on { t!("End Stress Test") } else { t!("Begin Stress Test") }.to_string(), String::new(), t!("Netplay is unavailable during the test").to_string(), true),
-                (t!("Consoles").to_string(), test.consoles.to_string(), t!("Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu").to_string(), true),
+                (t!("Consoles").to_string(), test.consoles.to_string(), t!("Emulated at the same time. Only one has input, picture and sound: choose it in the suspend menu").to_string(), true),
                 (t!("Perpetual rollback").to_string(), frames(test.rollback), t!("Input counts for this many frames ago, and all frames since are emulated again").to_string(), true),
                 (t!("Perpetual delay").to_string(), frames(test.delay), t!("Input arrives this much later. No extra work for the device").to_string(), true),
             ];
@@ -703,7 +706,7 @@ impl Qt {
         let about = session.offer.as_ref().map(|o| o.title.clone()).unwrap_or_default();
         Shown {
             title: if session.is_host { t!("Hosting").into() } else if session.host.is_empty() { t!("Join").into() } else { session.host.clone() }, text, players, about, cover: session.cover.clone().filter(|_| !session.is_host),
-            held_back: None, still: false,
+            held_back: None, still: false, alt: None,
             actions: session.is_host.into(),
             lines: self.session_lines().into_iter().map(|l| (l.name, l.value, l.note, l.works)).collect(),
         }

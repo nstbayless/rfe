@@ -7,6 +7,7 @@ use kurbo::{Affine, BezPath, Cap, Circle, Join, Line, ParamCurve, PathEl, Point,
 use peniko::{Blob, Color, Fill, ImageAlphaType, ImageBrushRef, ImageData, ImageFormat, ImageSampler};
 use std::collections::{hash_map::Entry, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The files in assets/gamepads/emulated have one path on a line, and a comment that says where the
 /// buttons are: see `Spot`.
@@ -161,11 +162,45 @@ pub struct Stage {
     labels: Vec<Label>,
     /// Scaled ones
     pictures: Pictures,
+    /// Where what each player holds comes from and goes to, in parts of the window's width, and since when
+    moves: HashMap<u32, (f64, f64, Instant)>,
+    moving: bool,
+}
+
+/// How long it takes to another place
+const MOVE: Duration = Duration::from_millis(150);
+
+/// Slow at both ends, like a cosine
+fn eased((from, to, since): (f64, f64, Instant)) -> f64 {
+    let part = (since.elapsed().as_secs_f64() / MOVE.as_secs_f64()).min(1.0);
+    if part < 1.0 { from + (to - from) * (1.0 - (part * std::f64::consts::PI).cos()) / 2.0 } else { to }
 }
 
 type Pictures = HashMap<(&'static str, u32), ImageData>;
 
 impl Stage {
+    /// Is it to be painted again soon?
+    pub fn is_moving(&self) -> bool {
+        self.moving
+    }
+
+    /// The middle of what each of `cells` holds, in parts of the window's width
+    fn middles(&mut self, size: (u32, u32)) -> Vec<f64> {
+        let cells: Vec<_> = self.cells.iter().map(|c| (c.host.id, self.cell(c, size))).collect();
+        self.moves.retain(|id, _| cells.iter().any(|c| c.0 == *id));
+        self.moving = false;
+        cells.into_iter().map(|(id, (left, width))| {
+            let to = left + width / 2.0;
+            // Whoever is new is there at once.
+            let way = self.moves.entry(id).or_insert_with(|| (to, to, Instant::now()));
+            if (way.1 - to).abs() > 1e-9 {
+                *way = (eased(*way), to, Instant::now());
+            }
+            self.moving |= way.0 != way.1 && way.2.elapsed() < MOVE;
+            eased(*way)
+        }).collect()
+    }
+
     /// `drawings`: the SVG of what is in each port. `before`: the last one, whose pictures are
     /// taken over.
     pub fn new(drawings: &[&str], sockets: Vec<Socket>, next: bool, cells: Vec<Cell>, far: Vec<Far>, before: Option<Stage>) -> Stage {
@@ -173,7 +208,8 @@ impl Stage {
             let (path, width, height) = parse(svg);
             Outline { path, spots: spots(svg), size: (width, height) }
         }).collect();
-        Stage { ports, sockets, next, cells, far, pressed: Vec::new(), lights: Vec::new(), labels: Vec::new(), pictures: before.map(|s| s.pictures).unwrap_or_default() }
+        let (pictures, moves) = before.map(|s| (s.pictures, s.moves)).unwrap_or_default();
+        Stage { ports, sockets, next, cells, far, pressed: Vec::new(), lights: Vec::new(), labels: Vec::new(), pictures, moves, moving: false }
     }
 
     /// Which of the players' colours each of `cells` has: that of the port, or where several share one,
@@ -322,9 +358,10 @@ impl Stage {
             let side = (HOSTS.1 * height * 0.8).min(cell * width * 0.7);
             radiate(scene, Point::new((left + cell / 2.0) * width, (HOSTS.0 + 0.01) * height), side);
         }
-        let cells: Vec<_> = self.cells.iter().filter(|c| !c.covered).map(|c| (self.cell(c, size), c.host.model.picture(), c.host.bus, c.host.steams)).collect();
-        for ((left, cell), picture, bus, steams) in cells {
-            let middle = (left + cell / 2.0) * width;
+        let middles = self.middles(size);
+        let cells: Vec<_> = self.cells.iter().zip(middles).filter(|c| !c.0.covered).map(|(c, middle)| (middle, self.cell(c, size).1, c.host.model.picture(), c.host.bus, c.host.steams)).collect();
+        for (middle, cell, picture, bus, steams) in cells {
+            let middle = middle * width;
             let area = Rect::from_center_size((middle, (HOSTS.0 + HOSTS.1 / 2.0) * height), (cell * width * 0.85, HOSTS.1 * height));
             draw(&mut self.pictures, scene, picture, area, None);
             let bus = match bus {
@@ -616,6 +653,25 @@ mod tests {
         // The Wii Remote's is turned with it.
         let up = pad("wii").lit(4, &[]).0[0].bounding_box().center();
         assert!(up.x > 168.0 && up.y < 32.0, "{up:?}");
+    }
+
+    /// What a player holds goes over to another place, and does not jump.
+    #[test]
+    fn slides_to_another_port() {
+        let nes = include_str!("../assets/gamepads/emulated/nes.svg");
+        let size = (1280, 720);
+        let at = |port, before| Stage::new(&[nes; 2], Vec::new(), false, vec![Cell { host: Host::keyboard(), port, place: (0, 1), covered: false }], Vec::new(), before);
+        let mut stage = at(0, None);
+        let from = stage.middles(size)[0];
+        assert!(!stage.is_moving());
+        let mut stage = at(1, Some(stage));
+        let (first, to) = (stage.middles(size)[0], at(1, None).middles(size)[0]);
+        assert!(stage.is_moving() && first < from + 0.1 * (to - from) && to > from + 0.2);
+        std::thread::sleep(MOVE);
+        assert!(stage.middles(size)[0] == to && !stage.is_moving());
+        let since = |part: f64| Instant::now() - MOVE.mul_f64(part);
+        let half = eased((0.0, 1.0, since(0.5)));
+        assert!((half - 0.5).abs() < 0.1 && eased((0.0, 1.0, since(0.25))) < 0.25, "{half}");
     }
 
     #[test]

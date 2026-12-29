@@ -455,7 +455,7 @@ impl Qt {
             };
             let goes_on = match answer {
                 None | Some(Answer::Back) => false,
-                Some(Answer::Line(_) | Answer::Alt) if self.menu.is_some() => self.settings_pages(Group::Integrations).is_some(),
+                Some(Answer::Line(_) | Answer::Alt) if self.menu.is_some() => self.settings_pages(Group::PLAZA).is_some(),
                 Some(Answer::Line(_)) => {
                     unsafe { rfq_open_settings() };
                     true

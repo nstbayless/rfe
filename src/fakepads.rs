@@ -19,7 +19,7 @@ pub fn step() {
             if words[0] == "add" {
                 let name = CString::new(words[3..].join(" ")).unwrap_or_default().into_raw(); // SDL may keep it
                 let kind = sys::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
-                let desc = sys::SDL_VirtualJoystickDesc { r#type: kind, vendor_id: id(1), product_id: id(2), naxes: 6, nbuttons: 15, name, ..Default::default() };
+                let desc = sys::SDL_VirtualJoystickDesc { r#type: kind, vendor_id: id(1), product_id: id(2), naxes: 6, nbuttons: 20, name, ..Default::default() };
                 unsafe {
                     let which = sys::SDL_AttachVirtualJoystick(&desc);
                     let pad = sys::SDL_OpenJoystick(which);

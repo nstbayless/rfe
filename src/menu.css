@@ -33,6 +33,8 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 .prompts { top: 54.5%; font-size: 16px; }
 .choice .turn { font-size: 1.15em; line-height: 1; }
 .prompt { white-space: nowrap; margin: 0 5px; }
+/* The middle of the letters is lower than that of the line. */
+.prompt > .glyph { display: inline-block; position: relative; top: .1em; }
 .prompts.narrow { font-size: 13px; }
 .narrow .prompt { margin: 0 1px; }
 .narrow .words, .narrow .head.small { font-size: 13px; }
@@ -87,7 +89,7 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 .host.plain { padding-left: 0; }
 .host.bluetooth { color: #8080ff; }
 .help { top: 95.5%; left: 0; width: 100%; font-size: 15px; color: #777; }
-.hold { display: inline-flex; position: relative; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; vertical-align: middle; }
+.hold { display: inline-flex; position: relative; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; vertical-align: middle; top: -2px; }
 .hold > .hole { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #111; }
 .hold > .glyph { position: relative; }
 /* The pause menu's shader pages, beside the game */
@@ -171,6 +173,7 @@ main .mako-list-item > img { flex-shrink: 0; width: 40px; height: 40px; margin-r
 .measure { display: flex; justify-content: flex-end; height: 100vh; }
 .measure .mako-window { display: flex; align-items: center; padding: 6px 14px 6px 8px; font-size: 22px; }
 .measure img { width: 44px; height: 44px; margin-right: 12px; border-radius: 4px; }
+.fps span { display: inline-block; padding: 3px 9px; font-size: 20px; line-height: 1.3; color: #fff; background: #000; }
 .tracker .mako-window { display: inline-block; padding: 5px 14px; font-size: 22px; line-height: 1.3; }
 
 /* On a game: what there is of its BIOS files */

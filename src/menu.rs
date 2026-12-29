@@ -110,12 +110,11 @@ impl Ground {
         self.dusk.is_none_or(|d| d.elapsed() < DUSK) || self.scheme != Some(NIGHT)
     }
 
-    fn paint(&mut self, size: (u32, u32), dark: bool) -> &Vec<u8> {
+    fn paint(&mut self, size: (u32, u32), usual: Scheme, dark: bool) -> &Vec<u8> {
         if self.size != size {
             (self.grain, self.scheme, self.size) = (scheme::noise(size), None, size);
             self.pixels.resize(self.grain.len() * 4, 0);
         }
-        let usual = look::now().scheme();
         let wanted = if dark {
             let done = (self.dusk.get_or_insert_with(Instant::now).elapsed().as_secs_f64() / DUSK.as_secs_f64()).min(1.0);
             // As dark as behind the pages, from which this goes on
@@ -447,6 +446,8 @@ pub struct Menu {
     paused: Option<Option<Vec<u8>>>,
     /// Noise in the user's colours, or for the gamepad setup in dark ones: behind all that has no `backdrop`
     ground: Ground,
+    /// The background's colours. None: the usual ones
+    colours: Option<Scheme>,
     beside: bool,
     /// While the gamepad setup is shown
     pads: Option<PadsPage>,
@@ -1100,7 +1101,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1524,6 +1525,17 @@ impl Menu {
         (self.paused, self.drawn) = (None, None);
     }
 
+    /// The colours of the usual background, whatever size the window gets. None: the user's
+    pub fn set_colours(&mut self, colours: Option<Scheme>) {
+        self.set_backdrop(None);
+        self.colours = colours;
+    }
+
+    /// Is there a picture for behind the pages that is not of the window's size any more?
+    pub fn has_old_backdrop(&self) -> bool {
+        self.backdrop.as_ref().is_some_and(|b| b.1 != self.size)
+    }
+
     /// The same with a paused game, out of focus and paler, except for a page `beside` it
     pub fn set_game_backdrop(&mut self, pixels: Vec<u8>, size: (u32, u32)) {
         self.set_backdrop(Some((pixels, size)));
@@ -1788,6 +1800,7 @@ impl Menu {
             self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
             self.doc.set_viewport(viewport(size));
             self.drawn = None;
+            self.desk.clear();
         }
         let length = size.0 as usize * size.1 as usize * 4;
         if self.desk.len() != length {
@@ -1795,7 +1808,7 @@ impl Menu {
                 Some(paused) => &*paused.get_or_insert_with(|| out_of_focus(&b.0, size)),
                 _ => &b.0,
             });
-            let under = picture.unwrap_or_else(|| self.ground.paint(size, false));
+            let under = picture.unwrap_or_else(|| self.ground.paint(size, self.colours.unwrap_or_else(|| look::now().scheme()), false));
             self.desk = under.iter().map(|c| (*c as f64 * PAGE_LIGHT) as u8).collect();
             self.desk.chunks_exact_mut(4).for_each(|p| p[3] = 255);
             self.drawn = None;
@@ -1840,7 +1853,7 @@ impl Menu {
         if self.keyboard.is_some() {
             self.show_caret(self.blinking.elapsed().as_millis() / BLINK.as_millis() % 2 == 0);
         }
-        if self.pads.is_some() && self.ground.is_fading() {
+        if self.pads.as_ref().is_some_and(|p| self.ground.is_fading() || p.stage.is_moving()) {
             self.drawn = None;
         }
         if self.drawn.is_some_and(|t| t.elapsed() < STEP) {
@@ -1861,7 +1874,7 @@ impl Menu {
             _ => &b.0,
         });
         let light = if self.beside || self.pads.is_some() { 256 } else { (PAGE_LIGHT * 256.0) as u32 };
-        let under = picture.unwrap_or_else(|| self.ground.paint(size, self.pads.is_some()));
+        let under = picture.unwrap_or_else(|| self.ground.paint(size, self.colours.unwrap_or_else(|| look::now().scheme()), self.pads.is_some()));
         for (over, under) in self.pixels.chunks_exact_mut(4).zip(under.chunks_exact(4)) {
             let through = (255 - over[3] as u32) * light;
             for i in 0..3 {
@@ -1909,6 +1922,23 @@ mod tests {
         let row: Vec<u8> = (0..width).map(|x| at(x)[0]).collect();
         assert!(row.windows(2).all(|p| p[0] >= p[1] && p[0] - p[1] < 12));
         assert_eq!(out_of_focus(&[9, 9, 9, 255], (1, 1)), [9, 9, 9, 255]);
+    }
+
+    /// Turning the window round once gave the background other colours, and a coarser grain.
+    #[test]
+    fn the_same_colours_when_turned() {
+        let mut m = Menu::with(None);
+        m.set_colours(Some([[200.0, 40.0, 20.0], [120.0, 20.0, 10.0]]));
+        m.show(&Page { title: "a", ..Default::default() });
+        let [wide, high] = [(1920, 1080), (1080, 1920)].map(|size| {
+            let pixels = m.draw(size).unwrap();
+            // Its lower half, below the page
+            let below = &pixels[pixels.len() / 2..];
+            [0, 1, 2].map(|c| below.chunks_exact(4).map(|p| p[c] as f64).sum::<f64>() / (below.len() / 4) as f64)
+        });
+        assert!(wide[0] > 3.0 * wide[2] && wide.iter().zip(high).all(|(a, b)| (a - b).abs() < 1.5), "{wide:?} {high:?}");
+        let coarse = |size: (u32, u32)| scheme::noise(size).chunks_exact(2).filter(|p| p[0] == p[1]).count();
+        assert!(coarse((1080, 1920)) < 1080 * 1920 / 20);
     }
 
     #[test]

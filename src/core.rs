@@ -301,8 +301,13 @@ unsafe extern "C" fn send_packet(flags: c_int, data: *const c_void, size: usize,
 
 /// The core calls this again and again while it waits for something, and may send from within.
 unsafe extern "C" fn receive_packets() {
+    // Thousands of times in a frame there is nothing.
+    let came = with_carrier(|c| c.receive());
+    if came.is_empty() {
+        return;
+    }
     let Some(receive) = state().packets.and_then(|p| p.receive) else { return };
-    for (from, data) in with_carrier(|c| c.receive()) {
+    for (from, data) in came {
         receive(data.as_ptr().cast(), data.len(), from);
     }
 }
@@ -438,6 +443,8 @@ impl State {
             (value.clone(), if v.label.is_null() { value } else { string(v.label) })
         }).collect();
         let usual = if usual.is_null() { String::new() } else { CStr::from_ptr(usual).to_string_lossy().into_owned() };
+        // The user's rules decide which server is asked (src/dns.rs), so the console is not to ask one of its own.
+        let usual = if CStr::from_ptr(key) == c"melonds_firmware_wfc_dns" { "0.0.0.0".into() } else { usual };
         let usual = values.iter().find(|v| v.0 == usual).or(values.first()).map(|v| v.0.clone());
         if let Some(usual) = usual {
             let [name, about, category] = names.map(|n| string(n));
@@ -961,6 +968,7 @@ impl Core {
             let lib = Library::new(path).map_err(|e| t!("cannot load the core: {e}", e))?;
             let api = Api::load(&lib).map_err(|e| t!("not a libretro core: {e}", e))?;
             crate::netplay::clock::give(api.init as *const c_void);
+            crate::dns::give(api.init as *const c_void, &dirs.settings);
             // Never unloaded: cores leave threads and thread-local destructors behind.
             std::mem::forget(lib);
             if (api.api_version)() != 1 {

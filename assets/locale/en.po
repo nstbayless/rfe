@@ -1635,7 +1635,7 @@ msgstr "Categories updated"
 msgid "Search"
 msgstr "Search"
 
-#: src/home.rs src/qt/home.rs src/qt.cpp
+#: src/home.rs src/qt/home.rs src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Settings"
 msgstr "Settings"
@@ -1841,9 +1841,9 @@ msgid ""
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --update-databases  download the latest game databases\n"
 "\n"
-"Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding\n"
-"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu\n"
-"(adjustable in the settings).\n"
+"Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
+"Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also\n"
+"opens the suspend menu (adjustable in the settings).\n"
 "\n"
 "Files:\n"
 "  $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),\n"
@@ -1871,9 +1871,9 @@ msgstr ""
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --update-databases  download the latest game databases\n"
 "\n"
-"Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding\n"
-"Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu\n"
-"(adjustable in the settings).\n"
+"Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
+"Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also\n"
+"opens the suspend menu (adjustable in the settings).\n"
 "\n"
 "Files:\n"
 "  $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),\n"
@@ -2612,12 +2612,12 @@ msgstr "Romhack Plaza: rate limit reached. Try again in a minute."
 msgid "Romhack Plaza: unexpected download address"
 msgstr "Romhack Plaza: unexpected download address"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/dns.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/shader.rs
 #, fuzzy
 msgid "On"
 msgstr "On"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/qt.cpp src/settings.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/dns.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/qt.cpp src/settings.rs src/shader.rs
 #, fuzzy
 msgid "Off"
 msgstr "Off"
@@ -2834,6 +2834,106 @@ msgstr "Loading leaderboard..."
 msgid "No entries"
 msgstr "No entries"
 
+#: src/qt/dns.rs
+#, fuzzy
+msgid "{hosts}: DNS server {server}"
+msgstr "{hosts}: DNS server {server}"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Add a rule..."
+msgstr "Add a rule..."
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Restore \"{name}\""
+msgstr "Restore \"{name}\""
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "The rule that is there by default"
+msgstr "The rule that is there by default"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "When a game looks for a host, the first rule that applies says which DNS server is asked. Otherwise the usual one is."
+msgstr "When a game looks for a host, the first rule that applies says which DNS server is asked. Otherwise the usual one is."
+
+#: src/qt/dns.rs src/qt/home.rs
+#, fuzzy
+msgid "DNS Redirection"
+msgstr "DNS Redirection"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "edit"
+msgstr "edit"
+
+#: src/qt/dns.rs src/qt/hacks.rs src/qt/shading.rs src/qt.cpp
+#, fuzzy
+msgid "Name"
+msgstr "Name"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Hosts"
+msgstr "Hosts"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Separated by commas. Subdomains are included. * is every host."
+msgstr "Separated by commas. Subdomains are included. * is every host."
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "At least one host is needed."
+msgstr "At least one host is needed."
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "DNS server"
+msgstr "DNS server"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Its IP address, such as 178.62.43.212"
+msgstr "Its IP address, such as 178.62.43.212"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "That is not an IP address."
+msgstr "That is not an IP address."
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Enabled"
+msgstr "Enabled"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Subdomains are included"
+msgstr "Subdomains are included"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "Position"
+msgstr "Position"
+
+#: src/qt/dns.rs src/qt/pause.rs
+#, fuzzy
+msgid "{n} of {count}"
+msgstr "{n} of {count}"
+
+#: src/qt/dns.rs
+#, fuzzy
+msgid "The first rule that applies is used"
+msgstr "The first rule that applies is used"
+
+#: src/qt/dns.rs src/qt/game_page.rs src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Remove"
+msgstr "Remove"
+
 #: src/qt/game_page.rs
 #, fuzzy
 msgid "Launch (Netplay)"
@@ -2914,11 +3014,6 @@ msgstr "* Downloads now"
 msgid "Keep"
 msgstr "Keep"
 
-#: src/qt/game_page.rs src/qt/home.rs src/qt.cpp
-#, fuzzy
-msgid "Remove"
-msgstr "Remove"
-
 #: src/qt/game_page.rs src/qt.cpp
 #, fuzzy
 msgid "Delete the downloaded game. Saves are kept."
@@ -2949,7 +3044,7 @@ msgstr "Set Core..."
 msgid "Emulator core for this game"
 msgstr "Emulator core for this game"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/pause.rs
 #, fuzzy
 msgid "Settings..."
 msgstr "Settings..."
@@ -3363,11 +3458,6 @@ msgstr "Add Code..."
 msgid "{device} code, e.g. {example}. Join several with +"
 msgstr "{device} code, e.g. {example}. Join several with +"
 
-#: src/qt/hacks.rs src/qt/shading.rs src/qt.cpp
-#, fuzzy
-msgid "Name"
-msgstr "Name"
-
 #: src/qt/hacks.rs
 #, fuzzy
 msgid "Checksum: matches this ROM"
@@ -3385,11 +3475,6 @@ msgstr "Checksum: not verified"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "RetroAchievements API key"
-msgstr "RetroAchievements API key"
-
-#: src/qt/home.rs
-#, fuzzy
 msgid "Series and badges"
 msgstr "Series and badges"
 
@@ -3400,11 +3485,6 @@ msgstr "From retroachievements.org/settings"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Romhack Plaza API key"
-msgstr "Romhack Plaza API key"
-
-#: src/qt/home.rs
-#, fuzzy
 msgid "Hack downloads"
 msgstr "Hack downloads"
 
@@ -3412,11 +3492,6 @@ msgstr "Hack downloads"
 #, fuzzy
 msgid "romhackplaza.org > Settings > API Keys"
 msgstr "romhackplaza.org > Settings > API Keys"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "ScreenScraper API key"
-msgstr "ScreenScraper API key"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3450,8 +3525,8 @@ msgstr "Sounds"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "Pause Menu"
-msgstr "Pause Menu"
+msgid "Suspend Menu"
+msgstr "Suspend Menu"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -3530,13 +3605,28 @@ msgstr "Scan complete"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "API Key..."
+msgstr "API Key..."
+
+#: src/qt/home.rs src/qt/shading.rs
+#, fuzzy
+msgid "Not set"
+msgstr "Not set"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Set"
+msgstr "Set"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Games folders, box art, scanning and the server cache"
 msgstr "Games folders, box art, scanning and the server cache"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Colours, sounds, pause menu"
-msgstr "Colours, sounds, pause menu"
+msgid "Colours, sounds, suspend menu"
+msgstr "Colours, sounds, suspend menu"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3655,8 +3745,18 @@ msgstr "Volume of each sound"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "What opens it during play"
-msgstr "What opens it during play"
+msgid "In-game suspend options"
+msgstr "In-game suspend options"
+
+#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "Show FPS"
+msgstr "Show FPS"
+
+#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "Frames per second during play"
+msgstr "Frames per second during play"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3753,6 +3853,11 @@ msgstr "Unavailable during netplay"
 msgid "Emulate the load of netplay on this device"
 msgstr "Emulate the load of netplay on this device"
 
+#: src/qt/home.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Which DNS server is asked for the hosts that games look for"
+msgstr "Which DNS server is asked for the hosts that games look for"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Windows"
@@ -3815,8 +3920,18 @@ msgstr "Unavailable: used by Steam"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "Unavailable when started from Steam"
-msgstr "Unavailable when started from Steam"
+msgid "Unavailable in some contexts."
+msgstr "Unavailable in some contexts."
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "R4+L4"
+msgstr "R4+L4"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Press R4+L4 simultaneously (N/A on many gamepads)"
+msgstr "Press R4+L4 simultaneously (N/A on many gamepads)"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3835,23 +3950,13 @@ msgstr "On gamepad disconnect"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "Single Player: when no player's gamepad remains"
-msgstr "Single Player: when no player's gamepad remains"
+msgid "Suspend automatically when one (or all) gamepads disconnect"
+msgstr "Suspend automatically when one (or all) gamepads disconnect"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Achievements, account"
-msgstr "Achievements, account"
-
-#: src/qt/home.rs src/qt/shading.rs
-#, fuzzy
-msgid "Not set"
-msgstr "Not set"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "Set"
-msgstr "Set"
+msgid "Achievements, account, series and badges"
+msgstr "Achievements, account, series and badges"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3880,8 +3985,8 @@ msgstr "User Interface: sounds"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "User Interface: pause menu"
-msgstr "User Interface: pause menu"
+msgid "User Interface: suspend menu"
+msgstr "User Interface: suspend menu"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4043,6 +4148,11 @@ msgstr "Keep: off"
 #, fuzzy
 msgid "Calculating disk usage"
 msgstr "Calculating disk usage"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "API Key"
+msgstr "API Key"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4266,6 +4376,11 @@ msgstr "Stress-test..."
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "DNS Redirection..."
+msgstr "DNS Redirection..."
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Username: {name}"
 msgstr "Username: {name}"
 
@@ -4291,8 +4406,8 @@ msgstr "Consoles"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu"
-msgstr "Emulated at the same time. Only one has input, picture and sound: choose it in the pause menu"
+msgid "Emulated at the same time. Only one has input, picture and sound: choose it in the suspend menu"
+msgstr "Emulated at the same time. Only one has input, picture and sound: choose it in the suspend menu"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4831,11 +4946,6 @@ msgstr "Shader"
 msgid "Display filters"
 msgstr "Display filters"
 
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Achievement Settings..."
-msgstr "Achievement Settings..."
-
 #: src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Reset"
@@ -4894,11 +5004,6 @@ msgstr "Paused"
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "{n} of {count}"
-msgstr "{n} of {count}"
-
-#: src/qt/pause.rs
-#, fuzzy
 msgid "The stress test has only one. Add more in its settings, in the library"
 msgstr "The stress test has only one. Add more in its settings, in the library"
 
@@ -4921,6 +5026,11 @@ msgstr "Some options require restarting the game."
 #, fuzzy
 msgid "No options"
 msgstr "No options"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "During this stress test. Not saved"
+msgstr "During this stress test. Not saved"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -5961,13 +6071,8 @@ msgstr "Sign Out"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "API keys"
-msgstr "API keys"
-
-#: src/qt.cpp
-#, fuzzy
-msgid "RetroAchievements API key:"
-msgstr "RetroAchievements API key:"
+msgid "API Key:"
+msgstr "API Key:"
 
 #: src/qt.cpp
 #, fuzzy
@@ -5976,18 +6081,8 @@ msgstr "Web API key from <a href=\"https://retroachievements.org/settings\">retr
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Romhack Plaza API key:"
-msgstr "Romhack Plaza API key:"
-
-#: src/qt.cpp
-#, fuzzy
 msgid "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
 msgstr "API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"
-
-#: src/qt.cpp
-#, fuzzy
-msgid "ScreenScraper API key:"
-msgstr "ScreenScraper API key:"
 
 #: src/qt.cpp
 #, fuzzy
@@ -6326,8 +6421,8 @@ msgstr "{file}: invalid data (line {line})"
 
 #: src/settings.rs
 #, fuzzy
-msgid "At least one way to open the pause menu must stay on."
-msgstr "At least one way to open the pause menu must stay on."
+msgid "At least one way to open the suspend menu must stay on."
+msgstr "At least one way to open the suspend menu must stay on."
 
 #: src/setup.rs
 #, fuzzy

@@ -9,7 +9,6 @@ use super::achievements::Ra;
 use super::game_page::{Done, Download, What};
 use super::*;
 use crate::home::{Corner, Home, Keys, Outcome};
-use crate::scheme;
 use crate::library::{Boxes, Entry, Library, Scan};
 use crate::tree::{self, Node, Tags};
 
@@ -24,26 +23,28 @@ pub(super) enum Group {
     Interface,
     Colours,
     Sounds,
-    /// What opens the pause menu
+    /// What opens the suspend menu
     Pause,
     RetroAchievements,
     /// Keys to other sites
     Integrations,
+    /// What only needs a key: a number in `keys`
+    Service(usize),
 }
-
-/// The line that they begin on
-const KEYS: usize = 1;
 
 /// Their names in `secrets`, what they are called, what for and where from
 fn keys() -> [(&'static str, &'static str, &'static str, &'static str); 3] {
     [
-        (RETROACHIEVEMENTS, t!("RetroAchievements API key"), t!("Series and badges"), t!("From retroachievements.org/settings")),
-        (ROMHACK_PLAZA, t!("Romhack Plaza API key"), t!("Hack downloads"), t!("romhackplaza.org > Settings > API Keys")),
-        (SCREENSCRAPER, t!("ScreenScraper API key"), t!("Manual downloads"), t!("Developer ID and password. Format: id:password")),
+        (RETROACHIEVEMENTS, "RetroAchievements", t!("Series and badges"), t!("From retroachievements.org/settings")),
+        (ROMHACK_PLAZA, "Romhack Plaza", t!("Hack downloads"), t!("romhackplaza.org > Settings > API Keys")),
+        (SCREENSCRAPER, "ScreenScraper", t!("Manual downloads"), t!("Developer ID and password. Format: id:password")),
     ]
 }
 
 impl Group {
+    /// Where the key for hacks is entered
+    pub(super) const PLAZA: Group = Group::Service(1);
+
     fn name(self) -> &'static str {
         match self {
             Group::Main => "",
@@ -53,9 +54,10 @@ impl Group {
             Group::Interface => t!("User Interface"),
             Group::Colours => t!("Colours"),
             Group::Sounds => t!("Sounds"),
-            Group::Pause => t!("Pause Menu"),
+            Group::Pause => t!("Suspend Menu"),
             Group::RetroAchievements => "RetroAchievements",
             Group::Integrations => t!("Integrations"),
+            Group::Service(i) => keys()[i].1,
         }
     }
 
@@ -64,7 +66,7 @@ impl Group {
         match self {
             Group::Cache => Group::Library,
             Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
-            Group::RetroAchievements => Group::Integrations,
+            Group::RetroAchievements | Group::Service(_) => Group::Integrations,
             _ => Group::Main,
         }
     }
@@ -80,6 +82,7 @@ enum Setting {
     Rescan,
     ScanAtStart,
     ShowScan,
+    ShowFps,
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -90,6 +93,7 @@ enum Setting {
     Sound(usize),
     Hold,
     Guide,
+    Grips,
     Focus,
     Unplug,
     RetroAchievements(Ra),
@@ -98,6 +102,7 @@ enum Setting {
     Username,
     OwnColour,
     Stress,
+    Dns,
     /// Only on Android
     #[cfg(target_os = "android")]
     Orientation,
@@ -856,6 +861,7 @@ impl Qt {
     fn settings_lines(&self, group: Group) -> Vec<Line> {
         let line = |setting, name: &str, value: String, note: &str| Line { setting, name: name.into(), value, note: note.into(), swatch: None, level: None, mark: false, colour: None };
         let open = |group: Group, note: &str| line(Setting::Open(group), group.name(), "...".into(), note);
+        let key = |i: usize| line(Setting::Key(i), t!("API Key..."), if self.secrets.get(keys()[i].0).is_empty() { t!("Not set") } else { t!("Set") }.into(), keys()[i].3);
         let look = look::now();
         // Until they have been looked through
         let scanning = self.is_scanning();
@@ -864,7 +870,7 @@ impl Qt {
         match group {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
-                open(Group::Interface, t!("Colours, sounds, pause menu")),
+                open(Group::Interface, t!("Colours, sounds, suspend menu")),
                 open(Group::Netplay, t!("Username, colour, stress test")),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
@@ -882,7 +888,8 @@ impl Qt {
             Group::Interface => vec![
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
-                open(Group::Pause, t!("What opens it during play")),
+                open(Group::Pause, t!("In-game suspend options")),
+                line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 #[cfg(target_os = "android")]
                 line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
                     Ok("landscape") => t!("Landscape"),
@@ -912,6 +919,7 @@ impl Qt {
                     line(Setting::Username, t!("Username"), own.name, t!("Shown to other players, and in games that ask for a name")),
                     Line { colour: Some(format!("rgb({r}, {g}, {b})")), ..line(Setting::OwnColour, t!("Colour"), format!("#{r:02x}{g:02x}{b:02x}"), t!("Shown to other players. Select to restore the default.")) },
                     line(Setting::Stress, t!("Stress-test"), "...".into(), if self.netplay.is_some() { t!("Unavailable during netplay") } else { t!("Emulate the load of netplay on this device") }),
+                    line(Setting::Dns, t!("DNS Redirection"), "...".into(), t!("Which DNS server is asked for the hosts that games look for")),
                 ]
             }
             Group::Colours => look.colours.iter().enumerate().map(|(i, colour)| {
@@ -930,15 +938,15 @@ impl Qt {
                 let by = self.settings.pause_by();
                 vec![
                     line(Setting::Hold, t!("Hold Select + Start"), if by.hold == 0 { t!("Off").into() } else { t!("{n} s", n = by.hold) }, t!("On any gamepad")),
-                    line(Setting::Guide, t!("Guide button"), on_off(by.guide), if self.from_steam { t!("Unavailable: used by Steam") } else { t!("Unavailable when started from Steam") }),
+                    line(Setting::Guide, t!("Guide button"), on_off(by.guide), if self.from_steam { t!("Unavailable: used by Steam") } else { t!("Unavailable in some contexts.") }),
+                    line(Setting::Grips, t!("R4+L4"), on_off(by.grips), t!("Press R4+L4 simultaneously (N/A on many gamepads)")),
                     line(Setting::Focus, t!("On focus loss"), on_off(by.focus), t!("When the Steam overlay or another window opens")),
-                    line(Setting::Unplug, t!("On gamepad disconnect"), by.unplug.name().into(), t!("Single Player: when no player's gamepad remains")),
+                    line(Setting::Unplug, t!("On gamepad disconnect"), by.unplug.name().into(), t!("Suspend automatically when one (or all) gamepads disconnect")),
                 ]
             }
-            Group::RetroAchievements => self.ra_lines().into_iter().map(|l| line(Setting::RetroAchievements(l.what), l.name, l.value, l.note)).collect(),
-            Group::Integrations => [open(Group::RetroAchievements, t!("Achievements, account"))].into_iter().chain(keys().iter().enumerate().map(|(i, (secret, name, about, _))| {
-                line(Setting::Key(i), &format!("{name}..."), if self.secrets.get(secret).is_empty() { t!("Not set") } else { t!("Set") }.into(), about)
-            })).collect(),
+            Group::RetroAchievements => self.ra_lines().into_iter().map(|l| line(Setting::RetroAchievements(l.what), l.name, l.value, l.note)).chain([key(0)]).collect(),
+            Group::Integrations => vec![open(Group::RetroAchievements, t!("Achievements, account, series and badges")), open(Group::Service(1), keys()[1].2), open(Group::Service(2), keys()[2].2)],
+            Group::Service(i) => vec![key(i)],
         }
     }
 
@@ -989,14 +997,16 @@ impl Qt {
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
+            Setting::ShowFps => settings.set_shows_fps(!settings.shows_fps()),
             Setting::Cache => settings.set_cache(step(&CACHES, settings.cache(), up)),
             Setting::Reserve => settings.set_small_games(step(&RESERVES, reserve, up), small),
             Setting::Small => settings.set_small_games(reserve, step(&SMALLS, small, up)),
-            Setting::Hold | Setting::Guide | Setting::Focus | Setting::Unplug => {
+            Setting::Hold | Setting::Guide | Setting::Grips | Setting::Focus | Setting::Unplug => {
                 let mut by = settings.pause_by();
                 match setting {
                     Setting::Hold => by.hold = step(&HOLDS, by.hold.into(), up) as u32,
                     Setting::Guide => by.guide = !by.guide,
+                    Setting::Grips => by.grips = !by.grips,
                     Setting::Unplug => by.unplug = by.unplug.next(up != Some(false)),
                     _ => by.focus = !by.focus,
                 }
@@ -1037,8 +1047,10 @@ impl Qt {
             Shown::Folders => line < self.settings.folders().len(),
             Shown::Copies(kept) => line < self.usage.games(*kept).len(),
             Shown::Own(kind) => self.usage.own(*kind).get(line).is_some_and(|o| !o.folder),
-            Shown::List(Group::RetroAchievements) => self.can_remove_ra(line),
-            Shown::List(Group::Integrations) => line.checked_sub(KEYS).and_then(|n| keys().into_iter().nth(n)).is_some_and(|k| !self.secrets.get(k.0).is_empty()),
+            Shown::List(group @ (Group::RetroAchievements | Group::Service(_))) => match self.settings_lines(*group).get(line).map(|l| l.setting) {
+                Some(Setting::Key(i)) => !self.secrets.get(keys()[i].0).is_empty(),
+                _ => *group == Group::RetroAchievements && self.can_remove_ra(line),
+            },
             _ => false,
         }
     }
@@ -1063,7 +1075,7 @@ impl Qt {
                     Group::Cache => t!("Library: server cache"),
                     Group::Colours => t!("User Interface: colours"),
                     Group::Sounds => t!("User Interface: sounds"),
-                    Group::Pause => t!("User Interface: pause menu"),
+                    Group::Pause => t!("User Interface: suspend menu"),
                     group => group.name(),
                 };
                 off = list.iter().position(|l| l.setting == Setting::Stress).filter(|_| self.netplay.is_some());
@@ -1165,7 +1177,7 @@ impl Qt {
             Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), ..Default::default() }
         }).collect();
         // Only where something has a value
-        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations) && (*g != Group::Interface || cfg!(target_os = "android")));
+        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations | Group::Service(_)) && (*g != Group::Interface || cfg!(target_os = "android")));
         let volumes = matches!(page, Shown::List(Group::Sounds));
         let actions = if matches!(page, Shown::Browse(_)) { 2 } else { 0 };
         let shares = if matches!(page, Shown::Disk) { self.usage.sizes.map(|s| s as f64).into() } else { Vec::new() };
@@ -1208,10 +1220,7 @@ impl Qt {
         unsafe { rfq_menu_size(&mut size.0, &mut size.1) };
         if let Some(menu) = &mut self.menu {
             let colours = self.home.as_mut().map_or_else(|| look::now().scheme(), Home::scheme);
-            let noise = scheme::noise(size);
-            let mut pixels = vec![0; noise.len() * 4];
-            scheme::paint(&mut pixels, &noise, &colours);
-            menu.set_backdrop(Some((pixels, size)));
+            menu.set_colours(Some(colours));
             menu.expect_size(size);
         }
     }
@@ -1225,7 +1234,7 @@ impl Qt {
         self.answers.clear();
         let result = pages(self);
         if let Some(menu) = &mut self.menu {
-            menu.set_backdrop(None);
+            menu.set_colours(None);
         }
         result
     }
@@ -1233,9 +1242,7 @@ impl Qt {
     /// `start`: where they begin, and where Back leaves them
     pub(super) fn settings_pages(&mut self, start: Group) -> Option<bool> {
         let mut page = Shown::List(start);
-        // Only what needs a key for it goes there directly.
-        let line = if start == Group::Integrations { keys().iter().position(|k| k.0 == ROMHACK_PLAZA).map(|n| n + KEYS) } else { None };
-        self.show_settings(&page, line.unwrap_or(0), "");
+        self.show_settings(&page, 0, "");
         let mut scanning = self.is_scanning();
         let mut looked = Instant::now();
         loop {
@@ -1287,7 +1294,7 @@ impl Qt {
                     };
                     let up = if let Answer::Turn(_, up) = answer { Some(up) } else { None };
                     match setting {
-                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Username | Setting::Stress | Setting::Exit if up.is_some() => {
+                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Username | Setting::Stress | Setting::Dns | Setting::Exit if up.is_some() => {
                             page = Shown::List(group);
                             continue;
                         }
@@ -1325,7 +1332,7 @@ impl Qt {
                         Setting::Key(i) => {
                             let (secret, name, _, from) = keys()[i];
                             // Nothing entered: nothing changed.
-                            if let Some(key) = self.type_in(name, from, "", None).filter(|k| !k.trim().is_empty()) {
+                            if let Some(key) = self.type_in(&format!("{name}: {}", t!("API Key")), from, "", None).filter(|k| !k.trim().is_empty()) {
                                 problem = self.save_key(secret, &key).err().unwrap_or_default();
                             }
                             if self.closing {
@@ -1340,6 +1347,13 @@ impl Qt {
                             if let Some(name) = self.type_in(t!("Username"), "", "", Some(&now)) {
                                 problem = identity::set_name(&dirs, &name).err().unwrap_or_default();
                             }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
+                        Setting::Dns => {
+                            self.run_dns();
                             if self.closing {
                                 return None;
                             }
@@ -1361,15 +1375,13 @@ impl Qt {
                         }
                     }
                 }
-                (Shown::List(Group::RetroAchievements), Answer::Remove(n)) => {
-                    problem = self.remove_ra(n).err().unwrap_or_default();
+                (Shown::List(group @ (Group::RetroAchievements | Group::Service(_))), Answer::Remove(n)) => {
+                    problem = match self.settings_lines(group).get(n).map(|l| l.setting) {
+                        Some(Setting::Key(i)) => self.save_key(keys()[i].0, ""),
+                        _ => self.remove_ra(n),
+                    }.err().unwrap_or_default();
                     line = n;
-                    Shown::List(Group::RetroAchievements)
-                }
-                (Shown::List(Group::Integrations), Answer::Remove(n)) => {
-                    problem = n.checked_sub(KEYS).and_then(|n| keys().into_iter().nth(n)).and_then(|k| self.save_key(k.0, "").err()).unwrap_or_default();
-                    line = n;
-                    Shown::List(Group::Integrations)
+                    Shown::List(group)
                 }
                 (Shown::Folders, Answer::Remove(n)) => {
                     line = 1;

@@ -100,6 +100,10 @@ pub trait Game {
     fn consoles(&self) -> Option<(usize, usize)>;
     /// Shows the next one, or the one before.
     fn turn_console(&mut self, up: bool);
+    /// Are the frames per second seen? A stress test begins with them, whatever the settings say.
+    fn shows_fps(&self) -> bool;
+    /// During a stress test only until it ends, otherwise in the settings
+    fn show_fps(&mut self, on: bool) -> Result<(), String>;
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
     /// None: RetroAchievements are off, or there is no account.

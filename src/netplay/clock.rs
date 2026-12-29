@@ -3,12 +3,13 @@
 //! of day is the host's, and goes on with the frames; and how long it has waited for a packet is counted in attempts.
 use crate::core::{this_console, CONSOLES};
 use std::ffi::{c_char, c_int, c_long, c_void, CStr};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 
 /// The host's local time when the game began, in seconds since 1970. 0: cores have the system's clock.
 static BEGAN: AtomicI64 = AtomicI64::new(0);
 static FRAMES: [AtomicU64; CONSOLES] = [const { AtomicU64::new(0) }; CONSOLES];
 static WAITS: [AtomicU64; CONSOLES] = [const { AtomicU64::new(0) }; CONSOLES];
+static ASKED: [AtomicBool; CONSOLES] = [const { AtomicBool::new(false) }; CONSOLES];
 
 /// For all cores that are opened after this
 pub fn begin(at: i64) {
@@ -35,12 +36,23 @@ pub fn waited() {
     WAITS[this_console()].fetch_add(1, Relaxed);
 }
 
+/// This thread's console is to give up what it waits for. No core waits for longer than this.
+pub fn waited_enough() {
+    WAITS[this_console()].fetch_add(1000, Relaxed);
+}
+
+/// Has this thread's console looked at how long it has waited, since the last time this was called?
+pub fn was_asked() -> bool {
+    ASKED[this_console()].swap(false, Relaxed)
+}
+
 fn nanoseconds() -> i64 {
     BEGAN.load(Relaxed) * 1_000_000_000 + (FRAMES[this_console()].load(Relaxed) * 1_000_000_000 / 60) as i64
 }
 
 /// Each attempt counts as a millisecond.
 extern "C" fn clock() -> c_long {
+    ASKED[this_console()].store(true, Relaxed);
     (WAITS[this_console()].load(Relaxed) * 1000) as c_long
 }
 
@@ -103,7 +115,7 @@ struct Relocation {
 }
 
 /// Changes what a loaded library (ELF, 64 bits) calls in others. `within`: anything in it. How many were changed
-unsafe fn replace_calls(within: *const c_void, by: impl Fn(&[u8]) -> Option<*const c_void>) -> usize {
+pub unsafe fn replace_calls(within: *const c_void, by: impl Fn(&[u8]) -> Option<*const c_void>) -> usize {
     const DYNAMIC: u32 = 2;
     // Entries of the dynamic section
     const PLT_SIZE: u64 = 2;

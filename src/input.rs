@@ -1027,6 +1027,12 @@ impl Pads {
         self.quiet.is_some_and(|(but, since)| but != Some(id) && since.is_none_or(|s| s.elapsed() < QUIET))
     }
 
+    /// Was that L4 or R4 while the other is held?
+    pub fn grips(&self, id: u32, pressed: Source) -> bool {
+        let pair = [Button::LeftPaddle1, Button::RightPaddle1].map(Source::Button);
+        pair.contains(&pressed) && pair.iter().all(|b| self.is_down(id, *b))
+    }
+
     /// Who has held Select and Start, see `wants_menu`
     pub fn holder(&self) -> Option<u32> {
         self.holding.map(|h| h.0)

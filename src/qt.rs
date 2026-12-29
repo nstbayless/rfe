@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 #[path = "qt/pause.rs"]
 mod pause;
 mod shading;
+#[path = "qt/dns.rs"]
+mod dns_pages;
 #[path = "qt/home.rs"]
 mod home_screen;
 #[path = "qt/netplay.rs"]
@@ -1750,6 +1752,9 @@ impl Ui for Qt {
                 self.held = Some(Held::new(Some((id, source)), way));
             }
             if source == Source::Button(Button::Guide) && by.guide && !self.from_steam && self.mode == Mode::Menu {
+                (self.guide, guide) = (true, Some(id));
+            }
+            if by.grips && self.pads.grips(id, source) {
                 (self.guide, guide) = (true, Some(id));
             }
             if self.mode != Mode::Menu {

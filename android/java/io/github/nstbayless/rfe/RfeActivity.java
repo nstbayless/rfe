@@ -35,11 +35,13 @@ public abstract class RfeActivity extends SDLActivity {
 
     /** On the second screen, such as the AYN Thor's lower one: what rfe draws there */
     private Presentation second;
+    /** Is this in view? Only then is there something on the second screen. */
+    private boolean seen;
 
     private final DisplayManager.DisplayListener displays = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) { showSecond(); }
         @Override public void onDisplayRemoved(int id) { showSecond(); }
-        @Override public void onDisplayChanged(int id) {}
+        @Override public void onDisplayChanged(int id) { showSecond(); }
     };
 
     /** The second screen's surface, null when it goes; rfe draws on it from its own thread. */
@@ -155,29 +157,46 @@ public abstract class RfeActivity extends SDLActivity {
     @Override
     protected void onStart() {
         super.onStart();
+        seen = true;
         showSecond();
     }
 
     @Override
     protected void onStop() {
+        seen = false;
         hideSecond();
         super.onStop();
     }
 
-    /** Shows a surface on the first screen for presentations, if there is one and this is in view. */
+    /**
+     * Shows a surface on the first screen for presentations, if there is one and this is in view.
+     * It is a dialog, but must not act as one: with the focus, which a finger on it would give it, the
+     * gamepad's buttons went there instead of to the game, and Back closed it (Android also makes a
+     * Back of a B that nobody wants).
+     */
     private void showSecond() {
         Display[] all = getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
-        Display display = all.length > 0 && !isFinishing() ? all[0] : null;
+        Display display = all.length > 0 && seen && !isFinishing() ? all[0] : null;
         if (second != null && (display == null || second.getDisplay().getDisplayId() != display.getDisplayId()))
             hideSecond();
         if (second != null || display == null)
             return;
         Presentation presentation = new Presentation(this, display);
+        presentation.setCancelable(false);
+        presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        // Android itself closes it when the screen changes, e.g. its size. Then there is to be a new one.
+        presentation.setOnDismissListener(d -> {
+            if (second == presentation) {
+                second = null;
+                secondSurface(null);
+                new Handler(Looper.getMainLooper()).post(this::showSecond);
+            }
+        });
         SurfaceView view = new SurfaceView(presentation.getContext());
         view.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) {}
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { secondSurface(holder.getSurface()); }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) { secondSurface(null); }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { if (second == presentation) secondSurface(holder.getSurface()); }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) { if (second == presentation) secondSurface(null); }
         });
         view.setOnTouchListener((v, e) -> {
             int action = e.getActionMasked();
@@ -186,18 +205,20 @@ public abstract class RfeActivity extends SDLActivity {
         });
         presentation.setContentView(view);
         try {
-            presentation.show();
             second = presentation;
+            presentation.show();
         } catch (WindowManager.InvalidDisplayException e) {
+            second = null;
             Log.w("rfe", "cannot show on the second screen", e);
         }
     }
 
     private void hideSecond() {
         if (second != null) {
-            second.dismiss();
+            Presentation old = second;
             second = null;
             secondSurface(null);
+            old.dismiss();
         }
     }
 

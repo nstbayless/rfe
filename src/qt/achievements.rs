@@ -31,7 +31,7 @@ pub(super) struct RaLine {
     pub note: &'static str,
 }
 
-fn on_off(on: bool) -> String {
+pub(super) fn on_off(on: bool) -> String {
     if on { t!("On") } else { t!("Off") }.into()
 }
 
@@ -339,7 +339,7 @@ extern "C" fn rfe_options() -> *mut c_char {
     let by = settings.pause_by();
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
-        "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "focus": by.focus, "unplug": by.unplug.id(),
+        "fps": settings.shows_fps(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
     });
     c(&all.to_string()).into_raw()
@@ -366,7 +366,10 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         if is("indicators") != settings.achievement_indicators() {
             settings.set_achievement_indicators(is("indicators"))?;
         }
-        let by = PauseBy { hold: all["hold"].as_u64().unwrap_or(0) as u32, guide: is("guide"), focus: is("focus"), unplug: crate::settings::Unplug::from_id(all["unplug"].as_str().unwrap_or_default()) };
+        if is("fps") != settings.shows_fps() {
+            settings.set_shows_fps(is("fps"))?;
+        }
+        let by = PauseBy { hold: all["hold"].as_u64().unwrap_or(0) as u32, guide: is("guide"), grips: is("grips"), focus: is("focus"), unplug: crate::settings::Unplug::from_id(all["unplug"].as_str().unwrap_or_default()) };
         if by != settings.pause_by() { settings.set_pause_by(by, true) } else { Ok(()) }
     }))
 }

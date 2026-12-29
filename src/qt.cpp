@@ -1680,7 +1680,8 @@ public:
             form->addRow("", box);
             return box;
         };
-        form = tab(T("Pause Menu"));
+        auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
+        form = tab(T("Suspend Menu"));
         auto *hold = new QComboBox;
         for (int seconds : {0, 1, 2, 3, 5})
             hold->addItem(seconds ? QString(T("{n} s")).replace("{n}", QString::number(seconds)) : QString(T("Off")), seconds);
@@ -1689,14 +1690,15 @@ public:
             hold->addItem(QString(T("{n} s")).replace("{n}", QString::number(seconds)), seconds);
         hold->setCurrentIndex(hold->findData(seconds));
         form->addRow(T("Hold Select + Start:"), hold);
-        auto *guide = check("guide", T("Guide button"), T("Unavailable when started from Steam"));
+        auto *guide = check("guide", T("Guide button"), T("Unavailable in some contexts."));
+        auto *grips = check("grips", T("R4+L4"), T("Press R4+L4 simultaneously (N/A on many gamepads)"));
         auto *focus = check("focus", T("On focus loss (Big Picture)"), T("When the Steam overlay or another window opens"));
         auto *unplug = new QComboBox;
         unplug->addItem(T("Off"), "off");
         unplug->addItem(T("Single Player"), "single");
         unplug->addItem(T("Always"), "always");
         unplug->setCurrentIndex(std::max(0, unplug->findData(before["unplug"].toString())));
-        unplug->setToolTip(T("Single Player: when no player's gamepad remains"));
+        unplug->setToolTip(T("Suspend automatically when one (or all) gamepads disconnect"));
         form->addRow(T("On gamepad disconnect:"), unplug);
         form = tab(T("Integrations"));
         form->addRow(new QLabel("<b>RetroAchievements</b>"));
@@ -1727,7 +1729,6 @@ public:
             box->setEnabled(enabled->isChecked());
             connect(enabled, &QCheckBox::toggled, box, &QWidget::setEnabled);
         }
-        form->addRow(new QLabel(QString("<b>%1</b>").arg(T("API keys"))));
         auto secret = [&](const char *key, const char *name, const char *from) {
             auto *edit = new QLineEdit(before[key].toString());
             edit->setMinimumWidth(320);
@@ -1737,9 +1738,11 @@ public:
             form->addRow("", help);
             return edit;
         };
-        auto *retro = secret("retroachievements key", T("RetroAchievements API key:"), T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
-        auto *plaza = secret("plaza key", T("Romhack Plaza API key:"), T("API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"));
-        auto *scraper = secret("scraper key", T("ScreenScraper API key:"), T("Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"));
+        auto *retro = secret("retroachievements key", T("API Key:"), T("Web API key from <a href=\"https://retroachievements.org/settings\">retroachievements.org/settings</a>"));
+        form->addRow(new QLabel("<b>Romhack Plaza</b>"));
+        auto *plaza = secret("plaza key", T("API Key:"), T("API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"));
+        form->addRow(new QLabel("<b>ScreenScraper</b>"));
+        auto *scraper = secret("scraper key", T("API Key:"), T("Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"));
         auto *whole = new QVBoxLayout(&d);
         whole->addWidget(tabs);
         if (toIntegrations)
@@ -1758,8 +1761,8 @@ public:
             if (scan->isChecked() != scanAtStart)
                 newScanAtStart = scanAtStart = scan->isChecked();
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
-                            {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()},
+                            {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
+                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
                 QMessageBox::warning(this, "ReallyFriendlyEmulator", error);

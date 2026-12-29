@@ -1,7 +1,7 @@
 //! The pause menu, the same in both modes: as pages of `menu`, over the game's picture, or as
 //! lists in the desktop window.
 use super::*;
-use super::achievements::Ra;
+use super::achievements::{self, Ra, RaLine};
 use crate::achievements::Account;
 use crate::core::{state, CoreOption};
 use crate::ui::Shading;
@@ -22,7 +22,7 @@ const MAIN: [(&str, &str); 12] = [
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Shader"), mark!("Display filters")),
-    (mark!("Achievement Settings..."), ""),
+    (mark!("Settings..."), ""),
     (mark!("Reset"), mark!("Restart the console")),
     (mark!("Exit Game"), ""),
 ];
@@ -219,8 +219,10 @@ impl Qt {
                 lines
             }
             Place::Settings => {
-                (subtitle, turns) = ("RetroAchievements".into(), true);
-                self.ra_lines().into_iter().filter(|l| l.what != Ra::Account).map(|l| Line::new(l.name, l.value, l.note)).collect()
+                (subtitle, turns) = (t!("Settings").into(), true);
+                let note = if game.consoles().is_some() { t!("During this stress test. Not saved") } else { t!("Frames per second during play") };
+                let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note);
+                [fps].into_iter().chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
             }
             Place::Reset | Place::Exit => {
                 let (question, name) = if *place == Place::Reset { (t!("Reset the game?"), t!("Reset")) } else { (t!("Exit the game?"), t!("Exit Game")) };
@@ -250,11 +252,17 @@ impl Qt {
         }
     }
 
-    /// The desktop window has its settings in a window of their own. Signing in is for the main screen only.
+    /// Signing in is for the main screen only, and without an account there is nothing to set.
+    fn ra_settings(&self) -> Vec<RaLine> {
+        if Account::load(&self.secrets).is_none() {
+            return Vec::new();
+        }
+        self.ra_lines().into_iter().filter(|l| l.what != Ra::Account).collect()
+    }
+
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        let signed_in = Account::load(&self.secrets).is_some();
-        let (desktop, achieving, several) = (self.menu.is_none(), self.achieving, self.several);
-        MAIN.into_iter().filter(move |l| !((desktop || !signed_in) && l.0 == "Achievement Settings..." || !achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console"))
+        let (achieving, several) = (self.achieving, self.several);
+        MAIN.into_iter().filter(move |l| !(!achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console"))
     }
 
     /// `name`: as in `secrets`
@@ -289,7 +297,7 @@ impl Qt {
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Shader" => Step::Show(Place::Shaders(Shading::Main), 0),
-                "Achievement Settings..." => Step::Show(Place::Settings, 0),
+                "Settings..." => Step::Show(Place::Settings, 0),
                 "Reset" => Step::Show(Place::Reset, 0),
                 "Exit Game" => Step::Show(Place::Exit, 0),
                 _ => Step::Leave(After::Resume),
@@ -343,8 +351,9 @@ impl Qt {
                 self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
-                if let Some(what) = self.ra_lines().iter().map(|l| l.what).filter(|w| *w != Ra::Account).nth(line).filter(|w| turn.is_none() || w.turns()) {
-                    self.change_ra(what)?;
+                match line.checked_sub(1) {
+                    None => game.show_fps(!game.shows_fps())?,
+                    Some(n) => self.ra_settings().get(n).map(|l| l.what).map_or(Ok(()), |what| self.change_ra(what))?,
                 }
                 Step::Show(Place::Settings, line)
             }
@@ -375,7 +384,7 @@ impl Qt {
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
-            Place::Settings | Place::Main => Step::Show(Place::Main, at("Achievement Settings...")),
+            Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
         }
     }
 
@@ -432,6 +441,10 @@ impl Qt {
             let beside = matches!(place, Place::Shaders(_));
             // Also of a game that others go on with
             let every = if beside { Some(PREVIEW) } else { crate::netplay::play::goes_on().then_some(GOING) };
+            // Turned round
+            if self.menu.as_ref().is_some_and(Menu::has_old_backdrop) {
+                self.backdrop(false);
+            }
             if self.menu.is_some() && every.is_some_and(|e| previewed.elapsed() > e) {
                 self.backdrop(true);
                 previewed = Instant::now();

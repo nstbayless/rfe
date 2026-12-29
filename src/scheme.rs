@@ -110,8 +110,9 @@ fn random(seed: u32) -> impl FnMut() -> u32 {
 /// Which colour a pixel has is decided by error diffusion with much chance in it (Ulichney's perturbed
 /// weights): that is blue noise, without clumps, and unlike a tiled pattern nothing in it repeats.
 pub fn noise((width, height): (u32, u32)) -> Vec<Grain> {
+    // As with the pages: upright it is not coarser
+    let scale = ((crate::menu::unit((width, height)) / 1080.0).round() as usize).max(1);
     let (width, height) = (width as usize, height as usize);
-    let scale = ((height as f64 / 1080.0).round() as usize).max(1);
     let (columns, rows) = (width.div_ceil(scale), height.div_ceil(scale));
     let mut random = random(2);
     // What is left over for this row and the next, with a pixel more on either side

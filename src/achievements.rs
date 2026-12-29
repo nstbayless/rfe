@@ -890,6 +890,10 @@ impl Session {
         (s.num_unlocked_achievements, s.num_core_achievements)
     }
 
+    pub fn show_fps(&mut self, text: Option<String>) {
+        self.overlay.fps(text);
+    }
+
     pub fn layers(&mut self, size: (u32, u32), beside: u32) -> Vec<Layer> {
         self.overlay.layers(size, beside)
     }

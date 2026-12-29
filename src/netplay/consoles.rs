@@ -1,7 +1,9 @@
 //! One console for each player, and all of them on every device: what is sent is still only what the players press. The
 //! consoles talk to each other as the core has them do ("DS Wireless Emulation"), but within this process.
-//! That has to go the same way on every device, so they take turns: one runs until it finds no packet that it waits for, or
-//! until its frame is over; then the next one goes on. With the clock of `clock` nothing else decides what they do.
+//! That has to go the same way on every device, however fast each console's thread is there. So a frame is done in rounds: in
+//! a round all consoles run at once and hear nothing new, until each of them waits for a packet or is done with the frame.
+//! Then everybody gets what was sent to them, always in the same order, and the next round begins. With the clock of `clock`
+//! nothing else decides what they do.
 //! This device's own console runs in the thread that the game always has, and each of the others in one of its own.
 use super::clock;
 use super::play::Player;
@@ -11,71 +13,135 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub use crate::core::CONSOLES as MOST;
 
+/// From whom, and what
+type Packets = VecDeque<(u16, Vec<u8>)>;
+
 #[derive(Default)]
-struct Turns {
-    /// Whose turn it is, between frames nobody's
-    now: Option<usize>,
+struct Round {
     /// Who is not done with this frame
     busy: [bool; MOST],
-    /// What was sent to each: from whom, and what
-    packets: [VecDeque<(u16, Vec<u8>)>; MOST],
+    /// Who of them waits for the next round
+    waits: [bool; MOST],
+    /// What each has sent in this round, and to whom
+    sent: [Packets; MOST],
+    /// What has come for each, and was not looked at yet
+    came: [Packets; MOST],
 }
 
-impl Turns {
-    fn after(&self, me: usize) -> Option<usize> {
-        (1..=MOST).map(|n| (me + n) % MOST).find(|n| self.busy[*n])
-    }
-}
+/// So long a console looks whether the next round has begun before it sleeps: to be woken may take longer than most rounds,
+/// on a phone above all.
+const AWAKE: Duration = Duration::from_micros(50);
+/// A console that only looks for packets now and then goes on at once if there are none. After so many times it waits for the
+/// others all the same, so that it hears of them within the frame.
+const LOOKS: usize = 32;
 
 #[derive(Default)]
 struct Stage {
-    turns: Mutex<Turns>,
+    round: Mutex<Round>,
+    /// Counts the rounds. The mutex is held when it changes.
+    number: AtomicUsize,
     changed: Condvar,
+    /// Has something come for this one? So it need not take the mutex, some thousand times in a frame.
+    mail: [AtomicBool; MOST],
+    /// How often this one has looked in this round, and found nothing
+    looks: [AtomicUsize; MOST],
 }
 
 impl Stage {
-    fn lock(&self) -> MutexGuard<'_, Turns> {
-        self.turns.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Round> {
+        self.round.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn wait_for(&self, turns: MutexGuard<'_, Turns>, whose: Option<usize>) {
-        drop(self.changed.wait_while(turns, |t| t.now != whose));
-    }
-
-    /// The others go on until it is this one's turn again.
-    fn pass(&self, me: usize) {
-        let mut turns = self.lock();
-        // Outside of a frame, or nobody else is left
-        if turns.now != Some(me) || turns.after(me) == Some(me) {
+    /// If nobody has anything left to do in this round: everybody gets their packets, and the next one begins.
+    fn end_round(&self, round: &mut Round) {
+        if (0..MOST).any(|n| round.busy[n] && !round.waits[n]) {
             return;
         }
-        turns.now = turns.after(me);
+        for from in 0..MOST {
+            for (to, data) in std::mem::take(&mut round.sent[from]) {
+                for other in (0..MOST).filter(|o| *o != from && (to == TO_ALL || to as usize == *o)) {
+                    round.came[other].push_back((from as u16, data.clone()));
+                }
+            }
+        }
+        for n in 0..MOST {
+            self.mail[n].store(!round.came[n].is_empty(), Relaxed);
+            self.looks[n].store(0, Relaxed);
+        }
+        round.waits = [false; MOST];
+        self.number.fetch_add(1, Release);
         self.changed.notify_all();
-        self.wait_for(turns, Some(me));
     }
 
-    /// One frame of this console, once it is its turn
+    /// Until another round than this one has begun
+    fn wait_for_next<'a>(&'a self, round: MutexGuard<'a, Round>) -> MutexGuard<'a, Round> {
+        let now = self.number.load(Relaxed);
+        drop(round);
+        let start = Instant::now();
+        while self.number.load(Acquire) == now && start.elapsed() < AWAKE {
+            std::hint::spin_loop();
+        }
+        self.changed.wait_while(self.lock(), |_| self.number.load(Relaxed) == now).unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What has come for this one. `waits`: it can do nothing else until something does.
+    fn receive(&self, me: usize, waits: bool) -> Packets {
+        if !self.mail[me].load(Relaxed) && !waits && self.looks[me].fetch_add(1, Relaxed) < LOOKS {
+            return Packets::new();
+        }
+        let mut round = self.lock();
+        // Not outside of a frame
+        if round.came[me].is_empty() && round.busy[me] {
+            let now = self.number.load(Relaxed);
+            round.waits[me] = true;
+            self.end_round(&mut round);
+            if self.number.load(Relaxed) == now {
+                round = self.wait_for_next(round);
+            }
+        }
+        self.mail[me].store(false, Relaxed);
+        // The others are done with the frame, so nothing will come: it need not try again and again until it gives up.
+        if waits && round.came[me].is_empty() && round.busy[me] && (0..MOST).all(|n| n == me || !round.busy[n]) {
+            clock::waited_enough();
+        }
+        std::mem::take(&mut round.came[me])
+    }
+
+    /// This one is done with the frame.
+    fn leave(&self, me: usize) {
+        let mut round = self.lock();
+        round.busy[me] = false;
+        self.end_round(&mut round);
+    }
+
+    /// One frame of this console
     fn run(&self, me: usize, core: &Core) {
         /// Also if the core's thread ends early: the others would wait forever.
         struct Done<'a>(&'a Stage, usize);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
-                let mut turns = self.0.lock();
-                turns.busy[self.1] = false;
-                turns.now = turns.after(self.1);
-                self.0.changed.notify_all();
+                self.0.leave(self.1);
             }
         }
-        self.wait_for(self.lock(), Some(me));
         let _done = Done(self, me);
         core.poll_packets();
         core.run();
         clock::frame();
+    }
+
+    /// Until everybody is done with the frame
+    fn wait_for_all(&self) {
+        let mut round = self.lock();
+        while round.busy.contains(&true) {
+            round = self.wait_for_next(round);
+        }
     }
 }
 
@@ -83,25 +149,18 @@ impl Stage {
 struct Air {
     stage: Arc<Stage>,
     me: usize,
-    count: usize,
 }
 
 impl Carrier for Air {
     fn send(&mut self, _: u8, data: &[u8], to: u16) {
-        let mut turns = self.stage.lock();
-        for other in (0..self.count).filter(|o| *o != self.me && (to == TO_ALL || to as usize == *o)) {
-            turns.packets[other].push_back((self.me as u16, data.to_vec()));
-        }
+        self.stage.lock().sent[self.me].push_back((to, data.to_vec()));
     }
 
     fn receive(&mut self) -> Vec<(u16, Vec<u8>)> {
+        // While the core waits it looks at the clock again and again, for when to give up.
+        let waits = clock::was_asked();
         clock::waited();
-        let mut came = std::mem::take(&mut self.stage.lock().packets[self.me]);
-        if came.is_empty() {
-            self.stage.pass(self.me);
-            came = std::mem::take(&mut self.stage.lock().packets[self.me]);
-        }
-        came.into()
+        self.stage.receive(self.me, waits).into()
     }
 }
 
@@ -225,7 +284,7 @@ impl Consoles {
         let count = self.owners.len();
         let all: Vec<u16> = (0..count as u16).collect();
         for index in 0..count {
-            let air = Box::new(Air { stage: self.stage.clone(), me: index, count });
+            let air = Box::new(Air { stage: self.stage.clone(), me: index });
             // For the core the first is the host.
             let others: Vec<u16> = all.iter().copied().filter(|o| index == 0 && *o != 0).collect();
             let there = match self.others.iter().find(|o| o.index == index) {
@@ -259,25 +318,19 @@ impl Consoles {
 
     fn go(&self, core: &Core, input: impl Fn(usize) -> Input, seen: bool) {
         {
-            let mut turns = self.stage.lock();
-            (0..self.owners.len()).for_each(|n| turns.busy[n] = true);
-            turns.now = Some(0);
+            let mut round = self.stage.lock();
+            (0..self.owners.len()).for_each(|n| round.busy[n] = true);
         }
         for other in &self.others {
             if other.jobs.send(Job::Run(other.index, Box::new(input(other.index)), seen)).is_err() {
                 // Its thread is gone.
-                let mut turns = self.stage.lock();
-                turns.busy[other.index] = false;
-                if turns.now == Some(other.index) {
-                    turns.now = turns.after(other.index);
-                }
+                self.stage.leave(other.index);
             }
         }
-        self.stage.changed.notify_all();
         (state().input, state().unseen) = (input(self.own), !seen);
         self.stage.run(self.own, core);
         state().unseen = false;
-        self.stage.wait_for(self.stage.lock(), None);
+        self.stage.wait_for_all();
     }
 
     /// Does this with one of the others.
@@ -310,13 +363,28 @@ impl Consoles {
             all.extend((state.len() as u64).to_le_bytes());
             all.extend(state);
         }
+        // What is on its way
+        let round = self.stage.lock();
+        for packets in round.sent.iter().chain(&round.came) {
+            all.extend((packets.len() as u64).to_le_bytes());
+            for (who, data) in packets {
+                all.extend((*who as u64).to_le_bytes());
+                all.extend((data.len() as u64).to_le_bytes());
+                all.extend(data);
+            }
+        }
         Ok(all)
     }
 
     pub fn load(&self, core: &Core, mut all: &[u8]) -> Result<(), String> {
+        fn number(all: &mut &[u8]) -> Result<usize, String> {
+            let (n, rest) = all.split_first_chunk::<8>().ok_or("bad state")?;
+            *all = rest;
+            Ok(u64::from_le_bytes(*n) as usize)
+        }
         for index in 0..self.owners.len() {
-            let (size, rest) = all.split_first_chunk::<8>().ok_or("bad state")?;
-            let (state, rest) = rest.split_at_checked(u64::from_le_bytes(*size) as usize).ok_or("bad state")?;
+            let size = number(&mut all)?;
+            let (state, rest) = all.split_at_checked(size).ok_or("bad state")?;
             all = rest;
             match self.others.iter().find(|o| o.index == index) {
                 Some(other) => {
@@ -326,8 +394,21 @@ impl Consoles {
                 None => core.restore(state)?,
             }
         }
-        // What was on its way is not part of it.
-        self.stage.lock().packets.iter_mut().for_each(VecDeque::clear);
+        let mut round = self.stage.lock();
+        let Round { sent, came, .. } = &mut *round;
+        for packets in sent.iter_mut().chain(came) {
+            packets.clear();
+            for _ in 0..number(&mut all)? {
+                let (who, size) = (number(&mut all)?, number(&mut all)?);
+                let (data, rest) = all.split_at_checked(size).ok_or("bad state")?;
+                packets.push_back((who as u16, data.to_vec()));
+                all = rest;
+            }
+        }
+        for n in 0..MOST {
+            self.stage.mail[n].store(!round.came[n].is_empty(), Relaxed);
+            self.stage.looks[n].store(0, Relaxed);
+        }
         Ok(())
     }
 
@@ -361,44 +442,38 @@ impl Drop for Other {
 mod tests {
     use super::*;
 
-    /// Consoles of which each waits for what the one before says, whichever thread is faster
+    /// Consoles that wait for what the others say, whichever thread is faster
     #[test]
-    fn they_take_turns() {
+    fn the_same_at_any_speed() {
         let play = |slow: usize| {
             let stage = Arc::new(Stage::default());
-            let said = Arc::new(Mutex::new(Vec::new()));
-            {
-                let mut t = stage.lock();
-                (0..3).for_each(|n| t.busy[n] = true);
-                t.now = Some(0);
-            }
+            let said = Mutex::new(BTreeMap::new());
+            stage.lock().busy[..3].fill(true);
             std::thread::scope(|s| {
                 for me in 0..3 {
-                    let (stage, said) = (stage.clone(), said.clone());
+                    let (stage, said) = (stage.clone(), &said);
                     s.spawn(move || {
-                        let mut air = Air { stage: stage.clone(), me, count: 3 };
-                        stage.wait_for(stage.lock(), Some(me));
+                        let mut air = Air { stage: stage.clone(), me };
                         for round in 0..4u8 {
                             if me == slow {
-                                std::thread::sleep(std::time::Duration::from_millis(3));
+                                std::thread::sleep(Duration::from_millis(3));
                             }
                             air.send(0, &[round], if me == 0 { TO_ALL } else { 0 });
-                            let came = air.receive();
-                            said.lock().unwrap().push((me, round, came));
+                            // The last one only looks now and then.
+                            let came: Vec<_> = (0..LOOKS + 1).map(|_| stage.receive(me, me != 2)).collect();
+                            said.lock().unwrap().insert((me, round), came);
                         }
-                        let mut t = stage.lock();
-                        t.busy[me] = false;
-                        t.now = t.after(me);
-                        stage.changed.notify_all();
+                        stage.leave(me);
                     });
                 }
             });
-            assert!(stage.lock().now.is_none());
-            Arc::into_inner(said).unwrap().into_inner().unwrap()
+            stage.wait_for_all();
+            said.into_inner().unwrap()
         };
         let first = play(0);
         assert_eq!(first.len(), 12);
-        assert!(first.iter().any(|(me, _, came)| *me == 0 && came.len() == 2), "{first:?}");
+        assert!(first.iter().any(|((me, _), came)| *me == 0 && came.iter().any(|c| c.len() == 2)), "{first:?}");
+        assert!(first.iter().any(|((me, _), came)| *me == 2 && came.iter().any(|c| !c.is_empty())), "{first:?}");
         assert!([1, 2, 9].iter().all(|slow| play(*slow) == first));
     }
 

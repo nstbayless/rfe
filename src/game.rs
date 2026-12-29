@@ -82,6 +82,36 @@ struct Running<'a> {
     /// Others play as well, and would not have the same state.
     netplay: bool,
     stress: Option<&'a mut Stress>,
+    /// Are the frames per second seen in this stress test? None: as in the settings
+    test_fps: &'a mut Option<bool>,
+    settings: &'a Settings,
+}
+
+/// Counts the frames that are shown.
+#[derive(Default)]
+struct Counter {
+    since: Option<Instant>,
+    frames: u32,
+    text: Option<String>,
+}
+
+impl Counter {
+    /// One more. Every second there is another number: "45.3/60". `target`: how many there should be
+    fn frame(&mut self, now: Instant, target: f64) {
+        let since = *self.since.get_or_insert(now);
+        let passed = now.saturating_duration_since(since).as_secs_f64();
+        if passed >= 1.0 {
+            let target = format!("{target:.1}");
+            self.text = Some(format!("{:.1}/{}", self.frames as f64 / passed, target.trim_end_matches(".0")));
+            (self.since, self.frames) = (Some(now), 0);
+        }
+        self.frames += 1;
+    }
+
+    /// The time until the next frame does not count.
+    fn pause(&mut self) {
+        (self.since, self.frames) = (None, 0);
+    }
 }
 
 fn load_state(core: &Core, stress: Option<&mut Stress>, achievements: &mut Option<Session>, path: &Path) -> Result<(), String> {
@@ -139,6 +169,20 @@ impl Game for Running<'_> {
 
     fn turn_console(&mut self, up: bool) {
         self.stress.iter_mut().for_each(|s| s.turn(up));
+    }
+
+    fn shows_fps(&self) -> bool {
+        self.test_fps.unwrap_or_else(|| self.settings.shows_fps())
+    }
+
+    fn show_fps(&mut self, on: bool) -> Result<(), String> {
+        match self.test_fps {
+            Some(shown) => {
+                *shown = on;
+                Ok(())
+            }
+            None => self.settings.set_shows_fps(on),
+        }
     }
 
     fn refresh_options(&mut self) {
@@ -471,6 +515,8 @@ fn play_loaded(
     // What there is to say without an account
     let mut notices: Option<Overlay> = None;
     let mut changes = None;
+    let mut test_fps = stress.is_some().then_some(true);
+    let (mut shows_fps, mut counter) = (false, Counter::default());
     let cheats = if crate::cheats::does_cheats(info.id) { crate::cheats::active(&settings, system, rom) } else { Vec::new() };
     let mut cheating = false;
     // It cannot be opened yet, in hardcore mode.
@@ -482,6 +528,7 @@ fn play_loaded(
             events.menu.get_or_insert(crate::ui::Place::Main);
         }
         if changes.replace(crate::settings::changes()) != Some(crate::settings::changes()) {
+            shows_fps = settings.shows_fps();
             // Not in netplay: others press buttons as well, and a frame may be run more than once.
             let account = Account::load(&secrets).filter(|_| settings.achievements() && netplay.is_none() && stress.is_none());
             if achievements.as_ref().map(|a| &a.account) != account.as_ref() {
@@ -526,7 +573,7 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut() };
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), test_fps: &mut test_fps, settings: &settings };
             let choice = match &mut netplay {
                 Some(n) => {
                     let before = play::options();
@@ -597,6 +644,7 @@ fn play_loaded(
             state().frame.fresh = true;
             state().audio.clear();
             (pacer, frame_started, report) = (None, None, (Instant::now(), frames));
+            counter.pause();
         }
         let video = ui.screen();
         if events.reset {
@@ -717,6 +765,13 @@ fn play_loaded(
                 None => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: done, about: t!("Download complete").into(), ..Default::default() }),
             }
         }
+        counter.frame(Instant::now(), state().av.timing.fps);
+        let fps = counter.text.clone().filter(|_| test_fps.unwrap_or(shows_fps));
+        match &mut achievements {
+            Some(session) => session.show_fps(fps),
+            None if fps.is_some() => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).fps(fps),
+            None => notices.iter_mut().for_each(|o| o.fps(None)),
+        }
         if let Some(notices) = notices.as_mut().filter(|_| achievements.is_none()) {
             video.set_layers(notices.layers(video.size(), video.beside()));
         }
@@ -776,4 +831,25 @@ fn play_loaded(
         unsafe { destroy() };
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn counting_frames() {
+        let start = Instant::now();
+        let mut counter = Counter::default();
+        let mut run = |from: f64, fps: f64, target: f64| {
+            (0..=(fps * 1.1) as u32).for_each(|n| counter.frame(start + Duration::from_secs_f64(from + n as f64 / fps), target));
+            counter.pause();
+            counter.text.clone().unwrap()
+        };
+        assert_eq!(run(0.0, 45.0, 60.0), "45.0/60");
+        // After a pause of 100 seconds
+        assert_eq!(run(100.0, 59.8, 59.83), "59.8/59.8");
+        assert_eq!(run(200.0, 60.0, 59.97), "60.0/60");
+    }
 }

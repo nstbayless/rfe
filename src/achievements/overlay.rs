@@ -1,6 +1,6 @@
 //! What is shown over the game: notices, one above the other at the bottom left, beside the game
-//! if there is room, and for as long as they last what may be lost (bottom right), how far something is (top right) and the values of
-//! leaderboards (top left). Drawn in a thread of its own, as that takes longer than a frame.
+//! if there is room, and for as long as they last what may be lost (bottom right), how far something is (top right) and the frames
+//! per second and the values of leaderboards (top left). Drawn in a thread of its own, as that takes longer than a frame.
 use crate::menu::{self, escape, Artist, Sprite};
 use crate::video::Layer;
 use std::collections::{BTreeMap, VecDeque};
@@ -18,6 +18,7 @@ const AT_ONCE: usize = 3;
 const POPUP: (f32, f32) = (620.0, 136.0);
 const BADGE: (f32, f32) = (62.0, 62.0);
 const PROGRESS: (f32, f32) = (240.0, 72.0);
+const FPS: (f32, f32) = (200.0, 36.0);
 const TRACKER: (f32, f32) = (260.0, 46.0);
 const EDGE: f32 = 18.0;
 /// Beside the game: around a notice, how high one may be, and how wide it has to be
@@ -39,6 +40,8 @@ pub struct Popup {
 enum Key {
     Popup(u64),
     Challenge(u32),
+    /// Above the trackers
+    Fps,
     Progress,
     Tracker(u32),
 }
@@ -142,6 +145,7 @@ impl Overlay {
         match key {
             Key::Popup(_) => POPUP,
             Key::Challenge(_) => BADGE,
+            Key::Fps => FPS,
             Key::Progress => PROGRESS,
             Key::Tracker(_) => TRACKER,
         }
@@ -170,12 +174,16 @@ impl Overlay {
         self.set(Key::Progress, what.map(|(badge, text)| (format!(r#"<div class="measure"><div class="mako-window">{BADGE_HERE}<span>{}</span></div></div>"#, escape(&text)), badge)));
     }
 
+    pub fn fps(&mut self, text: Option<String>) {
+        self.set(Key::Fps, text.map(|t| (format!(r#"<div class="fps"><span>{}</span></div>"#, escape(&t)), String::new())));
+    }
+
     pub fn tracker(&mut self, id: u32, value: Option<String>) {
         self.set(Key::Tracker(id), value.map(|v| (format!(r#"<div class="tracker"><div class="mako-window">{}</div></div>"#, escape(&v)), String::new())));
     }
 
     pub fn clear_indicators(&mut self) {
-        for key in self.lasting.keys().copied().collect::<Vec<_>>() {
+        for key in self.lasting.keys().copied().filter(|k| *k != Key::Fps).collect::<Vec<_>>() {
             self.set(key, None);
         }
     }
@@ -233,6 +241,10 @@ impl Overlay {
                     put(drawn, width - across - w, height - edge - h, 0.9);
                     across += w + 0.3 * edge;
                 }
+                Key::Fps => {
+                    put(drawn, 0.0, 0.0, 1.0);
+                    down = down.max(h + 0.3 * edge);
+                }
                 Key::Progress => put(drawn, width - w - edge, edge, 0.9),
                 Key::Tracker(_) => {
                     put(drawn, edge, down, 0.9);
@@ -280,7 +292,14 @@ mod tests {
                 }
             }
         }
+        // The frames per second are in the corner, above the trackers, and no indicator.
+        o.fps(Some("45.3/60".into()));
+        let layers = settle(&mut o, (300, 1000), 7);
+        let corner = layers.iter().find(|l| l.at == (0, 0)).unwrap();
+        assert!(layers.len() == 7 && layers.iter().all(|l| l.at.1 == 0 || l.at.0 > 20 || l.at.1 >= corner.size.1 as i32));
         o.clear_indicators();
+        assert_eq!(o.layers((300, 1000), 0).len(), 4);
+        o.fps(None);
         assert_eq!(o.layers((300, 1000), 0).len(), 3);
         // The others come once those are gone.
         o.notices.iter_mut().for_each(|n| if n.since.is_some() { n.since = Instant::now().checked_sub(STAY) });

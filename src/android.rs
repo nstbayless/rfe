@@ -161,6 +161,8 @@ pub fn start_game(command: std::process::Command, line: &str, files: &[i32]) -> 
     let arguments: Vec<String> = command.get_args().map(text).collect();
     let mut set: Vec<String> = command.get_envs().filter_map(|(name, value)| Some(format!("{}={}", text(name), text(value?)))).collect();
     set.push(format!("{line}={name}"));
+    // Or the game would show buttons on the screen until it has found the gamepads itself.
+    set.push(format!("{TOUCH}={}", u8::from(WINDOW.with_borrow(|w| w.as_ref().is_some_and(|w| w.touch.is_some())))));
     call_activity("play", &[&arguments, &set]).map_err(std::io::Error::other)?;
     let since = Instant::now();
     loop {
@@ -530,6 +532,20 @@ fn has_gamepad(own: Option<sys::SDL_JoystickID>) -> bool {
 
 /// How often to look whether there is a gamepad or a keyboard
 const LOOK: Duration = Duration::from_millis(500);
+/// Tells a game whether there were buttons on the screen before it: "1" or "0"
+const TOUCH: &str = "RFE_TOUCH";
+
+/// How long there has to be no gamepad at first before there are buttons on the screen: Android tells of gamepads only
+/// after a while.
+fn first_patience() -> Duration {
+    match std::env::var(TOUCH).as_deref() {
+        Ok("1") => Duration::ZERO,
+        Ok(_) => Duration::from_secs(4),
+        Err(_) => LOOK,
+    }
+}
+/// The same once there was one, which may only be looked for anew
+const PATIENCE: Duration = Duration::from_millis(1500);
 
 struct Window {
     window: *mut sys::SDL_Window,
@@ -562,6 +578,9 @@ struct Window {
     /// What it is in the game, and when it was last found out whether it is needed
     face: Face,
     looked: Option<Instant>,
+    /// Since when no gamepad was found, and how long that has to be so before there are buttons on the screen
+    alone: Option<Instant>,
+    patience: Duration,
     opened: Instant,
     /// When a menu last had something new to show, and when one was last drawn
     changed: Instant,
@@ -726,11 +745,16 @@ impl Window {
             return;
         }
         self.looked = Some(Instant::now());
-        let wanted = !has_gamepad(self.touch.as_ref().map(|t| t.id)) && wants_touchpad();
-        if !wanted {
+        let found = has_gamepad(self.touch.as_ref().map(|t| t.id));
+        if found {
+            (self.alone, self.patience) = (None, PATIENCE);
+        }
+        if found || !wants_touchpad() {
             self.touch.take().into_iter().for_each(Touch::detach);
-        } else if self.touch.is_none() {
+        } else if self.touch.is_none() && self.alone.get_or_insert_with(Instant::now).elapsed() >= self.patience {
             self.touch = Touch::attach();
+            // SDL may end it, and then it is to be back at once.
+            self.patience = Duration::ZERO;
         }
     }
 
@@ -1046,7 +1070,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
+        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),

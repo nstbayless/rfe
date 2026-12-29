@@ -1,4 +1,5 @@
 //! settings.json: what is set while playing. The options of each core, and the shader of each system.
+use crate::dns::Rule;
 use crate::look::{self, Look};
 use crate::stress::{Test, MOST_CONSOLES, MOST_FRAMES};
 use crate::warm::{Limits, GIB, MIB};
@@ -26,6 +27,8 @@ pub struct PauseBy {
     /// How many seconds Select and Start are held; 0: not at all
     pub hold: u32,
     pub guide: bool,
+    /// L4 and R4 (or what is there instead) together
+    pub grips: bool,
     /// Big picture mode's window, or Steam took the input
     pub focus: bool,
     pub unplug: Unplug,
@@ -335,6 +338,18 @@ impl Settings {
         self.set(ACHIEVEMENTS, "retroachievements", key, on.into())
     }
 
+    /// See `dns`. Until something is changed there is the usual one.
+    pub fn dns_rules(&self) -> Vec<Rule> {
+        match self.section(NETPLAY, "dns").get("rules").and_then(Value::as_array) {
+            Some(rules) => rules.iter().filter_map(Rule::from_json).collect(),
+            None => vec![Rule::kaeru()],
+        }
+    }
+
+    pub fn set_dns_rules(&self, rules: &[Rule]) -> Result<(), String> {
+        self.set(NETPLAY, "dns", "rules", rules.iter().map(Rule::to_json).collect())
+    }
+
     pub fn stress_test(&self) -> Test {
         let all = self.section(NETPLAY, "stress test");
         let number = |key: &str, least, most| all.get(key).and_then(Value::as_u64).unwrap_or(least).clamp(least, most);
@@ -375,19 +390,29 @@ impl Settings {
         self.set_of_achievements("indicators", on)
     }
 
+    /// Are the frames per second seen during play?
+    pub fn shows_fps(&self) -> bool {
+        self.section(INTERFACE, "play").get("fps").is_some_and(|v| *v == true)
+    }
+
+    pub fn set_shows_fps(&self, on: bool) -> Result<(), String> {
+        self.set(INTERFACE, "play", "fps", on.into())
+    }
+
     pub fn pause_by(&self) -> PauseBy {
         let set = self.section(INTERFACE, "pause");
         let is = |key: &str| set.get(key).and_then(Value::as_bool).unwrap_or(true);
-        PauseBy { hold: set.get("hold").and_then(Value::as_u64).map_or(5, |h| h.min(60) as u32), guide: is("guide"), focus: is("focus"), unplug: Unplug::from_id(set.get("unplug").and_then(Value::as_str).unwrap_or_default()) }
+        PauseBy { hold: set.get("hold").and_then(Value::as_u64).map_or(5, |h| h.min(60) as u32), guide: is("guide"), grips: is("grips"), focus: is("focus"), unplug: Unplug::from_id(set.get("unplug").and_then(Value::as_str).unwrap_or_default()) }
     }
 
-    /// `guide_works`: it does not if Steam has it.
+    /// `guide_works`: it does not if Steam has it. Few gamepads have L4 and R4, so they are not enough.
     pub fn set_pause_by(&self, by: PauseBy, guide_works: bool) -> Result<(), String> {
         if by.hold == 0 && !by.focus && !(by.guide && guide_works) {
-            return Err(t!("At least one way to open the pause menu must stay on.").into());
+            return Err(t!("At least one way to open the suspend menu must stay on.").into());
         }
         self.set(INTERFACE, "pause", "hold", by.hold.into())?;
         self.set(INTERFACE, "pause", "guide", by.guide.into())?;
+        self.set(INTERFACE, "pause", "grips", by.grips.into())?;
         self.set(INTERFACE, "pause", "unplug", by.unplug.id().into())?;
         self.set(INTERFACE, "pause", "focus", by.focus.into())
     }
@@ -497,6 +522,11 @@ mod tests {
         s.set_small_games(50.0, 8.0).unwrap();
         assert_eq!((s.cache_limits().reserve, s.cache_limits().small), (50 << 20, 8 << 20));
         assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
+        assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
+        let by = s.pause_by();
+        assert!(by.grips && s.set_pause_by(PauseBy { grips: false, ..by }, true).is_ok() && !s.pause_by().grips);
+        assert_eq!(s.dns_rules(), [Rule::kaeru()]);
+        assert!(s.set_dns_rules(&[]).is_ok() && s.dns_rules().is_empty());
         let test = Test { on: false, consoles: 1, rollback: 0, delay: 0 };
         assert_eq!(s.stress_test(), test);
         s.set_stress_test(Test { on: true, consoles: 99, rollback: 32, ..test }).unwrap();

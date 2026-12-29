@@ -18,6 +18,7 @@ mod databases;
 mod fetches;
 mod detect;
 mod disk;
+mod dns;
 mod discover;
 #[cfg(feature = "fake-pads")]
 mod fakepads;
@@ -81,9 +82,9 @@ downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
   --mappings          print all gamepad mappings in the format of mappings.json
   --update-databases  download the latest game databases
 
-Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc pause menu (big picture). Holding
-Select+Start for 5 seconds, or the Guide button (outside of Steam), also opens the pause menu
-(adjustable in the settings).
+Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding
+Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also
+opens the suspend menu (adjustable in the settings).
 
 Files:
   $XDG_CONFIG_HOME/rfe           settings.json, layouts.json, mappings.json (custom mappings),
