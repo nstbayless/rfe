@@ -5,6 +5,9 @@ use crate::content;
 use crate::core::{state, Core};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
 use crate::menu::Sounds;
+use crate::netplay::consoles::{self, Consoles};
+use crate::netplay::play::{self, Playing, Start};
+use crate::netplay::seats;
 use crate::pacing::Pacer;
 use crate::saves;
 use crate::secrets::Secrets;
@@ -44,6 +47,13 @@ impl SaveFile {
         Ok(SaveFile { path, written: ram.to_vec() })
     }
 
+    /// With the host's, in netplay
+    fn replace(&mut self, core: &mut Core, saved: &[u8]) {
+        let ram = core.save_ram();
+        let n = saved.len().min(ram.len());
+        ram[..n].copy_from_slice(&saved[..n]);
+    }
+
     fn store(&mut self, core: &mut Core) {
         let ram = core.save_ram();
         if ram.is_empty() || ram == self.written {
@@ -68,6 +78,8 @@ struct Running<'a> {
     /// The slot of the save data
     slot: usize,
     achievements: &'a mut Option<Session>,
+    /// Others play as well, and would not have the same state.
+    netplay: bool,
 }
 
 fn load_state(core: &Core, achievements: &mut Option<Session>, path: &Path) -> Result<(), String> {
@@ -110,6 +122,9 @@ impl Game for Running<'_> {
     }
 
     fn load_state(&mut self, slot: usize) -> Result<(), String> {
+        if self.netplay {
+            return Err(t!("Not available in netplay.").into());
+        }
         load_state(self.core, self.achievements, &saves::state(self.states, slot))
     }
 
@@ -125,8 +140,48 @@ impl Game for Running<'_> {
 /// Err if the game could not be started. `load`: the state to start with
 pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &Dirs, load: Option<PathBuf>) -> Result<Outcome, String> {
     crate::crash::running(&format!("{} | {system} | {}", info.id, rom.display()));
-    let mut core = Core::open(&dirs.core_path(info), dirs, Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id))?;
-    let hacks = crate::hacks::active(&Settings::new(dirs.settings.clone()), dirs, system, rom);
+    let netplay = Start::from_env()?;
+    // All have the host's options, and only the host keeps what the game saves.
+    let mut own;
+    let mut dirs = dirs;
+    if let Some(folder) = netplay.as_ref().and_then(|n| n.saves.clone()) {
+        own = dirs.clone();
+        (own.saves, own.states) = (folder.join("saves"), folder.join("states"));
+        for d in [&own.saves, &own.states] {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        dirs = &own;
+    }
+    // What it has of the host's: its BIOS files
+    let mut with_bios;
+    if let Some(folder) = netplay.as_ref().and_then(|n| n.bios.clone()) {
+        with_bios = dirs.clone();
+        with_bios.system = folder;
+        dirs = &with_bios;
+    }
+    let options = match &netplay {
+        Some(n) => n.options.clone().into_iter().collect(),
+        None => Settings { path: dirs.settings.clone(), game: Some(game_key(system, rom)) }.options(info.id),
+    };
+    if let Some(n) = &netplay {
+        let mut s = state();
+        s.username = n.players.iter().find(|p| p.id == n.me).and_then(|p| std::ffi::CString::new(p.name.as_str()).ok());
+        s.rolls_back = n.rollback > 0 && !n.packets;
+    }
+    let each = netplay.as_ref().filter(|n| n.each).and_then(|n| n.folder.clone());
+    let mut core = match (&netplay, &each) {
+        (Some(n), Some(folder)) => {
+            crate::netplay::clock::begin(n.time);
+            // What the core itself finds and writes. What the game saves is still kept where it always is.
+            let bare = Dirs { saves: consoles::folder_of(folder, crate::core::CONSOLES)?, ..dirs.clone() };
+            Core::open(&dirs.core_path(info), &bare, options.clone())?
+        }
+        _ => Core::open(&dirs.core_path(info), dirs, options.clone())?,
+    };
+    let hacks = match netplay.as_ref().and_then(|n| n.hacks.clone()) {
+        Some(hosts) => hosts,
+        None => crate::hacks::active(&Settings::new(dirs.settings.clone()), dirs, system, rom),
+    };
     let mut content = content::prepare(rom, &core, &dirs.cache, !hacks.is_empty())?;
     let mut patched = None;
     if !hacks.is_empty() {
@@ -149,8 +204,12 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
             Some(crate::cores::Streams::Always) => {}
         }
     }
+    let others = match (&netplay, &each) {
+        (Some(n), Some(folder)) => Some(Consoles::open(&n.players, n.me, &consoles::With { core: &dirs.core_path(info), dirs, options: &options, game: &content.path, folder })?),
+        _ => None,
+    };
     let mut screen_open = false;
-    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load));
+    let result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load), (netplay, others));
     // The game goes before its files do, and while its OpenGL context still exists.
     if screen_open {
         let _ = ui.screen().enter_core();
@@ -240,7 +299,7 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 #[allow(clippy::too_many_arguments)]
 fn play_loaded(
     ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, [rom, played]: [&Path; 2], system: &str, dirs: &Dirs, screen_open: &mut bool,
-    (patched, mut load): (Option<u32>, Option<PathBuf>),
+    (patched, mut load): (Option<u32>, Option<PathBuf>), (netplay, others): (Option<Start>, Option<Consoles>),
 ) -> Result<Outcome, String> {
     if crate::stream::is_active() {
         let name = rom.file_name().unwrap_or_default().to_string_lossy();
@@ -267,7 +326,31 @@ fn play_loaded(
         Setup::new(system, &stem, &s.descriptors, &s.controllers).with_paddles(&paddles).with_taps(taps, tap, &s.controllers)
     };
     let mut wiring = Wiring::default();
-    if let Some(outcome) = set_up_pads(ui, core, &setup, &mut wiring, &settings) {
+    let is_guest = netplay.as_ref().is_some_and(|n| !n.is_host());
+    let (mut netplay, left) = match netplay {
+        Some(start) if start.sets_up => {
+            let saved = core.save_ram().to_vec();
+            let (left, taking) = seats::during(start, saved, || set_up_pads(ui, core, &setup, &mut wiring, &settings))?;
+            if left.is_some() {
+                *play::LEFT.lock().unwrap_or_else(|e| e.into_inner()) = Some(taking.give_up());
+                (None, left)
+            } else {
+                let settled = taking.done();
+                if let Some(saved) = &settled.saved {
+                    save.replace(core, saved);
+                }
+                (Some(Playing::begin(settled, core, others)?), None)
+            }
+        }
+        Some(start) => {
+            let mut playing = Playing::new(start, core)?;
+            let left = playing.during(core, || set_up_pads(ui, core, &setup, &mut wiring, &settings));
+            (Some(playing), left)
+        }
+        None => (None, set_up_pads(ui, core, &setup, &mut wiring, &settings)),
+    };
+    if let Some(outcome) = left {
+        netplay.iter_mut().for_each(|n| n.stop(core));
         return Ok(outcome);
     }
     setup.in_game = true;
@@ -317,7 +400,8 @@ fn play_loaded(
             events.menu.get_or_insert(crate::ui::Place::Main);
         }
         if changes.replace(crate::settings::changes()) != Some(crate::settings::changes()) {
-            let account = Account::load(&secrets).filter(|_| settings.achievements());
+            // Not in netplay: others press buttons as well, and a frame may be run more than once.
+            let account = Account::load(&secrets).filter(|_| settings.achievements() && netplay.is_none());
             if achievements.as_ref().map(|a| &a.account) != account.as_ref() {
                 achievements.take().into_iter().for_each(Session::finish);
                 ui.screen().set_layers(Vec::new());
@@ -343,12 +427,41 @@ fn play_loaded(
         if let Some(path) = events.open {
             break Outcome::Open(path);
         }
+        if let Some(n) = &mut netplay {
+            // The menu opens once the game is paused for everybody.
+            menu = events.menu.take().or(menu);
+            if n.is_deserted() {
+                menu = Some(crate::ui::Place::Alone);
+            }
+            n.pause(menu.is_some() || events.paused);
+            events.paused = false;
+            if menu.is_some() && (n.is_paused() || n.is_stuck()) {
+                events.menu = menu.take();
+            }
+            if std::mem::take(&mut events.reset) {
+                n.reset();
+            }
+        }
         if let Some(place) = events.menu {
             save.store(core);
-            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements };
-            match ui.pause(&mut game, place) {
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()) };
+            let choice = match &mut netplay {
+                Some(n) => {
+                    let before = play::options();
+                    let choice = n.during(core, || ui.pause(&mut game, place));
+                    n.share_options(&before);
+                    n.pause(false);
+                    choice
+                }
+                None => ui.pause(&mut game, place),
+            };
+            match choice {
                 Choice::Picked(After::Resume) => {}
-                Choice::Picked(After::Reset) => events.reset = true,
+                Choice::Picked(After::Reset) => match &mut netplay {
+                    // For everybody, in the same step
+                    Some(n) => n.reset(),
+                    None => events.reset = true,
+                },
                 Choice::Picked(After::Gamepads) => events.gamepads = true,
                 Choice::Open(path) => break Outcome::Open(path),
                 Choice::Quit => break Outcome::Quit,
@@ -356,7 +469,7 @@ fn play_loaded(
             was_paused = true;
             events.input = Default::default();
         }
-        if events.gamepads {
+        if events.gamepads && netplay.is_none() {
             save.store(core);
             ui.screen().enter_core()?;
             if let Some(outcome) = set_up_pads(ui, core, &setup, &mut wiring, &settings) {
@@ -433,7 +546,8 @@ fn play_loaded(
             late += (ms > 1500.0 / state().av.timing.fps) as u32;
         }
         if let Some((callback, reference)) = frame_time.and_then(|f| Some((f.callback?, f.reference))) {
-            unsafe { callback(previous.map_or(reference, |p| (now - p).as_micros() as i64)) };
+            // Every device has to do the same in netplay.
+            unsafe { callback(previous.filter(|_| netplay.is_none()).map_or(reference, |p| (now - p).as_micros() as i64)) };
         }
         if let Some(callback) = buffer_status {
             let full = audio.occupancy();
@@ -453,11 +567,34 @@ fn play_loaded(
             }
         }
         // Hardcore mode is without them.
-        let allowed = !cheats.is_empty() && !achievements.as_ref().is_some_and(Session::is_hardcore);
+        let allowed = !cheats.is_empty() && netplay.is_none() && !achievements.as_ref().is_some_and(Session::is_hardcore);
         if std::mem::replace(&mut cheating, allowed) != allowed {
             core.set_cheats(if allowed { &cheats } else { &[] });
         }
-        core.run();
+        match &mut netplay {
+            None => core.run(),
+            Some(n) => {
+                let input = std::mem::take(&mut state().input);
+                let frame = n.frame(core, input)?;
+                while let Some(news) = n.news() {
+                    notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: news, ..Default::default() });
+                }
+                if frame == play::Frame::Waiting {
+                    // Little by little: it goes on as soon as it can.
+                    frame_started = None;
+                    if !n.is_stuck() {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        continue;
+                    }
+                    // Then it is also said for whom.
+                    let video = ui.screen();
+                    video.set_layers(notices.as_mut().map(|o| o.layers(video.size(), video.beside())).unwrap_or_default());
+                    ui.show_paused()?;
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    continue;
+                }
+            }
+        }
         if crate::stream::was_lost() {
             // Without the server it cannot go on. The menu lets the user wait, or leave.
             lost = true;
@@ -504,7 +641,8 @@ fn play_loaded(
         if frames == 1 {
             crate::library::rest();
             // It works, then.
-            let _ = settings.started_with(system, &game_key(system, rom), info.id).map_err(|e| eprintln!("{e}"));
+            // What the host uses is not what this user usually does.
+            let _ = if is_guest { Ok(()) } else { settings.started_with(system, &game_key(system, rom), info.id) }.map_err(|e| eprintln!("{e}"));
         }
         if frames.is_multiple_of(600) {
             save.store(core); // in case of a crash later
@@ -518,6 +656,7 @@ fn play_loaded(
             report = (Instant::now(), frames);
         }
     };
+    netplay.iter_mut().for_each(|n| n.stop(core));
     save.store(core);
     achievements.into_iter().for_each(Session::finish);
     if let Some(destroy) = hw.and_then(|h| h.context_destroy) {

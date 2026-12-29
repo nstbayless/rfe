@@ -4,6 +4,7 @@ use crate::core::{HwRender, Input};
 use crate::cores::{CoreInfo, Dirs};
 use crate::glyphs::{self, Glyph};
 use crate::input::{pointer, Host, Kind, Model, Pads, Source, KEYBOARD};
+use crate::netplay::seats;
 use crate::lobby::{Lobby, Outcome, Plugged, Press, Seat, Step};
 use crate::menu::{Action, Answer, EditPart, Item, Menu, PadsPage, Page, PlayerPart, Prompts};
 use crate::sdl::{Axis, Button, Event, Sdl};
@@ -25,6 +26,8 @@ mod pause;
 mod shading;
 #[path = "qt/home.rs"]
 mod home_screen;
+#[path = "qt/netplay.rs"]
+mod netplay_pages;
 #[path = "qt/game_page.rs"]
 mod game_page;
 #[path = "qt/inspect.rs"]
@@ -63,6 +66,7 @@ struct ZqEvents {
     remove_folder: *const c_char,
     /// One on a server is to be added.
     add_server: bool,
+    netplay: bool,
     /// In GiB; below 0: not changed
     cache: f64,
     /// Where games from servers are to be kept
@@ -110,6 +114,7 @@ extern "C" {
     );
     fn rfq_pads_taps(lines: *const c_char, chosen: c_int);
     fn rfq_pads_light(row: c_int);
+    fn rfq_pads_others(lines: *const c_char, waiting: *const c_char, done: bool);
     fn rfq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
     fn rfq_item_picture(line: c_int, file: *const c_char);
     fn rfq_set_pause_on_blur(on: bool);
@@ -147,6 +152,7 @@ extern "C" {
     fn rfq_view_close();
     fn rfq_hold_back();
     fn rfq_reveal();
+    fn rfq_hide();
     fn rfq_make_current(core: bool) -> bool;
     fn rfq_swap();
     fn rfq_size(width: *mut u32, height: *mut u32);
@@ -251,6 +257,15 @@ pub struct Qt {
     /// The desktop window was asked for a folder on a server.
     wants_server: bool,
     wants_rescan: bool,
+    wants_netplay: bool,
+    /// While this device hosts or has joined
+    pub netplay: Option<crate::netplay::lobby::Lobby>,
+    /// The game that begins now for everyone
+    launch: Option<crate::netplay::lobby::Launch>,
+    /// A page is over the lobby's, and has to close when a game begins.
+    over_lobby: bool,
+    /// What happened there last, for the desktop window
+    said: Option<(String, Instant)>,
     /// Games that are being downloaded in the background
     fetching: Vec<crate::fetches::Fetch>,
     /// The games with several files, and which of these the user has picked
@@ -329,6 +344,31 @@ pub struct Qt {
 pub const PRIMARY: &str = "RFE_LAST_INPUT";
 pub static LAST_USED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// The main screen while a game runs, once its `Qt` is gone: only the window is left, until the game has one. Returns the
+/// game's last words, None if it has none. Err: rfe should close.
+pub fn sit_out(guest: &mut crate::cover::Guest) -> Result<Option<serde_json::Value>, ()> {
+    let (mut hidden, mut closing) = (false, false);
+    loop {
+        match guest.listen(Duration::from_millis(if hidden { 250 } else { 15 })) {
+            crate::cover::Said::Nothing => {}
+            crate::cover::Said::Shown => {
+                unsafe { rfq_hide() };
+                hidden = true;
+            }
+            crate::cover::Said::Over(words) => return if closing { Err(()) } else { Ok(words) },
+        }
+        let mut e = std::mem::MaybeUninit::<ZqEvents>::uninit();
+        let e = unsafe {
+            rfq_poll(e.as_mut_ptr());
+            e.assume_init()
+        };
+        if e.quit && !closing {
+            closing = true;
+            guest.end();
+        }
+    }
+}
+
 /// What `PRIMARY` calls it
 fn device(host: &Host) -> String {
     if host.id == KEYBOARD { "keyboard".into() } else { format!("{:04x}:{:04x}", host.model.ids.0, host.model.ids.1) }
@@ -349,7 +389,7 @@ fn has_delete(model: Model) -> bool {
     !mappings::ui(model).delete.is_empty()
 }
 
-/// The button that deletes
+/// The Erase/Delete/Alt2 button, or Alt where there is none
 fn delete(model: Model) -> Glyph {
     let own = mappings::ui(model).delete.first().copied().filter(|_| model.kind != Kind::Keyboard);
     own.map_or_else(|| prompt(model, 2), |source| glyphs::host(model, source, ""))
@@ -433,7 +473,7 @@ impl Qt {
         mappings::load(&dirs.mappings);
         let pads = Pads::new(&sdl);
         let folder = rom.and_then(|r| std::path::absolute(r).ok()).and_then(|r| r.parent().map(PathBuf::from)).unwrap_or_default();
-        let covered = big_picture && crate::cover::is_there();
+        let covered = crate::cover::is_there();
         if covered {
             unsafe { rfq_hold_back() };
         }
@@ -445,9 +485,12 @@ impl Qt {
         if big_picture {
             crate::gamescope::watch();
         }
-        *LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = std::env::var(PRIMARY).unwrap_or_default();
+        if let Ok(last) = std::env::var(PRIMARY) {
+            // Later ones are known.
+            LAST_USED.lock().map(|mut l| if l.is_empty() { *l = last }).unwrap_or_default();
+        }
         Ok(Qt {
-            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
@@ -798,6 +841,19 @@ const GIVE_UP: Duration = Duration::from_millis(1200);
 
 type Devices = Choice<Plugged>;
 
+/// See `Qt::agree`.
+#[derive(Default)]
+struct Agreed {
+    /// Something is different.
+    show: bool,
+    /// All are ready.
+    counting: bool,
+    /// The game begins now.
+    over: bool,
+    /// The host left, so there will be none.
+    called_off: bool,
+}
+
 impl Qt {
     fn send_keys(&self) {
         let player = self.pads.players.iter().find(|p| p.host.id == KEYBOARD);
@@ -811,7 +867,32 @@ impl Qt {
         (self.pressed, self.actions, self.held) = (Vec::new(), Vec::new(), None);
     }
 
-    fn show_lobby(&mut self, lobby: &Lobby, holding: bool) {
+    /// In netplay: tells the others what is taken here, and learns what they have.
+    fn agree(lobby: &mut Lobby, ready: bool) -> Agreed {
+        seats::with(|t| {
+            t.take(lobby.taken(ready));
+            let mut show = t.news();
+            if t.shares() && t.seconds().is_none() {
+                show |= lobby.agree(t.others().into_iter().flat_map(|o| o.taken.ports).collect(), (!t.leads()).then(|| t.tap()));
+            }
+            let over = t.seconds() == Some(0);
+            if over && t.shares() {
+                lobby.conclude(&t.ports(), t.tap());
+            }
+            Agreed { show, counting: t.seconds().is_some(), over, called_off: t.is_called_off() }
+        }).unwrap_or_default()
+    }
+
+    /// What there is to say about the others
+    fn awaited(ready: bool) -> Option<String> {
+        seats::with(|t| match t.seconds() {
+            Some(n) => Some(t!("The game starts in {n}…", n)),
+            None if ready => Some(t!("Waiting for {players}…", players = t.awaited().join(", "))),
+            None => None,
+        }).flatten()
+    }
+
+    fn show_lobby(&mut self, lobby: &Lobby, holding: bool, waiting: Option<String>) {
         let model = self.primary();
         let (keyboard, back) = (model.kind == Kind::Keyboard, prompt(model, 1));
         let Some(menu) = &mut self.menu else { return };
@@ -840,9 +921,11 @@ impl Qt {
                 (false, false) => t!("Press any button to join. Hold {back} to quit.", back),
             },
         };
+        let others = seats::with(|t| if t.shares() { t.others() } else { Vec::new() }).unwrap_or_default();
+        let others = others.iter().flat_map(|o| o.taken.ports.iter().map(|p| (p.0, o.name.clone(), o.colour, o.taken.ready))).collect();
         let tap = lobby.tapped().then(|| (lobby.setup.taps[lobby.tap].name.clone(), lobby.choosing_tap()));
         let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, menu.take_stage());
-        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap });
+        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others, waiting });
     }
 
     /// Shows on the emulated pads what everyone presses.
@@ -888,9 +971,20 @@ impl Qt {
         let mut second = 0;
         let mut model = self.primary();
         self.forget_presses();
+        // In netplay: everyone here is ready, and the others are awaited.
+        let mut done = false;
+        let is_netplay = seats::with(|_| ()).is_some();
         loop {
-            if std::mem::take(&mut show) {
-                self.show_lobby(lobby, !leaving.is_empty());
+            done &= lobby.ready();
+            let agreed = Qt::agree(lobby, done);
+            if agreed.over {
+                return Choice::Picked(lobby.plugged());
+            }
+            if agreed.called_off {
+                return Choice::Quit;
+            }
+            if std::mem::take(&mut show) || agreed.show {
+                self.show_lobby(lobby, !leaving.is_empty(), Qt::awaited(done));
             }
             let edits = || lobby.seats.iter().filter_map(|s| s.edit.as_ref());
             // Not while a button is awaited, which this would be then
@@ -1022,6 +1116,14 @@ impl Qt {
             if tested {
                 self.light_up(lobby);
             }
+            if done && !presses.is_empty() {
+                // They can only think better of it.
+                if presses.iter().any(|p| p.1 == Press::Back) && !agreed.counting {
+                    (done, show) = (false, true);
+                    self.menu.iter().for_each(Menu::cancel_sound);
+                }
+                continue;
+            }
             for (host, press) in presses {
                 if press == Press::Back && lobby.is_way_out(host.id) {
                     self.menu.iter().for_each(Menu::cancel_sound);
@@ -1038,6 +1140,10 @@ impl Qt {
                     Outcome::Cancelled => menu.cancel_sound(),
                     Outcome::Start => {
                         menu.confirm_sound();
+                        if is_netplay {
+                            done = true;
+                            break;
+                        }
                         return Choice::Picked(lobby.plugged());
                     }
                 }
@@ -1074,6 +1180,16 @@ impl Qt {
         }
     }
 
+    /// The players at other devices, beside the table
+    fn show_others(&self, done: bool) {
+        let lines = seats::with(|t| t.others().iter().map(|o| {
+            let ports = o.taken.ports.iter().map(|p| t!("Player {n}", n = p.0 + 1)).collect::<Vec<_>>().join(", ");
+            let what = [Some(ports).filter(|p| t.shares() && !p.is_empty()), o.taken.ready.then(|| t!("ready").to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ");
+            if what.is_empty() { o.name.clone() } else { format!("{}: {what}", o.name) }
+        }).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        unsafe { rfq_pads_others(c(&lines).as_ptr(), c(&Qt::awaited(done).unwrap_or_default()).as_ptr(), done) };
+    }
+
     fn open_table(&self, setup: &Setup) {
         let system = gamechecker::systems::name_of(&setup.system);
         unsafe { rfq_pads_show(c(&setup.title).as_ptr(), c(&system).as_ptr(), setup.in_game) };
@@ -1084,14 +1200,28 @@ impl Qt {
         let mut known: Vec<Host> = lobby.seats.iter().map(|s| s.host.clone()).collect();
         // The keyboard plays until a gamepad comes.
         let mut stand_in = !lobby.setup.in_game;
+        let first = seats::with(|t| t.place()).unwrap_or(0) % lobby.setup.sockets.max(1);
         if stand_in {
-            lobby.put(&Host::keyboard(), Some(0));
+            lobby.put(&Host::keyboard(), Some(first));
             known.push(Host::keyboard());
         }
         let mut shown: Vec<Host> = Vec::new();
         self.open_table(&lobby.setup);
         self.forget_presses();
+        // In netplay: this device is ready, and the others are awaited.
+        let mut done = false;
+        let is_netplay = seats::with(|_| ()).is_some();
         loop {
+            let agreed = Qt::agree(lobby, done);
+            if agreed.over {
+                return Choice::Picked(lobby.plugged());
+            }
+            if agreed.called_off {
+                return Choice::Quit;
+            }
+            if agreed.show {
+                self.show_others(done);
+            }
             let events = self.poll();
             if events.quit {
                 return Choice::Quit;
@@ -1100,7 +1230,7 @@ impl Qt {
                 return Choice::Open(path);
             }
             let hosts = self.pads.hosts();
-            let mut show = false;
+            let mut show = agreed.show;
             if hosts != shown {
                 lobby.update(&hosts);
                 known.retain(|k| hosts.iter().any(|h| h.id == k.id));
@@ -1115,7 +1245,7 @@ impl Qt {
                 known.extend(hosts.iter().filter(|h| !known.iter().any(|k| k.id == h.id)).cloned().collect::<Vec<_>>());
                 if lobby.seats.is_empty() && hosts.len() == 1 {
                     // The last gamepad is gone.
-                    lobby.put(&Host::keyboard(), Some(0));
+                    lobby.put(&Host::keyboard(), Some(first));
                     stand_in = true;
                 }
                 unsafe { rfq_pads_rows(hosts.len() as c_int) };
@@ -1134,8 +1264,14 @@ impl Qt {
                 let seat = host.as_ref().and_then(|h| lobby.seat(h.id));
                 show = true;
                 match (what, host, seat) {
+                    (0, ..) if is_netplay => {
+                        done = !done || agreed.counting;
+                        self.show_others(done);
+                    }
                     (0, ..) => return Choice::Picked(lobby.plugged()),
                     (1, ..) => return Choice::Quit,
+                    // They said that they are ready.
+                    (2 | 3 | 4 | 5 | 7, ..) if done => {}
                     (2, Some(host), _) => {
                         stand_in = false;
                         lobby.put(&host, usize::try_from(value).ok());
@@ -1443,6 +1579,9 @@ impl Ui for Qt {
     }
 
     fn poll(&mut self) -> Events {
+        let closes = self.tend_netplay();
+        crate::netplay::play::meanwhile();
+        seats::meanwhile();
         let changes = crate::settings::changes();
         if self.pause_by.1 != Some(changes) {
             self.pause_by = (self.settings.pause_by(), Some(changes));
@@ -1469,10 +1608,10 @@ impl Ui for Qt {
             }
         }
         let mut e = std::mem::MaybeUninit::uninit();
-        let e: ZqEvents = unsafe {
+        let e: ZqEvents = self.with_dialogs(|| unsafe {
             rfq_poll(e.as_mut_ptr());
             e.assume_init()
-        };
+        });
         self.closing |= quit || e.quit;
         self.keys = e.keys;
         if e.keys != 0 {
@@ -1494,6 +1633,7 @@ impl Ui for Qt {
             self.send_folders();
         }
         self.wants_server |= e.add_server;
+        self.wants_netplay |= e.netplay;
         if let Some(what) = game_page::What::of(e.game_action).filter(|_| !e.game.is_null()) {
             self.wants_done = Some((what, OsStr::from_bytes(unsafe { CStr::from_ptr(e.game) }.to_bytes()).into()));
         }
@@ -1548,7 +1688,7 @@ impl Ui for Qt {
         }
         Events {
             // Not only once: whoever is told may be deep inside of others.
-            quit: self.closing, retime: e.retime, reset: e.reset, gamepads: e.gamepads, menu, paused: e.paused, input,
+            quit: self.closing || closes, retime: e.retime, reset: e.reset, gamepads: e.gamepads, menu, paused: e.paused, input,
             open: (!e.open.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(e.open) }.to_bytes()).into()),
         }
     }

@@ -51,12 +51,17 @@ curl-sys = "0.4"
 # GameCube and Wii discs in their many formats, for RetroAchievements; gamechecker has it already.
 nod = { version = "1.4", default-features = false, features = ["compress-zlib", "compress-zstd", "compress-lzma"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
 crc32fast = "1.5"
 # xdelta patches (src/patches.rs); nod uses it too
 liblzma = "0.3"
 memmap2 = "0.9"
 sha1 = "0.10"
+# What libretro signs its cores by (src/netplay/versions.rs); native-tls has it already.
+sha2 = "0.11"
 serde_json = "1"
+# To ask the system for Wi-Fi (src/netplay/near)
+zbus = "6"
 
 [build-dependencies]
 cc = "1"

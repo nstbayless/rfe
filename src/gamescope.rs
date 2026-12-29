@@ -74,6 +74,12 @@ fn is_taken(input: Option<u32>, shown: Option<u32>) -> bool {
 
 /// Watches from now on, if this runs in gamescope.
 pub fn watch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let mut first = false;
+    ONCE.call_once(|| first = true);
+    if !first {
+        return;
+    }
     let Ok(own) = std::env::var("DISPLAY") else { return };
     std::thread::spawn(move || {
         let Ok(x) = X::load() else { return };

@@ -34,6 +34,7 @@ mod look;
 mod mappings;
 mod menu;
 mod multitap;
+mod netplay;
 mod pacing;
 mod partial;
 mod patches;
@@ -161,48 +162,37 @@ fn main() -> ExitCode {
         }
     };
     let big_picture = args.big_picture.unwrap_or_else(|| ui::steam_big_picture(|name| std::env::var(name).ok()));
-    match run(big_picture, args.rom) {
+    cover::find_menu();
+    library::begin();
+    let next = run(big_picture, args.rom);
+    if cover::has_menu() {
+        // Another game takes this one's place; all else is for the main screen, whose process waits.
+        let words = match &next {
+            Ok(Next::Play(..)) => None,
+            Ok(Next::Home(problem)) => Some(serde_json::json!({ "home": problem })),
+            Ok(Next::Leave) => Some(serde_json::json!({ "leave": true })),
+            Err(e) => Some(serde_json::json!({ "home": e })),
+        };
+        if let Some(mut words) = words {
+            words["used"] = qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str().into();
+            words["scanned"] = library::FINISHED.load(std::sync::atomic::Ordering::Relaxed).into();
+            words["link"] = netplay::play::LEFT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+            words["scanning"] = library::is_unfinished().into();
+            cover::part(&words);
+            return ExitCode::SUCCESS;
+        }
+    }
+    match next {
         Ok(Next::Leave) => ExitCode::SUCCESS,
         Ok(next) => {
             // Cores are not made to be started twice in one process, so each game gets a new one.
             use std::os::unix::process::CommandExt;
-            let e = std::env::current_exe().map(|exe| {
-                let mut command = std::process::Command::new(exe);
-                command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM).env_remove(STATE);
-                command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
-                if library::is_unfinished() {
-                    command.env(library::SCANNING, "1");
-                } else {
-                    command.env_remove(library::SCANNING);
-                }
-                if library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) {
-                    command.env(library::SCANNED, "1");
-                }
-                match next {
-                    Next::Play(rom, from_home, how) => {
-                        if !how.is_empty() {
-                            command.env(HOW, how);
-                        }
-                        if let Some(state) = saves::LOAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                            command.env(STATE, state);
-                        }
-                        if from_home {
-                            command.env(FROM_HOME, "1");
-                        }
-                        command.arg("--").arg(rom);
-                    }
-                    Next::Home(problem) => {
-                        command.env(PROBLEM, problem.replace('\0', ""));
-                        if std::env::var_os(FROM_HOME).is_some() {
-                            command.env(FROM_HOME, "1");
-                        }
-                    }
-                    Next::Leave => {}
-                }
+            let e = command(big_picture, next).map(|mut command| {
                 match big_picture.then(cover::leave).flatten() {
                     Some(cover) => command.env(cover::COVER, cover),
                     None => command.env_remove(cover::COVER),
                 };
+                cover::hand_on_menu();
                 command.exec()
             });
             eprintln!("rfe: cannot restart: {e:?}");
@@ -212,6 +202,95 @@ fn main() -> ExitCode {
             eprintln!("rfe: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Another process of rfe, for what comes next
+fn command(big_picture: bool, next: Next) -> std::io::Result<std::process::Command> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM).env_remove(STATE);
+    command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
+    for (name, set) in [(library::SCANNING, library::is_unfinished()), (library::SCANNED, library::FINISHED.load(std::sync::atomic::Ordering::Relaxed))] {
+        if set {
+            command.env(name, "1");
+        } else {
+            command.env_remove(name);
+        }
+    }
+    match next {
+        Next::Play(rom, from_home, how) => {
+            if !how.is_empty() {
+                command.env(HOW, how);
+            }
+            if let Some(state) = saves::LOAD.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                command.env(STATE, state);
+            }
+            if from_home {
+                command.env(FROM_HOME, "1");
+            }
+            command.arg("--").arg(rom);
+        }
+        Next::Home(problem) => {
+            command.env(PROBLEM, problem.replace('\0', ""));
+            if std::env::var_os(FROM_HOME).is_some() {
+                command.env(FROM_HOME, "1");
+            }
+        }
+        Next::Leave => {}
+    }
+    Ok(command)
+}
+
+/// The main screen, and the games that are chosen there: each is a process of its own, as cores are not made to be
+/// started twice in one. This one stays, so that it can keep what is to outlast a game, such as a connection.
+fn at_home(big_picture: bool, dirs: &cores::Dirs) -> Result<Next, String> {
+    let mut problem = std::env::var(PROBLEM).unwrap_or_default();
+    let mut back = std::env::var_os(FROM_HOME).is_some();
+    netplay::parcel::clean(dirs);
+    let mut lobby: Option<netplay::lobby::Lobby> = None;
+    loop {
+        // While a game runs nothing of it is left: that has the gamepads and the sound for itself.
+        let mut qt = qt::Qt::new(dirs, None, big_picture)?;
+        qt.netplay = lobby.take();
+        let chosen = if big_picture { qt.choose_at_home(dirs, &problem, back) } else { qt.choose_in_window(dirs, &problem) };
+        let launch;
+        (lobby, launch) = qt.take_netplay();
+        let Some(rom) = chosen else { return Ok(Next::Leave) };
+        let name = rom.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let next = Next::Play(rom, true, std::mem::take(&mut qt.how));
+        drop(qt);
+        let start = |mut command: std::process::Command| {
+            command.env_remove(netplay::play::START);
+            launch.iter().for_each(|l| { command.env(netplay::play::START, &l.start); });
+            cover::Guest::start(command, launch.as_ref().map(|l| l.files.clone()).unwrap_or_default())
+        };
+        let mut guest = match command(big_picture, next).and_then(start) {
+            Ok(guest) => guest,
+            Err(e) => {
+                if let (Some(lobby), true) = (&mut lobby, launch.is_some()) {
+                    lobby.back(Some(&serde_json::Value::Null));
+                }
+                (problem, back) = (t!("cannot start {game}: {e}", game = name, e), true);
+                continue;
+            }
+        };
+        let Ok(words) = qt::sit_out(&mut guest) else { return Ok(Next::Leave) };
+        guest.is_over();
+        if let (Some(lobby), true) = (&mut lobby, launch.is_some()) {
+            lobby.back(words.as_ref().map(|w| &w["link"]));
+        }
+        problem = match &words {
+            Some(words) if words["leave"] == true => return Ok(Next::Leave),
+            Some(words) => words["home"].as_str().unwrap_or_default().to_string(),
+            None => t!("{game} ended unexpectedly.", game = name),
+        };
+        if let Some(words) = words {
+            if let Some(used) = words["used"].as_str().filter(|u| !u.is_empty()) {
+                *qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()) = used.to_string();
+            }
+            library::now(words["scanned"] == true, words["scanning"] == true);
+        }
+        back = true;
     }
 }
 
@@ -247,10 +326,7 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     crash::watch(&dirs.cache);
     let from_home = std::env::var_os(FROM_HOME).is_some();
     let Some(rom) = rom else {
-        let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
-        let problem = std::env::var(PROBLEM).unwrap_or_default();
-        let chosen = if big_picture { qt.choose_at_home(&dirs, &problem, from_home) } else { qt.choose_in_window(&dirs, &problem) };
-        return Ok(chosen.map_or(Next::Leave, |rom| Next::Play(rom, true, qt.how)));
+        return at_home(big_picture, &dirs);
     };
     library::go_on(&dirs);
     // One from a server is fetched first, which needs the window to show how far that is.
@@ -282,7 +358,9 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         window = Some(qt);
     }
     // Before the window, so that a mistake does not flash up a black screen.
-    let system = match streamed.map_or_else(|| detect::detect(&rom), |id| Ok(detect::named(&id))) {
+    let agreed = netplay::play::Start::from_env()?;
+    let known = streamed.or(agreed.as_ref().map(|s| s.system.clone()).filter(|s| !s.is_empty()));
+    let system = match known.map_or_else(|| detect::detect(&rom), |id| Ok(detect::named(&id))) {
         Ok(system) => system,
         Err(e) if big_picture && !from_home => return Err(e),
         Err(e) => {
@@ -306,6 +384,8 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     match played {
         Ok(None) if from_home && !qt.closing => Ok(Next::Home(String::new())),
         Err(e) if from_home && !qt.closing => Ok(Next::Home(e)),
+        // The others are not to lose the connection: it goes back to the main screen first.
+        Ok(Some(_)) if agreed.is_some() && from_home => Ok(Next::Home(String::new())),
         // Opened during a game: the way back stays the same.
         Ok(Some(rom)) => Ok(Next::Play(rom, from_home, String::new())),
         next => next.map(|_| Next::Leave),
@@ -328,6 +408,15 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
     let key = settings::game_key(&system.id, rom);
     let file = rom.file_name().unwrap_or_default().to_string_lossy();
     let title = format!("{file}\n{}", system.name);
+    // In netplay everyone has the host's, and nothing is asked: the lobby saw to all that it needs.
+    let agreed = netplay::play::Start::from_env()?.map(|s| s.core).filter(|c| !c.is_empty());
+    if let Some(core) = agreed {
+        let core = cores::by_id(&core).ok_or_else(|| t!("no core available for {system}", system = system.name))?;
+        return match game::play(ui, core, rom, &system.id, dirs, None)? {
+            game::Outcome::Open(path) => Ok(Some(path)),
+            game::Outcome::Quit => Ok(None),
+        };
+    }
     'core: loop {
         let installed = cores::for_game(&settings, &system.id, &key, |c| !failed.contains(&c.id) && dirs.core_path(c).exists());
         let installed = its_core.filter(|_| state.is_some()).or(installed);

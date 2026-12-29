@@ -56,6 +56,10 @@ pub fn for_system(system: &str) -> &'static [CoreInfo] {
     }
 }
 
+pub fn by_id(id: &str) -> Option<&'static CoreInfo> {
+    gamechecker::systems::SYSTEMS.iter().find_map(|s| for_system(&s.id).iter().find(|c| c.id == id))
+}
+
 /// How a core reads discs through libretro's file system, so that they can be streamed
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Streams {
@@ -303,6 +307,13 @@ pub fn receive(mut response: ureq::http::Response<ureq::Body>, progress: &Progre
     }
 }
 
+/// What libretro says about the version of a core that is on its server now, see `netplay::versions`
+pub fn signature(core: &str) -> Result<Vec<u8>, String> {
+    let file = format!("{core}_libretro.so.sig");
+    let response = agent().get(format!("{}/{file}", server()?)).call().map_err(|e| format!("{file}: {e}"))?;
+    receive(response, &Progress::default(), 1 << 16)
+}
+
 /// Downloads, checks and installs a core. The file only appears under its name when complete.
 pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
     let server = server()?;
@@ -444,7 +455,7 @@ mod tests {
 
     #[test]
     fn bios_files() {
-        let system = std::env::temp_dir().join(format!("rfe-bios-{}", std::process::id()));
+        let system = std::env::temp_dir().join(format!("rfe-support-files-{}", std::process::id()));
         let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new(), manuals: PathBuf::new() };
         let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();

@@ -1525,6 +1525,11 @@ msgstr "download failed"
 
 #: src/game.rs
 #, fuzzy
+msgid "Not available in netplay."
+msgstr "Not available in netplay."
+
+#: src/game.rs
+#, fuzzy
 msgid "Games with hacks cannot be streamed."
 msgstr "Games with hacks cannot be streamed."
 
@@ -1573,7 +1578,7 @@ msgstr "unsupported file names in {file}"
 msgid "Not enough memory to patch this game: {n} MiB required"
 msgstr "Not enough memory to patch this game: {n} MiB required"
 
-#: src/hacks.rs
+#: src/hacks.rs src/netplay/parcel.rs
 #, fuzzy
 msgid "cannot read {file}"
 msgstr "cannot read {file}"
@@ -1619,6 +1624,11 @@ msgstr "Search"
 #, fuzzy
 msgid "Settings"
 msgstr "Settings"
+
+#: src/home.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs
+#, fuzzy
+msgid "Netplay"
+msgstr "Netplay"
 
 #: src/inspect.rs src/warm.rs
 #, fuzzy
@@ -1872,6 +1882,16 @@ msgstr "unknown option {option}"
 #, fuzzy
 msgid "only one game can be specified"
 msgstr "only one game can be specified"
+
+#: src/main.rs
+#, fuzzy
+msgid "cannot start {game}: {e}"
+msgstr "cannot start {game}: {e}"
+
+#: src/main.rs
+#, fuzzy
+msgid "{game} ended unexpectedly."
+msgstr "{game} ended unexpectedly."
 
 #: src/main.rs
 #, fuzzy
@@ -2287,6 +2307,236 @@ msgstr "Famicom 4-player adapter"
 msgid "6Player adapter"
 msgstr "6Player adapter"
 
+#: src/netplay/consoles.rs
+#, fuzzy
+msgid "The emulator ended."
+msgstr "The emulator ended."
+
+#: src/netplay/consoles.rs src/netplay/lobby.rs
+#, fuzzy
+msgid "At most {n} consoles"
+msgstr "At most {n} consoles"
+
+#: src/netplay/consoles.rs src/netplay/play.rs
+#, fuzzy
+msgid "{core} does not support wireless play."
+msgstr "{core} does not support wireless play."
+
+#: src/netplay/consoles.rs src/netplay/play.rs
+#, fuzzy
+msgid "{core} does not take that many players."
+msgstr "{core} does not take that many players."
+
+#: src/netplay/find.rs
+#, fuzzy
+msgid "Invalid address: {address}"
+msgstr "Invalid address: {address}"
+
+#: src/netplay/link.rs src/qt/netplay.rs
+#, fuzzy
+msgid "TCP/IP"
+msgstr "TCP/IP"
+
+#: src/netplay/link.rs src/qt/netplay.rs
+#, fuzzy
+msgid "UDP/IP"
+msgstr "UDP/IP"
+
+#: src/netplay/link.rs
+#, fuzzy
+msgid "Wi-Fi Direct"
+msgstr "Wi-Fi Direct"
+
+#: src/netplay/link.rs
+#, fuzzy
+msgid "Direct USB"
+msgstr "Direct USB"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Checking files: {part}%"
+msgstr "Checking files: {part}%"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Receiving files: {part}%"
+msgstr "Receiving files: {part}%"
+
+#: src/netplay/lobby.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core missing"
+msgstr "Emulator core missing"
+
+#: src/netplay/lobby.rs src/qt.cpp
+#, fuzzy
+msgid "Ready"
+msgstr "Ready"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Still in the last game"
+msgstr "Still in the last game"
+
+#: src/netplay/lobby.rs src/netplay/near.rs
+#, fuzzy
+msgid "Port {port}: {e}"
+msgstr "Port {port}: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Cannot join: {e}"
+msgstr "Cannot join: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Cannot join {host}: {e}"
+msgstr "Cannot join {host}: {e}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The lobby is locked."
+msgstr "The lobby is locked."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The lobby is full."
+msgstr "The lobby is full."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host has another version of ReallyFriendlyEmulator."
+msgstr "The host has another version of ReallyFriendlyEmulator."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The game has already started."
+msgstr "The game has already started."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host refused."
+msgstr "The host refused."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "no answer"
+msgstr "no answer"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The connection to {host} was lost."
+msgstr "The connection to {host} was lost."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Player"
+msgstr "Player"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{player} joined."
+msgstr "{player} joined."
+
+#: src/netplay/lobby.rs src/netplay/play.rs
+#, fuzzy
+msgid "{player} left."
+msgstr "{player} left."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host removed you from the lobby."
+msgstr "The host removed you from the lobby."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{host} closed the lobby."
+msgstr "{host} closed the lobby."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "{file} arrived damaged"
+msgstr "{file} arrived damaged"
+
+#: src/netplay/lobby.rs src/qt/netplay.rs
+#, fuzzy
+msgid "No game is selected."
+msgstr "No game is selected."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Nobody has joined yet."
+msgstr "Nobody has joined yet."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "Not ready: {players}"
+msgstr "Not ready: {players}"
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The game ended unexpectedly, and with it the connection."
+msgstr "The game ended unexpectedly, and with it the connection."
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "Auto"
+msgstr "Auto"
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "2.4 GHz"
+msgstr "2.4 GHz"
+
+#: src/netplay/near.rs
+#, fuzzy
+msgid "5 GHz"
+msgstr "5 GHz"
+
+#: src/netplay/parcel.rs
+#, fuzzy
+msgid "{file} is not in the folder of the game"
+msgstr "{file} is not in the folder of the game"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: {player}'s device or connection is too slow."
+msgstr "Only {speed} frames a second: {player}'s device or connection is too slow."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: this device is too slow."
+msgstr "Only {speed} frames a second: this device is too slow."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "Only {speed} frames a second: this device is too slow for {n} rollback frames."
+msgstr "Only {speed} frames a second: this device is too slow for {n} rollback frames."
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "{player} paused the game."
+msgstr "{player} paused the game."
+
+#: src/netplay/play.rs src/qt.rs
+#, fuzzy
+msgid "Waiting for {players}…"
+msgstr "Waiting for {players}…"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "different versions of the core"
+msgstr "different versions of the core"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "The emulators have drifted apart: {e}"
+msgstr "The emulators have drifted apart: {e}"
+
+#: src/netplay/play.rs
+#, fuzzy
+msgid "The emulators had drifted apart. All go on with the host's state."
+msgstr "The emulators had drifted apart. All go on with the host's state."
+
 #: src/partial.rs
 #, fuzzy
 msgid "cannot write to {folder}: {e}"
@@ -2342,12 +2592,12 @@ msgstr "Romhack Plaza: rate limit reached. Try again in a minute."
 msgid "Romhack Plaza: unexpected download address"
 msgstr "Romhack Plaza: unexpected download address"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/shader.rs
 #, fuzzy
 msgid "On"
 msgstr "On"
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt.cpp src/settings.rs src/shader.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/hacks.rs src/qt/home.rs src/qt/netplay.rs src/qt.cpp src/settings.rs src/shader.rs
 #, fuzzy
 msgid "Off"
 msgstr "Off"
@@ -2474,7 +2724,7 @@ msgstr "Indicators"
 msgid "Challenges, progress and leaderboard timers during play"
 msgstr "Challenges, progress and leaderboard timers during play"
 
-#: src/qt/achievements.rs src/qt/home.rs src/qt/pause.rs src/qt/saves.rs src/qt/servers.rs src/qt.cpp
+#: src/qt/achievements.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/saves.rs src/qt/servers.rs src/qt.cpp
 #, fuzzy
 msgid "Cancel"
 msgstr "Cancel"
@@ -2494,7 +2744,7 @@ msgstr "Signed in as {user}"
 msgid "Sign in to RetroAchievements"
 msgstr "Sign in to RetroAchievements"
 
-#: src/qt/achievements.rs src/qt/servers.rs
+#: src/qt/achievements.rs src/qt/home.rs src/qt/servers.rs
 #, fuzzy
 msgid "Username"
 msgstr "Username"
@@ -2534,7 +2784,7 @@ msgstr "Retrying every 30 seconds."
 msgid "RetroAchievements has no achievements for this file."
 msgstr "RetroAchievements has no achievements for this file."
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/servers.rs src/qt.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.rs
 #, fuzzy
 msgid "OK"
 msgstr "OK"
@@ -2794,12 +3044,12 @@ msgstr "Installed"
 msgid "Download"
 msgstr "Download"
 
-#: src/qt/game_page.rs src/qt/inspect.rs src/qt/servers.rs src/qt.rs
+#: src/qt/game_page.rs src/qt/inspect.rs src/qt/netplay.rs src/qt/servers.rs src/qt.rs
 #, fuzzy
 msgid "Downloading {name}"
 msgstr "Downloading {name}"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Download failed: {e}"
 msgstr "Download failed: {e}"
@@ -2814,7 +3064,7 @@ msgstr "{n} enabled"
 msgid "Next Value"
 msgstr "Next Value"
 
-#: src/qt/game_page.rs src/qt/pause.rs
+#: src/qt/game_page.rs src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Choose"
 msgstr "Choose"
@@ -3190,6 +3440,11 @@ msgstr "No games found."
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Netplay needs a game from a games folder."
+msgstr "Netplay needs a game from a games folder."
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Downloading: {part}%"
 msgstr "Downloading: {part}%"
 
@@ -3200,8 +3455,8 @@ msgstr "Downloading {n} games: {part}%"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "No games folders.<br>Press {button} to add one in the settings."
-msgstr "No games folders.<br>Press {button} to add one in the settings."
+msgid "No games folders.<br>Press {button} for settings to add one."
+msgstr "No games folders.<br>Press {button} for settings to add one."
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3242,6 +3497,11 @@ msgstr "Games folders, box art, scanning and the server cache"
 #, fuzzy
 msgid "Colours, sounds, pause menu"
 msgstr "Colours, sounds, pause menu"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Username and colour"
+msgstr "Username and colour"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3397,6 +3657,21 @@ msgstr "Not available to larger games. At most half of the cache"
 #, fuzzy
 msgid "Small game limit"
 msgstr "Small game limit"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Shown to other players, and in games that ask for a name"
+msgstr "Shown to other players, and in games that ask for a name"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Colour"
+msgstr "Colour"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Shown to other players. Select to restore the default."
+msgstr "Shown to other players. Select to restore the default."
 
 #: src/qt/home.rs
 #, fuzzy
@@ -3838,6 +4113,423 @@ msgstr "Exact match"
 msgid "Similar name"
 msgstr "Similar name"
 
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Local network, Tailscale or internet"
+msgstr "Local network, Tailscale or internet"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Same, usually with less delay"
+msgstr "Same, usually with less delay"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "No router needed. Wi-Fi leaves its current network."
+msgstr "No router needed. Wi-Fi leaves its current network."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Cable to an Android device"
+msgstr "Cable to an Android device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Host"
+msgstr "Host"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Others join this device"
+msgstr "Others join this device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Join"
+msgstr "Join"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Join another device"
+msgstr "Join another device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Username: {name}"
+msgstr "Username: {name}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connection"
+msgstr "Connection"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Band"
+msgstr "Band"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not every device can host on 5 GHz"
+msgstr "Not every device can host on 5 GHz"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Start Hosting"
+msgstr "Start Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Starting…"
+msgstr "Starting…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting ({connection}). Select a game."
+msgstr "Hosting ({connection}). Select a game."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connect an Android device with a USB cable, and open ReallyFriendlyEmulator on both."
+msgstr "Connect an Android device with a USB cable, and open ReallyFriendlyEmulator on both."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Searching for lobbies…"
+msgstr "Searching for lobbies…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "No lobbies found."
+msgstr "No lobbies found."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Broadcast on LAN"
+msgstr "Broadcast on LAN"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Off: others must enter this device's address"
+msgstr "Off: others must enter this device's address"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Port {port}"
+msgstr "Port {port}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting on port {port}. Select a game."
+msgstr "Hosting on port {port}. Select a game."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Direct IP..."
+msgstr "Direct IP..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Enter the host's address"
+msgstr "Enter the host's address"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Rescan Local Area Network..."
+msgstr "Rescan Local Area Network..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Tailscale devices too"
+msgstr "Tailscale devices too"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "no game selected"
+msgstr "no game selected"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "{n} player"
+msgid_plural "{n} players"
+msgstr[0] "{n} player"
+msgstr[1] "{n} players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "another version of ReallyFriendlyEmulator"
+msgstr "another version of ReallyFriendlyEmulator"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Direct IP"
+msgstr "Direct IP"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Address or name of the host, with :port if not 5893"
+msgstr "Address or name of the host, with :port if not 5893"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not an address."
+msgstr "Not an address."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting..."
+msgstr "Hosting..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lobby..."
+msgstr "Lobby..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting: {players}"
+msgstr "Hosting: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lobby: {players}"
+msgstr "Lobby: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Netplay needs the whole game: disc streaming is not available."
+msgstr "Netplay needs the whole game: disc streaming is not available."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "The game is not downloaded."
+msgstr "The game is not downloaded."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator versions differ. The latest is {user}'s: {core} {version}"
+msgstr "Emulator versions differ. The latest is {user}'s: {core} {version}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator versions differ: {core}"
+msgstr "Emulator versions differ: {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Should update: {players}"
+msgstr "Should update: {players}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Download {core}"
+msgstr "Download {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core of the host. Needs internet access."
+msgstr "Emulator core of the host. Needs internet access."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Emulator core of the host"
+msgstr "Emulator core of the host"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Update {core}"
+msgstr "Update {core}"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Newest version from libretro"
+msgstr "Newest version from libretro"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Leave Lobby"
+msgstr "Leave Lobby"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select a Game"
+msgstr "Select a Game"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "From the main screen"
+msgstr "From the main screen"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Stop Hosting"
+msgstr "Stop Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Disconnects all players"
+msgstr "Disconnects all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lockstep"
+msgstr "Lockstep"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Protocol"
+msgstr "Protocol"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Each device runs its own console"
+msgstr "Each device runs its own console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Every device runs all consoles"
+msgstr "Every device runs all consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Every device runs the same console"
+msgstr "Every device runs the same console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Consoles"
+msgstr "Consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Per player"
+msgstr "Per player"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Needs a fast device"
+msgstr "Needs a fast device"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Number of emulated consoles"
+msgstr "Number of emulated consoles"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lockstep only"
+msgstr "Lockstep only"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Only with one console"
+msgstr "Only with one console"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hides delay by predicting input. Needs a fast device."
+msgstr "Hides delay by predicting input. Needs a fast device."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Not supported by this core"
+msgstr "Not supported by this core"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Rollback frames"
+msgstr "Rollback frames"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Auto ({n})"
+msgstr "Auto ({n})"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Delay frames"
+msgstr "Delay frames"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Input delay for all players"
+msgstr "Input delay for all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Proceed"
+msgstr "Proceed"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Start for all players"
+msgstr "Start for all players"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Lock Lobby"
+msgstr "Lock Lobby"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Nobody else can join"
+msgstr "Nobody else can join"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Kick..."
+msgstr "Kick..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Remove a player"
+msgstr "Remove a player"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select Another Game"
+msgstr "Select Another Game"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connecting…"
+msgstr "Connecting…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Connecting to {host}…"
+msgstr "Connecting to {host}…"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Port {port}. No game is selected."
+msgstr "Port {port}. No game is selected."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Waiting for host to start..."
+msgstr "Waiting for host to start..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "{n} ms"
+msgstr "{n} ms"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Hosting"
+msgstr "Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Update"
+msgstr "Update"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "They cannot join again until hosting stops."
+msgstr "They cannot join again until hosting stops."
+
 #: src/qt/pause.rs
 #, fuzzy
 msgid "Resume"
@@ -3978,6 +4670,11 @@ msgstr "Exit the game?"
 #, fuzzy
 msgid "Unsaved progress will be lost."
 msgstr "Unsaved progress will be lost."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "All other players left."
+msgstr "All other players left."
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -4730,6 +5427,11 @@ msgstr "Add &Server…"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "&Netplay…"
+msgstr "&Netplay…"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "&Rescan"
 msgstr "&Rescan"
 
@@ -5051,6 +5753,11 @@ msgstr "Start Game"
 msgid "Not used"
 msgstr "Not used"
 
+#: src/qt.cpp
+#, fuzzy
+msgid "Not ready"
+msgstr "Not ready"
+
 #: src/qt.rs
 #, fuzzy
 msgid "cannot use the OpenGL context"
@@ -5123,6 +5830,11 @@ msgstr "Press a button"
 
 #: src/qt.rs
 #, fuzzy
+msgid "The game starts in {n}…"
+msgstr "The game starts in {n}…"
+
+#: src/qt.rs
+#, fuzzy
 msgid "Press any button to join. {back}: back to the game."
 msgstr "Press any button to join. {back}: back to the game."
 
@@ -5160,6 +5872,11 @@ msgstr "Wireless "
 #, fuzzy
 msgid "Built in "
 msgstr "Built in "
+
+#: src/qt.rs
+#, fuzzy
+msgid "ready"
+msgstr "ready"
 
 #: src/qt.rs
 #, fuzzy

@@ -1,0 +1,793 @@
+//! Keeps several devices in step. Each emulates the whole machine, and needs what everyone does in a step (their
+//! `Turn`) to be right about it.
+//!
+//! Step s runs once everybody's turns up to s - `rollback` are here. What is still missing is guessed: that they hold
+//! what they last held. When a turn shows that a guess was wrong, the machine goes back to before that step and runs
+//! again from there. With a rollback of 0 nothing is ever guessed.
+//!
+//! What a player does now counts `delay` steps later, which gives it time to get to the others.
+//!
+//! Events of step s have their effect in step s + `rollback`: by then they are known, and never undone. For some steps
+//! after a reset or a changed option nothing is guessed: cores may count down something then that is not in their states.
+//!
+//! Turns are only taken in their order. Those that a peer has not acknowledged are sent again and again, so a lost
+//! datagram does no harm.
+use super::wire::{Event, Message, Pad, Part, Reader, Turn, ACK, DATAGRAM, SLOT_COUNT};
+use std::collections::{BTreeMap, VecDeque};
+
+pub const MOST_ROLLBACK: u64 = 30;
+pub const MOST_DELAY: u64 = 16;
+/// So often the devices compare what has become of their machines.
+pub const COMPARED: u64 = 60;
+pub const HOST: u8 = 0;
+/// So many steps after a reset are not guessed.
+const CALM: u64 = 15;
+
+/// What is kept in step
+pub trait Machine {
+    fn save(&mut self) -> Result<Vec<u8>, String>;
+    fn load(&mut self, state: &[u8]) -> Result<(), String>;
+    /// `seen`: false if it only catches up, and picture and sound are not wanted
+    fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool);
+    /// The same on all devices if the machines are the same
+    fn hash(&mut self) -> u64;
+    /// A reset, or an option that was changed. Before the step in which it counts, and again if that is run again
+    fn happen(&mut self, event: &Event);
+    /// Some cores go on in a slightly different way once they have been given a state, but always in the same. If this is
+    /// one, that is done before every step on all devices, or those that went back would differ from the others.
+    fn settles(&self) -> bool {
+        false
+    }
+}
+
+/// Of a client, from some step on
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Standing {
+    from: u64,
+    slots: u64,
+    paused: bool,
+    here: bool,
+}
+
+struct Client {
+    id: u8,
+    /// Their turns, without gaps. The first is that of step `first`.
+    turns: VecDeque<Turn>,
+    first: u64,
+    /// By steps, the first of which goes for everything before, too
+    standings: Vec<Standing>,
+    /// The last pads that are known, for guessing
+    held: Vec<(u8, Pad)>,
+}
+
+impl Client {
+    fn new(id: u8, slots: u64, after: u64) -> Client {
+        Client { id, turns: VecDeque::new(), first: after + 1, standings: vec![Standing { from: 0, slots, paused: false, here: true }], held: Vec::new() }
+    }
+
+    /// The last step whose turn is here
+    fn last(&self) -> u64 {
+        self.first + self.turns.len() as u64 - 1
+    }
+
+    fn turn(&self, step: u64) -> Option<&Turn> {
+        self.turns.get(step.checked_sub(self.first)? as usize)
+    }
+
+    fn at(&self, step: u64) -> Standing {
+        *self.standings.iter().rev().find(|s| s.from <= step).unwrap_or(&self.standings[0])
+    }
+
+    /// From when on they are not there any more
+    fn gone_from(&self) -> Option<u64> {
+        self.standings.last().filter(|s| !s.here).map(|s| s.from)
+    }
+
+    /// Up to where nothing is missing from them. After they left, nothing ever is.
+    fn known(&self) -> u64 {
+        if self.gone_from().is_some_and(|from| self.last() + 1 >= from) { u64::MAX } else { self.last() }
+    }
+
+    /// Err: it is not a turn that they could have.
+    fn add(&mut self, turn: Turn, rollback: u64) -> Result<(), String> {
+        let step = self.last() + 1;
+        let mut now = *self.standings.last().expect("there is always one");
+        for e in &turn.events {
+            match e {
+                Event::Claim(slots) => now.slots = *slots,
+                Event::Pause(on) => now.paused = *on,
+                Event::Leave => now.here = false,
+                _ => continue,
+            }
+            now.from = step + rollback;
+            self.standings.retain(|s| s.from != now.from);
+            self.standings.push(now);
+        }
+        let slots = turn.pads.iter().fold(0u64, |all, p| all | 1 << p.0);
+        if slots != self.at(step).slots {
+            return Err(format!("client {}: slots {slots:x} in step {step}, not {:x}", self.id, self.at(step).slots));
+        }
+        self.held.clone_from(&turn.pads);
+        self.turns.push_back(turn);
+        Ok(())
+    }
+}
+
+/// For one of the others: all of them for the host, only the host for the rest
+struct Peer {
+    id: u8,
+    /// Up to which step they have each client's turns
+    has: BTreeMap<u8, u64>,
+    /// By how many steps they are ahead of what they have of us, as they said last
+    ahead: i32,
+    /// Step up to which everything was sent once: over a stream that is enough.
+    sent: BTreeMap<u8, u64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Tick {
+    /// A step was run.
+    Ran,
+    /// So was a step, but the game is paused.
+    Paused,
+    /// Turns of these clients are missing.
+    Waiting(Vec<u8>),
+}
+
+pub struct Session {
+    pub me: u8,
+    pub epoch: u32,
+    rollback: u64,
+    delay: u64,
+    /// Nothing gets lost on the way.
+    reliable: bool,
+    clients: Vec<Client>,
+    peers: Vec<Peer>,
+    /// The last step that was run
+    now: u64,
+    /// What the machine was before a step that was run with guesses, and what it got
+    before: BTreeMap<u64, (Vec<u8>, [Pad; SLOT_COUNT])>,
+    /// The first step that was run with a wrong guess
+    wrong: Option<u64>,
+    /// Up to this step nothing is guessed.
+    calm: u64,
+    /// For the next turn
+    events: Vec<Event>,
+    /// Ours, and what others said theirs is
+    hashes: BTreeMap<u64, u64>,
+    heard: Vec<(u8, u64, u64)>,
+    /// The machine differs from this client's since a step.
+    pub drifted: Option<(u8, u64)>,
+    /// How often it was the same as theirs
+    pub agreed: u64,
+    /// How many steps were run again so far
+    pub again: u64,
+}
+
+impl Session {
+    /// `clients`: everybody's numbers and slots, the same on all devices. The next step is the one after `after`.
+    pub fn new(me: u8, clients: &[(u8, u64)], (rollback, delay): (u64, u64), reliable: bool, (epoch, after): (u32, u64)) -> Session {
+        let mut all: Vec<Client> = clients.iter().map(|c| Client::new(c.0, c.1, after)).collect();
+        // The order counts where slots are shared.
+        all.sort_by_key(|c| c.id);
+        let has: BTreeMap<u8, u64> = all.iter().map(|c| (c.id, after)).collect();
+        let peers = all.iter().filter(|c| c.id != me && (me == HOST || c.id == HOST)).map(|c| Peer { id: c.id, has: has.clone(), ahead: 0, sent: has.clone() }).collect();
+        Session {
+            me, epoch, rollback: rollback.min(MOST_ROLLBACK), delay: delay.min(MOST_DELAY), reliable, clients: all, peers, now: after, before: BTreeMap::new(), wrong: None, calm: 0,
+            events: Vec::new(), hashes: BTreeMap::new(), heard: Vec::new(), drifted: None, agreed: 0, again: 0,
+        }
+    }
+
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Up to this step everything is known.
+    pub fn confirmed(&self) -> u64 {
+        self.clients.iter().map(Client::known).min().unwrap_or(u64::MAX)
+    }
+
+    /// For everybody, as soon as it can be
+    pub fn say(&mut self, event: Event) {
+        self.events.push(event);
+    }
+
+    /// The slots that are ours in the turn that is next
+    pub fn slots(&self) -> u64 {
+        let own = self.own();
+        own.at(own.last() + 1).slots
+    }
+
+    fn own(&self) -> &Client {
+        self.clients.iter().find(|c| c.id == self.me).expect("one of them is this device")
+    }
+
+    /// Runs the next step if it can. `pad`: what is done here now, in each slot
+    pub fn tick(&mut self, machine: &mut impl Machine, pad: impl Fn(u8) -> Pad) -> Result<Tick, String> {
+        let (step, rollback) = (self.now + 1, self.rollback);
+        // Once for each step, even if that has to wait then
+        let blank = self.now == self.own().last();
+        while self.own().last() < step + self.delay {
+            let slots = self.slots();
+            // At the very start nothing can have been done for the steps that the delay skips.
+            let early = blank && self.own().last() + 1 < step + self.delay;
+            let pads = (0..SLOT_COUNT as u8).filter(|s| slots >> s & 1 != 0).map(|s| (s, if early { Pad::default() } else { pad(s) })).collect();
+            let mut turn = Turn { events: std::mem::take(&mut self.events), pads };
+            // With no rollback a claim counts at once, also for this turn.
+            if let Some(Event::Claim(slots)) = turn.events.iter().rev().find(|e| matches!(e, Event::Claim(_))).filter(|_| rollback == 0) {
+                turn.pads = (0..SLOT_COUNT as u8).filter(|s| slots >> s & 1 != 0).map(|s| (s, pad(s))).collect();
+            }
+            let me = self.me;
+            self.clients.iter_mut().find(|c| c.id == me).expect("this device").add(turn, rollback)?;
+        }
+        self.put_right(machine)?;
+        let confirmed = self.confirmed();
+        if step <= confirmed.saturating_add(rollback) && self.changes(step).next().is_some() {
+            self.calm = step + CALM;
+        }
+        let guesses = if step <= self.calm { 0 } else { rollback };
+        if step > confirmed.saturating_add(guesses) {
+            let missing = self.clients.iter().filter(|c| step > c.known().saturating_add(guesses)).map(|c| c.id).collect();
+            return Ok(Tick::Waiting(missing));
+        }
+        let paused = self.run(machine, step, true)?;
+        self.now = step;
+        self.compare(machine)?;
+        self.forget();
+        Ok(if paused { Tick::Paused } else { Tick::Ran })
+    }
+
+    /// Goes back if a guess was wrong.
+    fn put_right(&mut self, machine: &mut impl Machine) -> Result<(), String> {
+        let Some(from) = self.wrong.take() else { return Ok(()) };
+        let state = self.before.get(&from).ok_or("the state to go back to is missing")?;
+        machine.load(&state.0)?;
+        for step in from..=self.now {
+            self.run(machine, step, false)?;
+            self.again += 1;
+        }
+        self.compare(machine)
+    }
+
+    /// Whether it was paused
+    fn run(&mut self, machine: &mut impl Machine, step: u64, seen: bool) -> Result<bool, String> {
+        let pads = self.pads(step);
+        let guessed = step > self.confirmed();
+        let settles = self.rollback > 0 && machine.settles();
+        self.before.remove(&step);
+        if guessed || settles {
+            let state = machine.save()?;
+            if settles {
+                machine.load(&state)?;
+            }
+            if guessed {
+                self.before.insert(step, (state, pads));
+            }
+        }
+        for e in self.changes(step) {
+            machine.happen(e);
+        }
+        let paused = self.clients.iter().any(|c| c.at(step).paused && c.at(step).here);
+        if !paused {
+            machine.run(&pads, seen);
+        }
+        Ok(paused)
+    }
+
+    /// What happens to the machine right before this step
+    fn changes(&self, step: u64) -> impl Iterator<Item = &Event> {
+        let turns = step.checked_sub(self.rollback).into_iter().flat_map(|s| self.clients.iter().filter_map(move |c| c.turn(s)));
+        turns.flat_map(|t| &t.events).filter(|e| matches!(e, Event::Reset | Event::Option(..)))
+    }
+
+    /// What is in each slot in this step, as far as it is known
+    fn pads(&self, step: u64) -> [Pad; SLOT_COUNT] {
+        let mut all = [Pad::default(); SLOT_COUNT];
+        for c in &self.clients {
+            let standing = c.at(step);
+            if !standing.here {
+                continue;
+            }
+            for (slot, pad) in c.turn(step).map_or(&c.held, |t| &t.pads).iter().filter(|p| standing.slots >> p.0 & 1 != 0) {
+                // A mouse is not guessed to go on.
+                let mut pad = *pad;
+                if c.turn(step).is_none() {
+                    pad.point.moved = (0, 0);
+                }
+                all[*slot as usize] = all[*slot as usize].with(&pad);
+            }
+        }
+        all
+    }
+
+    /// Every now and then: is the machine still what the others' are?
+    fn compare(&mut self, machine: &mut impl Machine) -> Result<(), String> {
+        // Only what is certain; the machine is one step after what was saved before the next.
+        let (confirmed, now) = (self.confirmed().min(self.now), self.now);
+        let due = confirmed / COMPARED * COMPARED;
+        if due > 0 && !self.hashes.contains_key(&due) && self.hashes.last_key_value().is_none_or(|h| *h.0 < due) {
+            let hash = if due == now {
+                Some(machine.hash())
+            } else if let Some(state) = self.before.get(&(due + 1)).map(|b| b.0.clone()) {
+                let present = machine.save()?;
+                machine.load(&state)?;
+                let hash = machine.hash();
+                machine.load(&present)?;
+                Some(hash)
+            } else {
+                None
+            };
+            if let Some(hash) = hash {
+                self.hashes.insert(due, hash);
+                self.events.push(Event::Hash(due, hash));
+            }
+        }
+        while self.hashes.len() > 8 {
+            self.hashes.pop_first();
+        }
+        let hashes = &self.hashes;
+        let (mut drifted, mut agreed) = (None, 0);
+        self.heard.retain(|(client, step, hash)| match hashes.get(step) {
+            Some(own) => {
+                if own != hash {
+                    drifted = drifted.or(Some((*client, *step)));
+                } else {
+                    agreed += 1;
+                }
+                false
+            }
+            // Not there yet, or too old
+            None => hashes.last_key_value().is_none_or(|h| h.0 < step),
+        });
+        self.agreed += agreed;
+        self.drifted = self.drifted.or(drifted);
+        Ok(())
+    }
+
+    /// What nobody needs any more
+    fn forget(&mut self) {
+        let confirmed = self.confirmed();
+        // The state before `confirmed + 1` may still be wanted for `compare`.
+        let keep = (confirmed.min(self.now) / COMPARED * COMPARED + 1).min(confirmed.saturating_add(1));
+        let compared = self.hashes.last_key_value().is_some_and(|h| h.0 + 1 >= keep);
+        self.before.retain(|step, _| *step > confirmed || (*step == keep && !compared));
+        let done = self.now.min(confirmed).saturating_sub(self.rollback);
+        for c in &mut self.clients {
+            // Only the host passes on what is not its own.
+            let sent_on = self.me == HOST || c.id == self.me;
+            let has = self.peers.iter().filter(|p| sent_on && p.id != c.id).filter_map(|p| p.has.get(&c.id)).min().copied().unwrap_or(u64::MAX);
+            while c.first < has.min(done) && c.turns.len() > 1 {
+                c.turns.pop_front();
+                c.first += 1;
+            }
+            while c.standings.len() > 1 && c.standings[1].from <= done {
+                c.standings.remove(0);
+            }
+        }
+    }
+
+    /// Something that came from a peer. Whatever is not from this epoch is left alone. Err: they do not keep to the rules.
+    pub fn receive(&mut self, peer: u8, m: &Message) -> Result<(), String> {
+        if m.epoch != self.epoch || !self.peers.iter().any(|p| p.id == peer) {
+            return Ok(());
+        }
+        if m.step == 0 {
+            for part in m.parts.iter().filter(|p| p.kind == ACK) {
+                self.acknowledged(peer, &part.data).ok_or("bad acknowledgement")?;
+            }
+            return Ok(());
+        }
+        for (from, turn) in Turn::read(&m.parts).ok_or("bad turn")? {
+            // Only the host speaks for others.
+            if from == self.me || self.me == HOST && from != peer {
+                return Err(format!("client {peer} spoke for client {from}"));
+            }
+            if self.me == HOST && turn.events.contains(&Event::Leave) {
+                return Err(format!("client {peer} left by itself"));
+            }
+            self.take(from, m.step, turn)?;
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, from: u8, step: u64, turn: Turn) -> Result<(), String> {
+        let (now, rollback) = (self.now, self.rollback);
+        let Some(client) = self.clients.iter_mut().find(|c| c.id == from) else { return Ok(()) };
+        // Again, or after a gap, which will be filled; or they have been given up.
+        if step != client.last() + 1 || client.known() == u64::MAX {
+            return Ok(());
+        }
+        // Nobody can be that far ahead.
+        if step > now + 2 * (MOST_ROLLBACK + MOST_DELAY) + 2 {
+            return Ok(());
+        }
+        self.heard.extend(turn.events.iter().filter_map(|e| if let Event::Hash(step, hash) = e { Some((from, *step, *hash)) } else { None }));
+        client.add(turn, rollback)?;
+        // Everything that was guessed from here on may be wrong, as guesses go by what was last known.
+        if step <= now && self.wrong.is_none_or(|w| w > step) {
+            let used = |s: u64| self.before.get(&s).map(|b| b.1);
+            self.wrong = (step..=now).find(|s| used(*s).is_some_and(|u| u != self.pads(*s))).map_or(self.wrong, |s| Some(self.wrong.map_or(s, |w| w.min(s))));
+        }
+        Ok(())
+    }
+
+    /// For the host: this client's connection is gone. The host ends their part for them, so that all of the others see the
+    /// same.
+    pub fn drop_client(&mut self, id: u8) -> Result<(), String> {
+        self.peers.retain(|p| p.id != id);
+        let rollback = self.rollback;
+        let Some(client) = self.clients.iter().find(|c| c.id == id).filter(|c| c.gone_from().is_none()) else { return Ok(()) };
+        let first = client.last() + 1;
+        for step in first..first + rollback.max(1) {
+            let client = self.clients.iter().find(|c| c.id == id).expect("it was just there");
+            let slots = client.at(step).slots;
+            let pads = (0..SLOT_COUNT as u8).filter(|s| slots >> s & 1 != 0).map(|s| (s, Pad::default())).collect();
+            self.take(id, step, Turn { events: if step == first { vec![Event::Leave] } else { Vec::new() }, pads })?;
+        }
+        Ok(())
+    }
+
+    /// Everybody who is still there, and their slots
+    pub fn seats(&self) -> Vec<(u8, u64)> {
+        self.clients.iter().filter(|c| c.gone_from().is_none()).map(|c| (c.id, c.at(c.last() + 1).slots)).collect()
+    }
+
+    /// Who paused the game, in the last step that was run
+    pub fn paused_by(&self) -> Option<u8> {
+        self.clients.iter().find(|c| c.at(self.now).paused && c.at(self.now).here).map(|c| c.id)
+    }
+
+    /// Who is still there
+    pub fn present(&self) -> Vec<u8> {
+        self.clients.iter().filter(|c| c.gone_from().is_none()).map(|c| c.id).collect()
+    }
+
+    fn acknowledged(&mut self, peer: u8, data: &[u8]) -> Option<()> {
+        let mut r = Reader(data);
+        let peer = self.peers.iter_mut().find(|p| p.id == peer)?;
+        let ahead = r.i16()? as i32;
+        while !r.0.is_empty() {
+            let (id, step) = (r.u8()?, r.u48()?);
+            // Only what was sent to them
+            let last = self.clients.iter().find(|c| c.id == id)?.last();
+            let has = peer.has.get_mut(&id)?;
+            *has = step.min(last).max(*has);
+        }
+        peer.ahead = ahead;
+        Some(())
+    }
+
+    /// By how many steps this device is ahead of the others. It should run a little slower while that is more than about one.
+    pub fn lead(&self) -> f64 {
+        self.peers.iter().map(|p| (self.ahead_of(p.id) - p.ahead) as f64 / 2.0).fold(f64::NEG_INFINITY, f64::max).max(-99.0)
+    }
+
+    /// As far as is known here: their turns come `delay` steps early.
+    fn ahead_of(&self, id: u8) -> i32 {
+        let last = self.clients.iter().find(|c| c.id == id).map_or(0, Client::last);
+        (self.now as i64 + self.delay as i64 - last as i64).clamp(-999, 999) as i32
+    }
+
+    /// What is to be sent now, and to whom: what they do not have yet, and what is here. Best after each `tick`, and some
+    /// times a second while waiting
+    pub fn send(&mut self) -> Vec<(u8, Message)> {
+        let mut out = Vec::new();
+        for i in 0..self.peers.len() {
+            let peer = &self.peers[i];
+            let to = peer.id;
+            let mut data = (self.ahead_of(to) as i16).to_le_bytes().to_vec();
+            for c in self.clients.iter().filter(|c| c.id != self.me && (self.me != HOST || c.id == to)) {
+                data.push(c.id);
+                data.extend(&c.last().to_le_bytes()[..6]);
+            }
+            out.push((to, Message { epoch: self.epoch, step: 0, parts: vec![Part { kind: ACK, data }] }));
+            let theirs: Vec<(&Client, u64)> = self.clients.iter().filter(|c| c.id != to && (self.me == HOST || c.id == self.me))
+                .map(|c| (c, if self.reliable { peer.sent[&c.id] } else { peer.has[&c.id] })).collect();
+            let first = theirs.iter().map(|t| t.1 + 1).min().unwrap_or(1);
+            let last = theirs.iter().map(|t| t.0.last()).max().unwrap_or(0);
+            let mut size = 0;
+            for step in first..=last {
+                let parts: Vec<Part> = theirs.iter().filter(|t| step > t.1).filter_map(|t| Some(t.0.turn(step)?.parts(t.0.id))).flatten().collect();
+                size += parts.iter().map(|p| p.data.len() + 3).sum::<usize>() + 17;
+                // The rest once they have these: what comes after a gap is of no use.
+                if !self.reliable && size > 4 * DATAGRAM {
+                    break;
+                }
+                if !parts.is_empty() {
+                    out.push((to, Message { epoch: self.epoch, step, parts }));
+                }
+            }
+            if self.reliable {
+                let sent: Vec<(u8, u64)> = theirs.iter().map(|t| (t.0.id, t.0.last())).collect();
+                self.peers[i].sent.extend(sent);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine that remembers everything it was given
+    #[derive(Default, Clone)]
+    struct Toy {
+        state: u64,
+        steps: u64,
+        /// What was seen, for the player
+        seen: u64,
+        saves: u64,
+        fault: Option<u64>,
+        /// Counts, but is not in the state, as in Genesis Plus GX: each load forgets it.
+        hidden: Option<u64>,
+        /// Steps after a reset in which it does something else, which are not in the state either
+        dead: u64,
+    }
+
+    impl Machine for Toy {
+        fn save(&mut self) -> Result<Vec<u8>, String> {
+            self.saves += 1;
+            Ok([self.state.to_le_bytes(), self.steps.to_le_bytes()].concat())
+        }
+
+        fn load(&mut self, state: &[u8]) -> Result<(), String> {
+            let mut r = Reader(state);
+            (self.state, self.steps) = (r.u64().unwrap(), r.u64().unwrap());
+            self.hidden = self.hidden.map(|_| 0);
+            Ok(())
+        }
+
+        fn settles(&self) -> bool {
+            self.hidden.is_some()
+        }
+
+        fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool) {
+            if self.dead > 0 {
+                self.dead -= 1;
+                self.state = self.state.wrapping_add(self.dead);
+            }
+            for (i, p) in pads.iter().enumerate() {
+                let n = p.buttons as u64 ^ (p.sticks[0] as u64) << 16 ^ (i as u64) << 40;
+                self.state = (self.state ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23);
+            }
+            self.steps += 1;
+            if let Some(hidden) = &mut self.hidden {
+                *hidden += 1;
+                self.state ^= *hidden;
+            }
+            self.seen += seen as u64;
+            if self.fault == Some(self.steps) {
+                self.state ^= 1;
+            }
+        }
+
+        fn hash(&mut self) -> u64 {
+            self.state
+        }
+
+        fn happen(&mut self, event: &Event) {
+            if *event == Event::Reset {
+                (self.state, self.dead) = (1, 2);
+            }
+        }
+    }
+
+    struct Chance(u64);
+
+    impl Chance {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % below
+        }
+    }
+
+    /// Devices, and a network between them that delays, loses, repeats and reorders
+    struct Net {
+        all: Vec<(Session, Toy)>,
+        chance: Chance,
+        way: Vec<(u64, u8, u8, Message)>,
+        time: u64,
+        /// Up to so long, and one of so many is lost (0: none)
+        latency: u64,
+        loss: u64,
+        reliable: bool,
+        cut: Vec<u8>,
+        /// Presses for each device, by step
+        done: Vec<u64>,
+    }
+
+    impl Net {
+        fn new(slots: &[u64], settings: (u64, u64), latency: u64, loss: u64, seed: u64) -> Net {
+            let clients: Vec<(u8, u64)> = slots.iter().enumerate().map(|(i, s)| (i as u8, *s)).collect();
+            let reliable = loss == 0;
+            let all = clients.iter().map(|c| (Session::new(c.0, &clients, settings, reliable, (5, 0)), Toy::default())).collect();
+            Net { all, chance: Chance(seed), way: Vec::new(), time: 0, latency, loss, reliable, cut: Vec::new(), done: vec![0; slots.len()] }
+        }
+
+        fn round(&mut self) {
+            self.time += 1;
+            let mut due = Vec::new();
+            self.way.retain(|m| {
+                let now = m.0 <= self.time;
+                if now {
+                    due.push((m.1, m.2, m.3.clone()));
+                }
+                !now
+            });
+            for (from, to, m) in due {
+                if !self.cut.contains(&from) && !self.cut.contains(&to) {
+                    self.all[to as usize].0.receive(from, &m).unwrap();
+                }
+            }
+            for i in 0..self.all.len() {
+                // Not all at the same speed
+                if self.cut.contains(&(i as u8)) || self.chance.next(10) == 0 {
+                    continue;
+                }
+                let press = self.chance.next(4) as u16 * (self.chance.next(3) == 0) as u16;
+                let (s, m) = &mut self.all[i];
+                if !matches!(s.tick(m, |slot| Pad { buttons: press << slot % 8, sticks: [press as i16, 0, 0, 0], ..Pad::default() }).unwrap(), Tick::Waiting(_)) {
+                    self.done[i] += 1;
+                }
+                for (to, m) in self.all[i].0.send() {
+                    if self.loss > 0 && self.chance.next(self.loss) == 0 {
+                        continue;
+                    }
+                    // What is reliable also keeps its order.
+                    let wait = if self.reliable { self.latency } else { 1 + self.chance.next(self.latency.max(1)) };
+                    if !self.reliable && self.chance.next(10) == 0 {
+                        self.way.push((self.time + wait + 3, i as u8, to, m.clone()));
+                    }
+                    let medium = super::super::wire::Medium::Udp { key: 1 };
+                    let data = m.encode(medium).unwrap();
+                    assert!(data.len() <= DATAGRAM);
+                    self.way.push((self.time + wait, i as u8, to, Message::decode(&data, medium).unwrap().unwrap().0));
+                }
+            }
+        }
+
+        /// Until everybody that is there has got so far
+        fn until(&mut self, step: u64) {
+            for _ in 0..step * 60 + 5000 {
+                if (0..self.all.len()).filter(|i| !self.cut.contains(&(*i as u8))).all(|i| self.all[i].0.now() >= step) {
+                    return;
+                }
+                self.round();
+            }
+            panic!("stuck at {:?}", self.all.iter().map(|a| (a.0.now(), a.0.confirmed())).collect::<Vec<_>>());
+        }
+
+        /// The hashes of all that are there, up to the last that all have
+        fn same(&self) -> bool {
+            let here: Vec<&Session> = self.all.iter().map(|a| &a.0).filter(|s| !self.cut.contains(&s.me)).collect();
+            let common: Vec<u64> = here[0].hashes.keys().copied().filter(|k| here.iter().all(|s| s.hashes.contains_key(k))).collect();
+            assert!(!common.is_empty());
+            common.iter().all(|k| here.iter().all(|s| s.hashes[k] == here[0].hashes[k]))
+        }
+    }
+
+    #[test]
+    fn all_stay_the_same() {
+        for (rollback, delay) in [(0, 0), (0, 2), (1, 0), (4, 2), (8, 0), (30, 16)] {
+            for (latency, loss) in [(1, 0), (6, 0), (4, 5), (12, 3)] {
+                for slots in [&[1, 2][..], &[1, 2, 0, 1 << 40 | 2], &[0, 1, 1]] {
+                    let mut net = Net::new(slots, (rollback, delay), latency, loss, 7 + rollback * 31 + latency);
+                    net.until(400);
+                    let what = format!("rollback {rollback}, delay {delay}, latency {latency}, loss {loss}, {slots:?}");
+                    assert!(net.same(), "{what}");
+                    assert!(net.all.iter().all(|a| a.0.drifted.is_none()), "{what}");
+                    for (s, toy) in &net.all {
+                        // The player saw each step once, and nothing is kept for good.
+                        assert_eq!((toy.seen, toy.steps), (s.now(), s.now()), "{what}");
+                        assert!(rollback > 0 || toy.saves == 0 && s.again == 0, "{what}");
+                        assert!(s.before.len() <= rollback as usize + 2 && s.clients.iter().all(|c| c.turns.len() < 200), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rolls_back_where_it_has_to() {
+        let mut net = Net::new(&[1, 2], (8, 0), 3, 0, 3);
+        net.until(300);
+        assert!(net.all.iter().all(|a| a.0.again > 0));
+        // With enough delay nothing has to be guessed.
+        let mut net = Net::new(&[1, 2], (8, 16), 2, 0, 3);
+        net.until(300);
+        assert!(net.all.iter().all(|a| a.0.again == 0), "{:?}", net.all.iter().map(|a| a.0.again).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn resets_leave_all_the_same() {
+        for seed in 1..12 {
+            let mut net = Net::new(&[1, 2], (6, 1), 4, 5, seed);
+            for i in 1..8 {
+                net.until(i * 50);
+                net.all[0].0.say(Event::Reset);
+            }
+            net.until(600);
+            assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none() && a.0.again > 0 && a.0.agreed > 0), "{seed} {} {:?}", net.same(), net.all.iter().map(|a| (a.0.now(), a.0.drifted, a.0.again, a.0.agreed)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn events_count_everywhere_at_once() {
+        for (rollback, loss) in [(0, 0), (6, 4)] {
+            let mut net = Net::new(&[1, 2, 0], (rollback, 1), 4, loss, 11);
+            net.until(100);
+            net.all[2].0.say(Event::Claim(1 << 3 | 1 << 35));
+            net.all[1].0.say(Event::Claim(0));
+            net.all[1].0.say(Event::Reset);
+            net.until(300);
+            assert_eq!([0, 1, 2].map(|i| net.all[i].0.slots()), [1, 0, 1 << 3 | 1 << 35]);
+            assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none()));
+            // While one of them has paused it, steps go by and the machine rests.
+            net.all[1].0.say(Event::Pause(true));
+            net.until(400);
+            let steps: Vec<u64> = net.all.iter().map(|a| a.1.steps).collect();
+            assert!(steps.iter().all(|s| *s == steps[0] && *s < 330), "{steps:?}");
+            net.all[1].0.say(Event::Pause(false));
+            net.until(700);
+            assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none() && a.1.steps > 500));
+        }
+    }
+
+    #[test]
+    fn states_that_leave_something_out() {
+        let mut net = Net::new(&[1, 2], (6, 0), 4, 0, 23);
+        net.all.iter_mut().for_each(|a| a.1.hidden = Some(0));
+        net.until(500);
+        assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none() && a.0.again > 0));
+    }
+
+    #[test]
+    fn someone_drops() {
+        for (rollback, loss) in [(0, 0), (0, 4), (5, 0), (5, 4)] {
+            let mut net = Net::new(&[1, 2, 4], (rollback, 2), 5, loss, 13);
+            net.until(130);
+            net.cut.push(1);
+            for _ in 0..50 {
+                net.round();
+            }
+            // Nobody goes on without them, until the host says so.
+            let stuck = net.all[0].0.now();
+            net.round();
+            assert_eq!(net.all[0].0.now(), stuck);
+            net.all[0].0.drop_client(1).unwrap();
+            net.until(400);
+            assert_eq!([0, 2].map(|i| net.all[i].0.present()), [[0, 2], [0, 2]]);
+            assert!(net.same() && net.all[0].0.drifted.is_none() && net.all[2].0.drifted.is_none(), "{rollback} {loss}");
+        }
+    }
+
+    #[test]
+    fn drifting_is_noticed() {
+        for rollback in [0, 5] {
+            let mut net = Net::new(&[1, 2], (rollback, 1), 3, 0, 17);
+            net.all[1].1.fault = Some(200);
+            net.until(500);
+            assert_eq!(net.all[0].0.drifted, Some((1, 240)), "{rollback}");
+            assert_eq!(net.all[1].0.drifted, Some((0, 240)));
+        }
+    }
+
+    #[test]
+    fn strangers_and_the_past_do_not_count() {
+        let mut s = Session::new(0, &[(0, 1), (1, 2), (2, 0)], (0, 0), false, (5, 0));
+        let m = |epoch, from, slot| Message { epoch, step: 1, parts: Turn { pads: vec![(slot, Pad::default())], ..Turn::default() }.parts(from) };
+        s.receive(1, &m(4, 1, 1)).unwrap();
+        s.receive(9, &m(5, 9, 1)).unwrap();
+        assert_eq!(s.clients[1].last(), 0);
+        // For someone else, or a slot that is not theirs
+        assert!(s.receive(1, &m(5, 2, 1)).is_err() && s.receive(1, &m(5, 1, 3)).is_err());
+        s.receive(1, &m(5, 1, 1)).unwrap();
+        assert_eq!(s.clients[1].last(), 1);
+        // Nobody can say to have what they were never sent.
+        let ack = |step: u64| [&[0, 0, 0][..], &step.to_le_bytes()[..6]].concat();
+        s.receive(1, &Message { epoch: 5, step: 0, parts: vec![Part { kind: ACK, data: ack(999) }] }).unwrap();
+        assert_eq!(s.peers[0].has[&0], 0);
+        assert!(s.receive(1, &Message { epoch: 5, step: 0, parts: vec![Part { kind: ACK, data: vec![1] }] }).is_err());
+    }
+}

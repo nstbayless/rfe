@@ -231,6 +231,8 @@ pub struct Page<'a> {
     pub movable: bool,
     /// What Alt does on a page with a list: `Answer::Alt`
     pub alt: Option<&'a str>,
+    /// Who takes part in netplay, with their colours and how they are: boxes above the list
+    pub players: Vec<(String, [u8; 3], String)>,
 }
 
 impl Page<'_> {
@@ -256,7 +258,7 @@ pub struct Item<'a> {
     pub mark: bool,
     /// In a green bubble after the name, unless it is 0
     pub count: usize,
-    /// The delete button removes it, or Alt: `Answer::Remove`
+    /// Erase/Delete/Alt2 removes it, or Alt: `Answer::Remove`
     pub removable: bool,
     /// It is only there to be read: it cannot be chosen.
     pub fixed: bool,
@@ -294,6 +296,10 @@ pub struct PadsPage {
     pub next_built_in: bool,
     /// The multitap that is used, and whether there are others
     pub tap: Option<(String, bool)>,
+    /// In netplay: the players at other devices, with their colours, and the port of each gamepad they have
+    pub others: Vec<(usize, String, [u8; 3], bool)>,
+    /// What this device waits for, or the seconds that are left
+    pub waiting: Option<String>,
 }
 
 #[derive(Default)]
@@ -339,8 +345,9 @@ pub enum Action {
     Alt,
     /// The same as Accept, unless there is something to be done with
     Done,
-    /// These only matter to the keyboard.
+    /// Only matters to the keyboard.
     Type(char),
+    /// Erase/Delete/Alt2: deletes, on the keyboard too; opens the search on the home screen
     Erase,
 }
 
@@ -508,6 +515,7 @@ pub fn escape(s: &str) -> String {
 pub struct Prompts {
     pub accept: Glyph,
     pub back: Glyph,
+    /// Erase/Delete/Alt2
     pub erase: Glyph,
     pub alt: Glyph,
     /// To hold for small steps
@@ -556,6 +564,12 @@ fn badge(buttons: &[&str], what: &str) -> String {
     format!(r#"<span class="mako-badge" id="{id}-badge">{buttons}<span id="{id}-what">{what}</span></span>"#)
 }
 
+/// Somebody who takes part in netplay, and how they are
+pub fn player_box(name: &str, [r, g, b]: [u8; 3], state: &str) -> String {
+    let state = if state.is_empty() { String::new() } else { format!(r#" <span class="state">{}</span>"#, escape(state)) };
+    format!(r#"<div class="player" style="border-color: rgb({r}, {g}, {b})">{}{state}</div>"#, escape(name))
+}
+
 fn markup(p: &Page) -> String {
     let (title, subtitle, text, problem) = (escape(p.title), escape(p.subtitle), escape(p.text), escape(p.problem));
     let mut out = String::new();
@@ -569,6 +583,9 @@ fn markup(p: &Page) -> String {
             out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div class="rows" id="text-box"><div class="roll" id="text">{text}</div><div class="bar" id="text-bar" style="display: none"></div><div class="thumb" id="text-thumb" style="display: none"></div></div>"#);
         }
         out += "</div>";
+    }
+    if !p.players.is_empty() {
+        out += &format!(r#"<div class="players">{}</div>"#, p.players.iter().map(|(name, colour, state)| player_box(name, *colour, state)).collect::<String>());
     }
     if !problem.is_empty() {
         out += &format!(
@@ -910,6 +927,17 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
         let turn = |sign| if *others { format!(r#"<span class="turn">{sign}</span>"#) } else { String::new() };
         out += &format!(r#"<div class="tap">{}&nbsp;&nbsp; {} &nbsp;&nbsp;{}</div>"#, turn('◀'), escape(name), turn('▶'));
     }
+    for port in 0..page.ports.len() {
+        let names: String = page.others.iter().filter(|o| o.0 == port).map(|(_, name, [r, g, b], ready)| {
+            format!(r#"<span class="other{}" style="border-color: rgb({r}, {g}, {b})">{}</span> "#, if *ready { " ready" } else { "" }, escape(name))
+        }).collect();
+        if !names.is_empty() {
+            out += &format!(r#"<div class="others" style="{}">{names}</div>"#, place(stage.column(port, size)));
+        }
+    }
+    if let Some(waiting) = &page.waiting {
+        large += &format!(r#"<div class="waiting"><span class="mako-window">{}</span></div>"#, escape(waiting));
+    }
     document(&format!(r#"<div class="pads">{out}{large}<div class="help">{}</div></div>"#, page.help), "background: transparent")
 }
 
@@ -1155,6 +1183,14 @@ impl Menu {
         let html = format!(r#"<div class="popup"><div class="mako-window"><div class="words"><div class="title">{}</div><div class="about">{}</div></div></div></div>"#, escape(title), escape(about));
         self.toast = Some((Artist::default().draw(&html, (size.0.max(1), size.1.max(1)), scale), Instant::now()));
         self.drawn = None;
+    }
+
+    /// How large the window is, for a page that comes before the first is drawn
+    pub fn expect_size(&mut self, size: (u32, u32)) {
+        let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
+        if self.size != size {
+            (self.size, self.renderer, self.drawn) = (size, VelloCpuImageRenderer::new(size.0, size.1), None);
+        }
     }
 
     pub fn show(&mut self, page: &Page) {
@@ -1538,7 +1574,7 @@ impl Menu {
                 }
                 false
             }
-            // Not all gamepads have one to delete with.
+            // Not all gamepads have Erase/Delete/Alt2.
             Action::Erase | Action::Alt => {
                 k.text.pop();
                 false
@@ -1968,7 +2004,7 @@ mod tests {
             let pad = include_str!("../assets/gamepads/emulated/n64.svg");
             PadsPage {
                 stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1) }], None), ports: vec![String::new(); 4],
-                players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None,
+                players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None, others: Vec::new(), waiting: None,
             }
         };
         let bright = |m: &Menu, column: usize, from: usize, to: usize| {

@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <dlfcn.h>
 
+extern "C" void rfe_meanwhile(void);
+
 extern "C" {
 struct ZqEvents {
     uint32_t keys; /* one bit for each target of input.rs */
@@ -27,6 +29,7 @@ struct ZqEvents {
     const char *open; /* this is valid until the next call */
     const char *add_folder, *remove_folder; /* of games, or null */
     bool add_server; /* a folder on one is wanted */
+    bool netplay; /* its pages are */
     double cache;    /* in GiB; below 0: not changed */
     int32_t game_action; /* what to do with game: DO_... */
     const char *game;
@@ -107,6 +110,7 @@ QIcon placeIcon(int place)
     return icon;
 }
 bool addServer;
+bool netplay;
 bool pauseOnBlur = true;
 double cacheSize = 4, reserveSize = 128, smallSize = 4, newCacheSize = -1;
 bool scanAtStart = true, rescan;
@@ -367,6 +371,8 @@ public:
     QPushButton *start = new QPushButton, *cancel = new QPushButton(T("Quit"));
     QLabel *tapName = new QLabel(T("&Multitap:"));
     QComboBox *tap = new QComboBox;
+    /* In netplay */
+    QLabel *others = new QLabel, *waiting = new QLabel;
 
     PadsPage()
     {
@@ -416,6 +422,13 @@ public:
         l->addLayout(taps);
         connect(tap, &QComboBox::activated, this, [](int v) { padsInput.enqueue({Multitap, 0, v}); });
         l->addWidget(scroll, 1);
+        others->setTextFormat(Qt::PlainText);
+        others->hide();
+        waiting->setTextFormat(Qt::PlainText);
+        waiting->setFont(large);
+        waiting->hide();
+        l->addWidget(others);
+        l->addWidget(waiting);
         l->addLayout(buttons);
     }
 
@@ -1200,6 +1213,7 @@ private:
         file->addAction(QIcon::fromTheme("folder-new"), T("&Add Games Folder…"), this, [this] { chooseFolder(); });
         QAction *server = file->addAction(QIcon::fromTheme("network-server"), T("Add &Server…"), this, [] { addServer = true; });
         /* Not in the middle of a game */
+        file->addAction(QIcon::fromTheme("network-workgroup"), T("&Netplay…"), QKeySequence("Ctrl+N"), this, [this] { netplay = pages->currentWidget() == library; });
         QAction *again = file->addAction(T("&Rescan"), QKeySequence("F5"), this, [this] { rescan = pages->currentWidget() == library; });
         connect(file, &QMenu::aboutToShow, this, [this, server, again] {
             server->setEnabled(pages->currentWidget() == library);
@@ -1788,12 +1802,21 @@ void showPage(QWidget *page)
 
 extern "C" {
 
+/* Once more after each game: the window is still there then. */
 void rfq_init(const char *bios_folder, const char *game_folder, bool big_picture)
 {
+    if (window) {
+        window->lastFolder = QFile::decodeName(game_folder);
+        return;
+    }
     static int argc = 1;
     static char name[] = "rfe", *argv[] = {name, nullptr};
     QCoreApplication::setApplicationName("rfe"); QGuiApplication::setApplicationDisplayName("ReallyFriendlyEmulator");
     new QApplication(argc, argv); /* lives as long as the process */
+    /* Netplay goes on while a dialog is open. */
+    auto *meanwhile = new QTimer(qApp);
+    QObject::connect(meanwhile, &QTimer::timeout, qApp, [] { rfe_meanwhile(); });
+    meanwhile->start(30);
     /* Qt adopts the user's locale; cores expect "1.5", not "1,5", from the C library. */
     std::setlocale(LC_NUMERIC, "C");
     QApplication::setQuitOnLastWindowClosed(false);
@@ -2007,6 +2030,10 @@ const char *rfq_key_name(int32_t code)
 /* One more, for what those before it lack */
 void rfq_glyph_font(const uint8_t *ttf, int size)
 {
+    static QSet<const uint8_t *> known;
+    if (known.contains(ttf))
+        return;
+    known.insert(ttf);
     int id = QFontDatabase::addApplicationFontFromData(QByteArray(reinterpret_cast<const char *>(ttf), size));
     glyphFonts += QFontDatabase::applicationFontFamilies(id);
 }
@@ -2069,6 +2096,16 @@ void rfq_pads_taps(const char *lines, int chosen)
     window->pads->tapName->setVisible(*lines);
 }
 
+void rfq_pads_others(const char *lines, const char *waiting, bool done)
+{
+    PadsPage *p = window->pads;
+    p->others->setText(QString::fromUtf8(lines));
+    p->others->setVisible(*lines != 0);
+    p->waiting->setText(QString::fromUtf8(waiting));
+    p->waiting->setVisible(*waiting != 0);
+    p->start->setText(done ? T("Not ready") : T("Ready"));
+}
+
 void rfq_pads_light(int row) { window->pads->rows[row].back->light(); }
 
 bool rfq_pads_input(int *what, int *row, int *value)
@@ -2110,6 +2147,13 @@ int rfq_answer()
 }
 
 void rfq_hold_back() { heldBack = true; }
+
+/* A game's window is there instead. */
+void rfq_hide()
+{
+    heldBack = true;
+    window->hide();
+}
 
 void rfq_reveal()
 {
@@ -2321,6 +2365,7 @@ void rfq_poll(ZqEvents *out)
     out->add_folder = added.isEmpty() ? nullptr : added.constData();
     out->remove_folder = removed.isEmpty() ? nullptr : removed.constData();
     out->add_server = std::exchange(addServer, false);
+    out->netplay = std::exchange(netplay, false);
     out->cache = std::exchange(newCacheSize, -1);
     out->reserve = reserveSize;
     out->small = smallSize;

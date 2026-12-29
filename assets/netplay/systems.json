@@ -1,0 +1,35 @@
+{
+  "about": [
+    "What netplay knows about consoles and cores. Used by src/netplay/rules.rs.",
+    "rollback: how many frames of it there are at first. 0 for all systems that are not listed.",
+    "most rollback: more than that does not work with this core, as its states leave something out that matters.",
+    "settles: its states leave something out, but all devices stay the same if each restores its own state before each frame.",
+    "random: its memory is different each time when it is turned on, so all begin with the host's state.",
+    "packets: it can talk to the same core on other devices by itself, one console for each, and what that is called.",
+    "options: what a core has to be set to for that.",
+    "for each: every device can also run one console for each player, connected by those packets. What a core has to be set to besides"
+  ],
+  "systems": {
+    "nes": { "rollback": 5 },
+    "fds": { "rollback": 5 },
+    "sms": { "rollback": 5 },
+    "sg1000": { "rollback": 5 },
+    "a2600": { "rollback": 5 },
+    "a7800": { "rollback": 5 },
+    "gb": { "rollback": 4 },
+    "snes": { "rollback": 4 },
+    "megadrive": { "rollback": 4 },
+    "gg": { "rollback": 4 },
+    "pce": { "rollback": 4 }
+  },
+  "cores": {
+    "genesis_plus_gx": { "settles": true },
+    "vbam": { "settles": true },
+    "bsnes": { "random": true, "most rollback": 0 },
+    "mesen-s": { "random": true, "settles": true },
+    "stella": { "random": true },
+    "stella2014": { "random": true, "most rollback": 0 },
+    "mgba": { "most rollback": 0 },
+    "melondsds": { "packets": "DS Wireless Emulation", "options": { "melonds_mac_address_mode": "from-username", "melonds_firmware_username": "guess_username" }, "for each": { "melonds_jit_fast_memory": "disabled", "melonds_render_mode": "software", "melonds_network_mode": "disabled" } }
+  }
+}

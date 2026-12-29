@@ -80,6 +80,10 @@ pub struct Lobby {
     pub tap: usize,
     /// The one that was chosen, or else the usual one; not the same if it has no room for everyone.
     wanted_tap: usize,
+    /// In netplay, what players at other devices have: their ports, and what is plugged in there, once they know
+    pub others: Vec<(usize, Option<usize>)>,
+    /// The multitap is chosen here, not at another device.
+    pub leads: bool,
 }
 
 /// What is plugged in where, for the core
@@ -95,7 +99,7 @@ pub struct Plugged {
 
 impl Lobby {
     pub fn new(setup: Setup, layouts: Layouts) -> Lobby {
-        Lobby { testing: false, types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new() }
+        Lobby { testing: false, types: vec![0; setup.ports.len()], tap: setup.tap, wanted_tap: setup.tap, setup, layouts, seats: Vec::new(), others: Vec::new(), leads: true }
     }
 
     pub fn pad(&self, port: usize) -> &PadType {
@@ -106,18 +110,66 @@ impl Lobby {
         self.seats.iter().position(|s| s.host.id == id)
     }
 
+    /// Everyone who plays at this console, here or elsewhere
+    fn count(&self) -> usize {
+        self.seats.len() + self.others.len()
+    }
+
+    /// The ports that somebody has, each as often as somebody does
+    fn used(&self) -> impl Iterator<Item = usize> + '_ {
+        self.seats.iter().map(|s| s.port).chain(self.others.iter().map(|o| o.0))
+    }
+
     fn free_port(&self, open: usize) -> usize {
         // With more players than ports, whichever has the fewest
-        (0..open).min_by_key(|p| self.seats.iter().filter(|s| s.port == *p).count()).unwrap_or(0)
+        (0..open).min_by_key(|p| self.used().filter(|u| u == p).count()).unwrap_or(0)
+    }
+
+    /// In netplay: what the others have now. `tap`: the multitap, if that is chosen elsewhere. True: something is different.
+    pub fn agree(&mut self, others: Vec<(usize, Option<usize>)>, tap: Option<usize>) -> bool {
+        let others: Vec<_> = others.into_iter().filter(|o| o.0 < self.types.len()).collect();
+        self.leads = tap.is_none();
+        let tap = tap.filter(|t| *t < self.setup.taps.len()).unwrap_or(self.wanted_tap);
+        if (&others, tap) == (&self.others, self.wanted_tap) {
+            return false;
+        }
+        (self.others, self.wanted_tap) = (others, tap);
+        self.settle(self.count());
+        for (port, kind) in self.others.clone() {
+            let decided = self.seats.iter().any(|s| s.port == port && s.step > Step::Type);
+            if let Some(kind) = kind.filter(|k| !decided && *k != self.types[port]) {
+                self.set_type(port, kind);
+            }
+        }
+        true
+    }
+
+    /// What the players here have, for the other devices
+    pub fn taken(&self, ready: bool) -> crate::netplay::seats::Taken {
+        let ports = self.seats.iter().map(|s| (s.port, (s.step > Step::Type || self.setup.ports[s.port].len() < 2).then_some(self.types[s.port]))).collect();
+        crate::netplay::seats::Taken { ports, tap: self.tap, ready }
+    }
+
+    /// As it was agreed on: the same everywhere
+    pub fn conclude(&mut self, ports: &[(usize, Option<usize>)], tap: usize) {
+        self.set_tap(tap.min(self.setup.taps.len().saturating_sub(1)));
+        for (port, kind) in ports {
+            if *port >= self.types.len() {
+                continue;
+            }
+            if let Some(kind) = kind.filter(|k| *k != self.types[*port]) {
+                self.set_type(*port, kind);
+            }
+        }
     }
 
     /// Is a multitap needed for this many players?
     fn needs_tap(&self, players: usize) -> bool {
-        !self.setup.taps.is_empty() && (players > self.setup.sockets || self.seats.iter().any(|s| s.port >= self.setup.sockets))
+        !self.setup.taps.is_empty() && (players > self.setup.sockets || self.used().any(|p| p >= self.setup.sockets))
     }
 
     pub fn tapped(&self) -> bool {
-        self.needs_tap(self.seats.len())
+        self.needs_tap(self.count())
     }
 
     /// Those of `Setup::taps` with room for this many players, or else the largest
@@ -128,11 +180,11 @@ impl Lobby {
 
     /// The multitaps to choose from now
     pub fn tap_choices(&self) -> Vec<usize> {
-        if self.tapped() { self.fitting_taps(self.seats.len()) } else { Vec::new() }
+        if self.tapped() { self.fitting_taps(self.count()) } else { Vec::new() }
     }
 
     pub fn choosing_tap(&self) -> bool {
-        self.tap_choices().len() > 1
+        self.leads && self.tap_choices().len() > 1
     }
 
     /// What is in the console's sockets now
@@ -146,7 +198,7 @@ impl Lobby {
     /// Nobody else fits, but with a multitap, or a larger one, there would be this port.
     pub fn next_port(&self) -> Option<usize> {
         let open = self.open();
-        (open < self.most_players() && (0..open).all(|p| self.seats.iter().any(|s| s.port == p))).then_some(open)
+        (open < self.most_players() && (0..open).all(|p| self.used().any(|u| u == p))).then_some(open)
     }
 
     /// How many can play at most without sharing
@@ -160,7 +212,7 @@ impl Lobby {
 
     /// How many ports there are to play at now
     pub fn open(&self) -> usize {
-        self.open_for(self.seats.len())
+        self.open_for(self.count())
     }
 
     /// The number of players has changed, or the multitap that is wanted. Nobody can stay in a port
@@ -179,11 +231,11 @@ impl Lobby {
 
     pub fn set_tap(&mut self, tap: usize) {
         self.wanted_tap = tap;
-        self.settle(self.seats.len());
+        self.settle(self.count());
     }
 
     pub fn join(&mut self, host: Host) -> usize {
-        let players = self.seats.len() + 1;
+        let players = self.count() + 1;
         self.settle(players);
         let port = self.free_port(self.open_for(players));
         self.seats.push(Seat { host, port, step: Step::Port, mappings: Vec::new(), mapping: 0, edit: None });
@@ -209,7 +261,7 @@ impl Lobby {
     }
 
     fn type_is_decided(&self, port: usize, by_others_than: usize) -> bool {
-        self.setup.ports[port].len() < 2 || self.seats.iter().enumerate().any(|(i, s)| i != by_others_than && s.port == port && s.step > Step::Type)
+        self.setup.ports[port].len() < 2 || self.seats.iter().enumerate().any(|(i, s)| i != by_others_than && s.port == port && s.step > Step::Type) || self.others.iter().any(|o| o.0 == port && o.1.is_some())
     }
 
     fn accept(&mut self, at: usize) -> Outcome {
@@ -265,7 +317,7 @@ impl Lobby {
             (Press::Accept | Press::Finish, _) => return self.accept(at),
             (Press::Back, Step::Port) => {
                 self.seats.remove(at);
-                self.settle(self.seats.len());
+                self.settle(self.count());
             }
             (Press::Back, Step::Type) => self.seats[at].step = Step::Port,
             (Press::Back, Step::Mapping) => self.seats[at].step = if self.type_is_decided(port, at) { Step::Port } else { Step::Type },
@@ -355,7 +407,7 @@ impl Lobby {
         self.seats.retain(|s| there.iter().any(|h| h.id == s.host.id));
         let mut changed = before != self.seats.len();
         if changed {
-            self.settle(self.seats.len());
+            self.settle(self.count());
             self.testing &= !self.seats.is_empty();
         }
         for at in 0..self.seats.len() {
@@ -394,13 +446,13 @@ impl Lobby {
         match (at, port) {
             (Some(at), None) => {
                 self.seats.remove(at);
-                self.settle(self.seats.len());
+                self.settle(self.count());
             }
             (_, Some(port)) => {
                 let at = at.unwrap_or_else(|| self.join(host.clone()));
                 (self.seats[at].port, self.seats[at].step) = (port, Step::Ready);
                 self.renew(at);
-                self.settle(self.seats.len());
+                self.settle(self.count());
             }
             (None, None) => {}
         }
@@ -436,7 +488,7 @@ impl Lobby {
     pub fn plugged(&self) -> Plugged {
         let pads: Vec<Pad> = (0..self.open()).map(|p| {
             let pad = self.pad(p);
-            Pad { device: pad.device, used: self.seats.iter().any(|s| s.port == p), simple: pad.name.to_lowercase().contains("3 button") }
+            Pad { device: pad.device, used: self.used().any(|u| u == p), simple: pad.name.to_lowercase().contains("3 button") }
         }).collect();
         if self.tapped() {
             let tap = &self.setup.taps[self.tap];
@@ -457,6 +509,23 @@ mod tests {
     use super::*;
     use crate::input::{Bus, Kind, KEYBOARD};
     use Press::*;
+
+    #[test]
+    fn with_other_devices() {
+        let mut here = lobby(&[(1, "Gamepad"), (5, "Zapper")]);
+        assert!(here.agree(vec![(0, Some(1))], Some(0)) && !here.agree(vec![(0, Some(1))], Some(0)));
+        let pad = host(1, Kind::Xbox);
+        here.press(&pad, Other);
+        assert_eq!((here.seats[0].port, here.types[0]), (1, 1), "the first is taken, by one with what is plugged in there");
+        assert_eq!(here.taken(false).ports, [(1, None)]);
+        here.press(&pad, Left);
+        assert_eq!(here.seats[0].port, 0);
+        here.press(&pad, Accept);
+        assert_eq!((here.seats[0].step, here.taken(true).ports), (Step::Mapping, vec![(0, Some(1))]), "it is decided already");
+        here.conclude(&[(0, Some(0)), (0, Some(0))], 0);
+        assert_eq!(here.types[0], 0);
+        assert!(here.plugged().devices.contains(&(0, 1)));
+    }
 
     fn host(id: u32, kind: Kind) -> Host {
         Host { id, model: kind.into(), name: String::new(), bus: Bus::Usb, steams: false, address: id.to_string() }

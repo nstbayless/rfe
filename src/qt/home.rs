@@ -1,5 +1,6 @@
 //! Big picture mode's main screen (`home`) and its settings: how they are worked.
 use crate::disk;
+use crate::netplay::identity;
 use crate::look;
 use crate::remote;
 use crate::library::{edited, file_names, standing_for, merged, Copies};
@@ -7,9 +8,9 @@ use crate::warm::{Whereabouts, Warm, MIB};
 use super::achievements::Ra;
 use super::game_page::{Done, Download, What};
 use super::*;
-use crate::home::{Home, Outcome};
+use crate::home::{Corner, Home, Keys, Outcome};
 use crate::scheme;
-use crate::library::{Boxes, Entry, Library, Scan, SCANNED, SCANNING};
+use crate::library::{Boxes, Entry, Library, Scan};
 use crate::tree::{self, Node, Tags};
 
 
@@ -19,6 +20,7 @@ pub(super) enum Group {
     Main,
     Library,
     Cache,
+    Netplay,
     Interface,
     Colours,
     Sounds,
@@ -47,6 +49,7 @@ impl Group {
             Group::Main => "",
             Group::Library => t!("Library"),
             Group::Cache => t!("Server cache"),
+            Group::Netplay => t!("Netplay"),
             Group::Interface => t!("User Interface"),
             Group::Colours => t!("Colours"),
             Group::Sounds => t!("Sounds"),
@@ -92,6 +95,8 @@ enum Setting {
     RetroAchievements(Ra),
     /// A number in `keys`
     Key(usize),
+    Username,
+    OwnColour,
     Exit,
 }
 
@@ -104,6 +109,8 @@ struct Line {
     swatch: Option<usize>,
     level: Option<u32>,
     mark: bool,
+    /// For CSS
+    colour: Option<String>,
 }
 
 enum Shown {
@@ -196,11 +203,11 @@ fn send_games(node: &Node, games: &[Entry], copies: &Copies, depth: c_int, paren
     }
 }
 
-/// Once after each start of rfe, which is several processes: each game has its own.
+/// Once after each start of rfe
 fn first_scan(settings: &crate::settings::Settings) -> Scan {
     // One that a game interrupted goes on.
-    let done = std::env::var_os(SCANNED).is_some() || !settings.scans_at_start();
-    if done && std::env::var_os(SCANNING).is_none() { Scan::Never } else { Scan::Quiet }
+    let done = crate::library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) || !settings.scans_at_start();
+    if done && !crate::library::is_unfinished() { Scan::Never } else { Scan::Quiet }
 }
 
 /// The folders in a folder, without hidden ones
@@ -287,6 +294,7 @@ impl Qt {
                 None if count > 0 => tn!("{n} game", "{n} games", count),
                 None => String::new(),
             };
+            let status = [self.netplay_status(), Some(status).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join("\n");
             let nothing = match (folders.is_empty(), library.progress().is_some()) {
                 (true, _) => t!("Add a games folder, or open or drop a game file."),
                 (false, true) => t!("Scanning for games…"),
@@ -300,8 +308,27 @@ impl Qt {
             if e.quit {
                 return None;
             }
+            if std::mem::take(&mut self.wants_netplay) || self.netplay.as_ref().is_some_and(|n| !n.is_host || n.over.is_some()) {
+                let game = self.run_netplay(dirs);
+                if game.is_some() || self.closing {
+                    return game;
+                }
+                unsafe { rfq_library_show(c("").as_ptr()) };
+                continue;
+            }
             if let Some(path) = e.open {
                 let game = games.iter().find(|g| g.path == path).cloned();
+                if self.is_hosting() {
+                    let result = match &game {
+                        Some(game) => self.host_game(dirs, game),
+                        None => Err(t!("Netplay needs a game from a games folder.").into()),
+                    };
+                    if matches!(result, Ok(Some(_))) || self.closing {
+                        return result.ok().flatten();
+                    }
+                    unsafe { rfq_library_show(c(result.err().as_deref().unwrap_or_default()).as_ptr()) };
+                    continue;
+                }
                 if game.is_none_or(|g| self.has_core(dirs, &g)) {
                     return Some(path);
                 }
@@ -404,6 +431,8 @@ impl Qt {
                 std::thread::sleep(Duration::from_millis(8));
             }
         }
+        // Its page comes first for those who joined, and for a host whose game is over.
+        let mut in_lobby = self.netplay.is_some();
         self.mode = Mode::Home;
         self.forget_presses();
         let mut raw: Vec<Entry> = Vec::new();
@@ -434,6 +463,9 @@ impl Qt {
                     raw = games.clone();
                     let all = edited(games, &self.settings);
                     disk::set(dirs, &all);
+                    if let Some(session) = &mut self.netplay {
+                        session.set_games(all.iter().map(|g| (g.system.clone(), g.path.clone())).collect());
+                    }
                     let games;
                     (games, self.copies) = merged(all, &self.picked);
                     home.also = self.copies.iter().map(|(path, all)| (path.clone(), all.iter().map(|e| e.tags.title.clone()).collect())).collect();
@@ -457,14 +489,19 @@ impl Qt {
                 };
                 let part = seen.map(|p| p.part);
                 let keyboard = model.kind == Kind::Keyboard;
-                let settings = if keyboard { Glyph::Framed("Backspace".into()) } else { delete(model) };
-                let find = (keyboard || has_delete(model)).then(|| prompt(model, 2));
+                let key = |name: &str| Some(Glyph::Framed(name.into()));
+                let keys = if keyboard {
+                    Keys { enter: None, search: key("S"), settings: key("C"), netplay: key("N") }
+                } else {
+                    Keys { enter: Some(prompt(model, 2)), search: has_delete(model).then(|| delete(model)), ..Default::default() }
+                };
+                let settings = if keyboard { Glyph::Framed("C".into()) } else { prompt(model, 2) };
                 let message = match (folders, library.progress().is_some()) {
-                    (false, _) => t!("No games folders.<br>Press {button} to add one in the settings.", button = crate::menu::glyph(&settings)),
+                    (false, _) => t!("No games folders.<br>Press {button} for settings to add one.", button = crate::menu::glyph(&settings)),
                     (true, true) => t!("Scanning for games…<br>View details in Settings &gt; Library &gt; Scan in Progress...").into(),
                     (true, false) => t!("No games found.<br>Press {button} for settings.", button = crate::menu::glyph(&settings)),
                 };
-                home.say([prompt(model, 0), prompt(model, 1), settings], find, status, part, message);
+                home.say([prompt(model, 0), prompt(model, 1)], keys, status, part, message);
             }
             if refresh {
                 self.show_game_page(dirs);
@@ -480,8 +517,7 @@ impl Qt {
             for (id, source) in std::mem::take(&mut self.pressed) {
                 let Some(host) = self.pads.host(id) else { continue };
                 let Some(action) = action(host.model, source) else { continue };
-                // With too few buttons there is no search, only the settings.
-                actions.push(if action == Action::Alt && !has_delete(host.model) { Action::Erase } else { action });
+                actions.push(action);
             }
             let mut result = None;
             if !actions.is_empty() {
@@ -502,14 +538,27 @@ impl Qt {
                             break;
                         }
                     }
-                    Outcome::Chosen | Outcome::Line(_) | Outcome::Settings | Outcome::Search => {
+                    Outcome::Chosen | Outcome::Line(_) | Outcome::Corner(_) => {
                         menu.confirm_sound();
                         result = Some(outcome);
                         break;
                     }
                 }
             }
+            if std::mem::take(&mut in_lobby) || self.netplay.as_ref().is_some_and(|n| n.over.is_some()) {
+                result = Some(Outcome::Corner(Corner::Netplay));
+            }
             match result {
+                Some(Outcome::Corner(Corner::Netplay)) => {
+                    self.mode = Mode::Menu;
+                    let game = self.over_home(|qt| qt.run_netplay(dirs));
+                    self.mode = Mode::Home;
+                    self.forget_presses();
+                    if game.is_some() || self.closing {
+                        break game;
+                    }
+                    self.home.iter_mut().for_each(Home::show_again);
+                }
                 Some(Outcome::Chosen) => {
                     self.picking = self.copies_of_selected().is_some();
                     self.show_game_page(dirs);
@@ -540,6 +589,22 @@ impl Qt {
                 Some(Outcome::Line(n)) => {
                     let Some(entry) = self.home.as_ref().and_then(Home::selected).cloned() else { continue };
                     let Some(what) = self.game_lines(dirs, &entry).get(n).map(|l| l.0) else { continue };
+                    if matches!(what, What::Launch | What::LaunchOld) && self.is_hosting() {
+                        self.mode = Mode::Menu;
+                        let result = self.over_home(|qt| qt.host_game(dirs, &entry));
+                        self.mode = Mode::Home;
+                        self.forget_presses();
+                        if matches!(result, Ok(Some(_))) || self.closing {
+                            break result.ok().flatten();
+                        }
+                        if let Some(home) = &mut self.home {
+                            result.err().into_iter().for_each(|e| home.warn(e));
+                            home.show_again();
+                        }
+                        self.show_game_page(dirs);
+                        looked = None;
+                        continue;
+                    }
                     if matches!(what, What::Launch | What::LaunchOld) && self.core_of(dirs, &entry).is_none() {
                         self.mode = Mode::Menu;
                         let ready = self.over_home(|qt| qt.has_core(dirs, &entry));
@@ -622,7 +687,7 @@ impl Qt {
                         self.show_game_page(dirs);
                     }
                 }
-                Some(Outcome::Search) => {
+                Some(Outcome::Corner(Corner::Search)) => {
                     self.mode = Mode::Menu;
                     let (mut problem, mut typed) = ("", None);
                     while let Some(term) = self.over_home(|qt| qt.type_in(t!("Search"), "", problem, typed.as_deref())) {
@@ -639,7 +704,7 @@ impl Qt {
                     }
                     self.home.iter_mut().for_each(Home::show_again);
                 }
-                Some(Outcome::Settings) => {
+                Some(Outcome::Corner(Corner::Settings)) => {
                     if library.is_complete() {
                         self.searched = searching.clone();
                     }
@@ -765,7 +830,7 @@ impl Qt {
     }
 
     fn settings_lines(&self, group: Group) -> Vec<Line> {
-        let line = |setting, name: &str, value: String, note: &str| Line { setting, name: name.into(), value, note: note.into(), swatch: None, level: None, mark: false };
+        let line = |setting, name: &str, value: String, note: &str| Line { setting, name: name.into(), value, note: note.into(), swatch: None, level: None, mark: false, colour: None };
         let open = |group: Group, note: &str| line(Setting::Open(group), group.name(), "...".into(), note);
         let look = look::now();
         // Until they have been looked through
@@ -776,6 +841,7 @@ impl Qt {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
                 open(Group::Interface, t!("Colours, sounds, pause menu")),
+                open(Group::Netplay, t!("Username and colour")),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
@@ -807,6 +873,14 @@ impl Qt {
                     line(Setting::Cache, t!("Cache size"), size, about),
                     line(Setting::Reserve, t!("Reserved for small games"), size_text(reserve), t!("Not available to larger games. At most half of the cache")),
                     line(Setting::Small, t!("Small game limit"), size_text(small), &share),
+                ]
+            }
+            Group::Netplay => {
+                let own = disk::state().map(|(dirs, _)| identity::own(&dirs)).unwrap_or_else(identity::usual);
+                let [r, g, b] = own.colour;
+                vec![
+                    line(Setting::Username, t!("Username"), own.name, t!("Shown to other players, and in games that ask for a name")),
+                    Line { colour: Some(format!("rgb({r}, {g}, {b})")), ..line(Setting::OwnColour, t!("Colour"), format!("#{r:02x}{g:02x}{b:02x}"), t!("Shown to other players. Select to restore the default.")) },
                 ]
             }
             Group::Colours => look.colours.iter().enumerate().map(|(i, colour)| {
@@ -847,6 +921,10 @@ impl Qt {
         let (settings, look) = (&self.settings, look::now());
         let (reserve, small) = settings.small_games();
         match setting {
+            Setting::OwnColour => {
+                let Some((dirs, _)) = disk::state() else { return Ok(()) };
+                identity::set_colour(&dirs, up.map(|up| identity::turned(identity::own(&dirs).colour, up)))
+            }
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
@@ -913,6 +991,7 @@ impl Qt {
         // The hint at the bottom, and the way out of a page
         let mut lines: Vec<(String, String, String)> = Vec::new();
         let mut looks = Vec::new();
+        let mut own_colours: Vec<Option<String>> = Vec::new();
         let subtitle: &str;
         let mut text = String::new();
         match page {
@@ -924,6 +1003,7 @@ impl Qt {
                     Group::Pause => t!("User Interface: pause menu"),
                     group => group.name(),
                 };
+                own_colours = list.iter().map(|l| l.colour.clone()).collect();
                 for line in list {
                     let opens = line.value == "...";
                     lines.push(if opens { (line.name + "...", String::new(), line.note) } else { (line.name, line.value, line.note) });
@@ -1011,7 +1091,7 @@ impl Qt {
         let fixed = |i: usize| own.get(i).is_some_and(|o| *o) || matches!(page, Shown::Disk if !disk::KINDS[i].0.has_list());
         let items = lines.iter().enumerate().map(|(i, (name, value, note))| {
             let (swatch, level, mark) = looks.get(i).copied().unwrap_or_default();
-            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i), ..Default::default() }
         }).collect();
         // Only where something has a value
         let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Interface | Group::Integrations));
@@ -1061,6 +1141,7 @@ impl Qt {
             let mut pixels = vec![0; noise.len() * 4];
             scheme::paint(&mut pixels, &noise, &colours);
             menu.set_backdrop(Some((pixels, size)));
+            menu.expect_size(size);
         }
     }
 
@@ -1135,7 +1216,7 @@ impl Qt {
                     };
                     let up = if let Answer::Turn(_, up) = answer { Some(up) } else { None };
                     match setting {
-                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Exit if up.is_some() => {
+                        Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Username | Setting::Exit if up.is_some() => {
                             page = Shown::List(group);
                             continue;
                         }
@@ -1175,6 +1256,18 @@ impl Qt {
                             // Nothing entered: nothing changed.
                             if let Some(key) = self.type_in(name, from, "", None).filter(|k| !k.trim().is_empty()) {
                                 problem = self.save_key(secret, &key).err().unwrap_or_default();
+                            }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
+                        Setting::Username => {
+                            let Some((dirs, _)) = disk::state() else { return Some(false) };
+                            let now = identity::own(&dirs).name;
+                            // Nothing entered: the name of the device
+                            if let Some(name) = self.type_in(t!("Username"), "", "", Some(&now)) {
+                                problem = identity::set_name(&dirs, &name).err().unwrap_or_default();
                             }
                             if self.closing {
                                 return None;
