@@ -1,0 +1,238 @@
+{
+  // Rules for identify_system.py. Format is the one used by ai-retro's
+  // arret-debugger (backend/systems.cpp), extended with more systems.
+  //
+  //   "files": filename globs (case-insensitive) + optional magic. `magic.data`
+  //            is a regex (bytes, anchored at `magic.offset`).
+  //   "iso":   optical discs. `system` = magic in the first 16 sectors,
+  //            `files` = file inside the ISO-9660 filesystem (+ optional magic).
+  //   "cdrom": non-ISO discs: magic at `offset` of `sector` of the first
+  //            `track` (data|audio).
+  //
+  // Systems are tried in order, so more specific rules must come first.
+  "systems": {
+    "nes": {
+      "name": "Nintendo Entertainment System",
+      "files": [
+        {
+          "name": ["*.nes", "*.fc", "*.ines", "*.ines2", "*.unf", "*.unif", "*.bin"],
+          "magic": { "offset": 0, "data": "NES\\x1A" }
+        }
+      ]
+    },
+    "fds": {
+      "name": "Famicom Disk System",
+      "files": [
+        { "name": ["*.fds", "*.qd", "*.bin"], "magic": { "offset": 0, "data": "FDS\\x1A" } },
+        { "name": ["*.fds", "*.qd"] }
+      ]
+    },
+    "gb": {
+      "name": "Nintendo Game Boy / Game Boy Color",
+      "files": [
+        {
+          "name": ["*.gb", "*.gbc", "*.sgb"],
+          "magic": { "offset": 260, "data": "\\xCE\\xED\\x66\\x66\\xCC\\x0D\\x00\\x0B" }
+        }
+      ]
+    },
+    "gba": {
+      "name": "Nintendo Game Boy Advance",
+      "files": [
+        {
+          "name": ["*.gba", "*.agb", "*.bin"],
+          "magic": { "offset": 4, "data": "\\x24\\xFF\\xAE\\x51\\x69\\x9A\\xA2\\x21" }
+        }
+      ]
+    },
+    "nds": {
+      "name": "Nintendo DS",
+      "files": [
+        {
+          "name": ["*.nds", "*.srl", "*.dsi"],
+          "magic": { "offset": 192, "data": "\\x24\\xFF\\xAE\\x51\\x69\\x9A\\xA2\\x21" }
+        }
+      ]
+    },
+    "snes": {
+      "name": "Super Nintendo",
+      "files": [
+        { "name": ["*.sfc", "*.smc", "*.swc", "*.fig", "*.bs", "*.st"] }
+      ]
+    },
+    "n64": {
+      "name": "Nintendo 64",
+      "files": [
+        { "name": ["*.z64", "*.n64", "*.v64", "*.ndd"],
+          "magic": { "offset": 0, "data": "(\\x80\\x37\\x12\\x40|\\x37\\x80\\x40\\x12|\\x40\\x12\\x37\\x80|\\x12\\x40\\x80\\x37)" } },
+        { "name": ["*.z64", "*.n64", "*.v64"] }
+      ]
+    },
+    "vb": {
+      "name": "Nintendo Virtual Boy",
+      "files": [ { "name": ["*.vb", "*.vboy"] } ]
+    },
+    "pokemini": {
+      "name": "Nintendo Pokemon Mini",
+      "files": [ { "name": ["*.min"] } ]
+    },
+    "gc": {
+      "name": "Nintendo GameCube",
+      "files": [
+        { "name": ["*.iso", "*.gcm", "*.ciso"], "magic": { "offset": 28, "data": "\\xC2\\x33\\x9F\\x3D" } },
+        { "name": ["*.rvz", "*.wia"], "magic": { "offset": 72, "data": "\\x00\\x00\\x00\\x01" } },
+        { "name": ["*.gcz"] }
+      ]
+    },
+    "wii": {
+      "name": "Nintendo Wii",
+      "files": [
+        { "name": ["*.iso", "*.wbfs"], "magic": { "offset": 24, "data": "\\x5D\\x1C\\x9E\\xA3" } },
+        { "name": ["*.wbfs"], "magic": { "offset": 0, "data": "WBFS" } },
+        { "name": ["*.rvz", "*.wia"], "magic": { "offset": 72, "data": "\\x00\\x00\\x00\\x02" } },
+        { "name": ["*.wad"], "magic": { "offset": 0, "data": "\\x00\\x00\\x00[\\x20\\x40]I[sb]" } }
+      ]
+    },
+    "32x": {
+      "name": "Sega 32X",
+      "files": [
+        { "name": ["*.32x", "*.bin"], "magic": { "offset": 256, "data": "SEGA 32X" } },
+        { "name": ["*.32x"] }
+      ]
+    },
+    "megadrive": {
+      "name": "Sega Mega Drive / Genesis",
+      "files": [
+        {
+          "name": ["*.md", "*.gen", "*.smd", "*.bin"],
+          "magic": { "offset": 256, "data": "SEGA" }
+        },
+        { "name": ["*.md", "*.gen"] }
+      ]
+    },
+    "sms": {
+      "name": "Sega Master System",
+      "files": [ { "name": ["*.sms"] },
+                 { "name": ["*.sms", "*.bin"], "magic": { "offset": 32752, "data": "TMR SEGA" } } ]
+    },
+    "gg": {
+      "name": "Sega Game Gear",
+      "files": [ { "name": ["*.gg"] } ]
+    },
+    "sg1000": {
+      "name": "Sega SG-1000",
+      "files": [ { "name": ["*.sg", "*.sc"] } ]
+    },
+    "a2600": {
+      "name": "Atari 2600",
+      "files": [
+        {
+          "name": ["*.a26", "*.cv"]
+        }
+      ]
+    },
+    "a7800": {
+      "name": "Atari 7800",
+      "files": [
+        { "name": ["*.a78", "*.bin"], "magic": { "offset": 1, "data": "ATARI7800" } },
+        { "name": ["*.a78"] }
+      ]
+    },
+    "lynx": {
+      "name": "Atari Lynx",
+      "files": [ { "name": ["*.lnx", "*.lyx", "*.o"], "magic": { "offset": 0, "data": "LYNX" } },
+                 { "name": ["*.lnx"] } ]
+    },
+    "jaguar": {
+      "name": "Atari Jaguar",
+      "files": [ { "name": ["*.j64", "*.jag", "*.abs", "*.rom"] } ]
+    },
+    "ws": {
+      "name": "Bandai WonderSwan / Color",
+      "files": [ { "name": ["*.ws", "*.wsc", "*.pc2"] } ]
+    },
+    "ngp": {
+      "name": "SNK Neo Geo Pocket / Color",
+      "files": [ { "name": ["*.ngp", "*.ngc", "*.ngpc"], "magic": { "offset": 0, "data": "COPYRIGHT BY SNK|LICENSED BY SNK" } },
+                 { "name": ["*.ngp", "*.ngc", "*.ngpc"] } ]
+    },
+    "pce": {
+      "name": "PC Engine / TurboGrafx-16",
+      "files": [
+        {
+          "name": ["*.pce", "*.sgx"]
+        }
+      ],
+      "cdrom": {
+        "track": "data",
+        "sector": 1,
+        "offset": 32,
+        "data": "PC Engine CD-ROM SYSTEM"
+      }
+    },
+    "psx": {
+      "name": "Sony PlayStation",
+      "iso": {
+        "files": [
+          {
+            "name": "SYSTEM.CNF",
+            "magic": { "offset": 0, "data": "BOOT\\s*=" }
+          }
+        ]
+      }
+    },
+    "ps2": {
+      "name": "Sony PlayStation 2",
+      "iso": {
+        "files": [
+          { "name": "SYSTEM.CNF", "magic": { "offset": 0, "data": "BOOT2\\s*=" } }
+        ]
+      }
+    },
+    "psp": {
+      "name": "Sony PlayStation Portable",
+      "files": [ { "name": ["*.cso", "*.pbp"] } ],
+      "iso": {
+        "files": [ { "name": "PSP_GAME/PARAM.SFO" } ]
+      }
+    },
+    "saturn": {
+      "name": "Sega Saturn",
+      "iso": {
+        "system": { "offset": 0, "data": "SEGA SEGASATURN" }
+      }
+    },
+    "segacd": {
+      "name": "Sega CD / Mega-CD",
+      "iso": {
+        "system": { "offset": 0, "data": "SEGADISCSYSTEM" }
+      }
+    },
+    "dreamcast": {
+      "name": "Sega Dreamcast",
+      "files": [ { "name": ["*.cdi", "*.gdi"] } ],
+      "iso": {
+        "system": { "offset": 0, "data": "SEGA SEGAKATANA" }
+      }
+    },
+    "3do": {
+      "name": "3DO",
+      "iso": {
+        "system": { "offset": 0, "data": "\\x01ZZZZZ\\x01" }
+      }
+    },
+    // Fallback: a standard archive (MAME romset) that matched no other system.
+    // MUST stay LAST so real systems are tried first. identify_system.py looks
+    // *inside* archives first, so this only applies to archives whose contents
+    // matched nothing else; any such .zip/.7z is assumed to be arcade.
+    "arcade": {
+      "name": "Arcade (MAME romset)",
+      "core": "mame",
+      "files": [
+        {
+          "name": ["*.zip", "*.7z"]
+        }
+      ]
+    }
+  }
+}
