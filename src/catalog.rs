@@ -17,9 +17,8 @@ pub struct CoreInfo {
     pub about: &'static str,
     /// On the server
     pub file: &'static str,
-    /// What it calls its version, and when the server's was built: "2026-12-30". Either may be empty.
+    /// Empty if it has none, or only says that it is from Git
     pub version: &'static str,
-    pub date: &'static str,
     pub experimental: bool,
     /// Files in the BIOS folder, as libretro says: see `cores::bios`
     pub needed: &'static [Bios],
@@ -64,18 +63,9 @@ pub fn server() -> Result<String, String> {
     Ok(format!("{SERVER}/nightly/{}", place()?))
 }
 
-/// The files of cores in a list of the server's, or a line of lists.json, and the date before each
-fn files(list: &str) -> Vec<(String, String)> {
-    let is_date = |word: &str| word.len() == 10 && word.char_indices().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
-    let (mut date, mut all) = ("", Vec::new());
-    for word in list.split_whitespace() {
-        if is_date(word) {
-            date = word;
-        } else if let Some(file) = word.strip_suffix(".zip").filter(|f| f.contains("_libretro") && f.ends_with(".so") && !f.contains('/')) {
-            all.push((file.into(), std::mem::take(&mut date).into()));
-        }
-    }
-    all
+/// The files of cores in a list of the server's, or a line of lists.json
+fn files(list: &str) -> Vec<String> {
+    list.split_whitespace().filter_map(|word| word.strip_suffix(".zip")).filter(|f| f.contains("_libretro") && f.ends_with(".so") && !f.contains('/')).map(String::from).collect()
 }
 
 /// All .info files, by name
@@ -104,11 +94,11 @@ fn keep(text: &str) -> &'static str {
 }
 
 /// `here`: files of cores on this device, which stay even if the server has them no more
-fn put_together(files: Vec<(String, String)>, here: Vec<String>, infos: &HashMap<String, HashMap<String, String>>) -> Cores {
+fn put_together(files: Vec<String>, here: Vec<String>, infos: &HashMap<String, HashMap<String, String>>) -> Cores {
     let recommended = NOTES["recommended"].as_object().expect("it is there");
     let mut seen = HashSet::new();
     let mut all: HashMap<String, Vec<CoreInfo>> = HashMap::new();
-    for (file, date) in files.into_iter().chain(here.into_iter().map(|f| (f, String::new()))) {
+    for file in files.into_iter().chain(here) {
         let own = id_of(&file);
         if NOTES["left out"].as_array().is_some_and(|l| l.iter().any(|n| n == own)) {
             continue;
@@ -126,9 +116,10 @@ fn put_together(files: Vec<(String, String)>, here: Vec<String>, infos: &HashMap
         };
         let (needed, optional) = (files(false), files(true));
         let name = [of("corename"), of("display_name"), id].into_iter().find(|n| !n.is_empty()).unwrap_or(id);
-        let (id, name, about, file, version, date) = (keep(id), keep(name), keep(of("description")), keep(&file), keep(of("display_version")), keep(&date));
+        let version = Some(of("display_version")).filter(|v| !v.eq_ignore_ascii_case("git")).unwrap_or_default();
+        let (id, name, about, file, version) = (keep(id), keep(name), keep(of("description")), keep(&file), keep(version));
         for system in systems {
-            all.entry(system).or_default().push(CoreInfo { id, name, about, file, version, date, experimental: of("is_experimental") == "true", needed, optional });
+            all.entry(system).or_default().push(CoreInfo { id, name, about, file, version, experimental: of("is_experimental") == "true", needed, optional });
         }
     }
     all.into_iter().map(|(system, mut cores)| {
@@ -143,7 +134,7 @@ fn kept(dirs: &Dirs) -> [PathBuf; 2] {
     ["list", "info.zip"].map(|f| dirs.cache.join("cores").join(f))
 }
 
-fn built_in() -> Vec<(String, String)> {
+fn built_in() -> Vec<String> {
     place().map_or_else(|_| Vec::new(), |p| files(LISTS[p].as_str().unwrap_or_default()))
 }
 
@@ -236,9 +227,8 @@ mod tests {
         // One that is here, and not on the server any more
         let here = put_together(Vec::new(), vec!["kronos_libretro.so".into(), "unheard-of_libretro.so".into()], &infos(INFO).unwrap());
         assert_eq!(here.iter().map(|(s, c)| (s.as_str(), c.len())).collect::<Vec<_>>(), [("saturn", 1)]);
-        let file = |name: &str, date: &str| (name.to_string(), date.to_string());
-        assert_eq!(files("2026-12-30 0 .zip\n2026-12-29 1 a_libretro.so.zip\nb_libretro.so.zip\n<html>"), [file("a_libretro.so", "2026-12-29"), file("b_libretro.so", "")]);
-        let azahar = pc["3ds"].iter().find(|c| c.id == "azahar").unwrap();
-        assert!(azahar.date.starts_with("20") && !pc["psx"].iter().find(|c| c.id == "pcsx_rearmed").unwrap().version.is_empty());
+        assert_eq!(files("2026-12-30 0 .zip\n2026-12-30 1 a_libretro.so.zip\n<html>"), ["a_libretro.so"]);
+        let version = |system: &str, id: &str| pc[system].iter().find(|c| c.id == id).unwrap().version;
+        assert!(!version("psx", "pcsx_rearmed").is_empty() && pc.values().flat_map(|all| all.iter()).all(|c| !c.version.eq_ignore_ascii_case("git")));
     }
 }

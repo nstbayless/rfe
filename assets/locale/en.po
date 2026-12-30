@@ -173,7 +173,7 @@ msgstr "Game name"
 msgid "Kind"
 msgstr "Kind"
 
-#: gamechecker/src/inspect.rs src/qt/game_page.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Version"
 msgstr "Version"
@@ -853,7 +853,7 @@ msgstr "Mastering date"
 msgid "Game partition offset"
 msgstr "Game partition offset"
 
-#: gamechecker/src/inspect.rs src/qt/game_page.rs
+#: gamechecker/src/inspect.rs
 #, fuzzy
 msgid "Date"
 msgstr "Date"
@@ -3241,8 +3241,8 @@ msgstr "{title}: download failed: {e}"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Installed"
-msgstr "Installed"
+msgid "Version: {version}"
+msgstr "Version: {version}"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -3258,6 +3258,11 @@ msgstr "Asking which cores there are..."
 #, fuzzy
 msgid "{name} (experimental)"
 msgstr "{name} (experimental)"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Installed"
+msgstr "Installed"
 
 #: src/qt/game_page.rs src/qt/hacks.rs src/qt/netplay.rs
 #, fuzzy

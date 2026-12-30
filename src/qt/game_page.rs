@@ -422,11 +422,7 @@ impl Qt {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pick_core(&mut self, dirs: &Dirs, name: &str, text: &str, mut problem: String, failed: &[&str], at: &str, of: (&str, &Path)) -> Option<&'static CoreInfo> {
         let there = |core: &CoreInfo| dirs.core_path(core).exists();
-        let facts = |core: &CoreInfo| {
-            let here = dirs.core_path(core).metadata().and_then(|m| m.modified()).ok().map(|t| crate::saves::date(t).split(' ').next().unwrap_or_default().to_string());
-            let said = [(core.version, t!("Version")), (core.date, t!("Date")), (here.as_deref().unwrap_or_default(), t!("Installed"))];
-            said.iter().filter(|s| !s.0.is_empty()).map(|(what, name)| format!("{name}: {what}")).collect::<Vec<_>>().join("  |  ")
-        };
+        let facts = |core: &CoreInfo| if core.version.is_empty() { String::new() } else { t!("Version: {version}", version = core.version) };
         let title = format!("{name}\n{}", t!("Select a core"));
         if crate::catalog::is_old(dirs) && self.has_internet() {
             let (progress, to) = (Arc::<Progress>::default(), dirs.clone());
