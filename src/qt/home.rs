@@ -21,6 +21,7 @@ pub(super) enum Group {
     Cache,
     Netplay,
     Interface,
+    DualScreen,
     Colours,
     Sounds,
     /// What opens the suspend menu
@@ -52,6 +53,7 @@ impl Group {
             Group::Cache => t!("Server cache"),
             Group::Netplay => t!("Netplay"),
             Group::Interface => t!("User Interface"),
+            Group::DualScreen => t!("Dual-screen"),
             Group::Colours => t!("Colours"),
             Group::Sounds => t!("Sounds"),
             Group::Pause => t!("Suspend Menu"),
@@ -65,7 +67,7 @@ impl Group {
     fn parent(self) -> Group {
         match self {
             Group::Cache => Group::Library,
-            Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
+            Group::DualScreen | Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
             Group::RetroAchievements | Group::Service(_) => Group::Integrations,
             _ => Group::Main,
         }
@@ -84,6 +86,8 @@ enum Setting {
     ShowScan,
     ShowFps,
     DeadZone,
+    /// A line of `pause::dual_lines`
+    Dual(usize),
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -934,6 +938,7 @@ impl Qt {
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
+                open(Group::DualScreen, t!("Where the two screens of a DS or 3DS are shown")),
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
                 #[cfg(target_os = "android")]
@@ -943,6 +948,7 @@ impl Qt {
                     _ => t!("Automatic"),
                 }.into(), t!("For the menus and all games")),
             ],
+            Group::DualScreen => super::pause::dual_lines(self.settings.dual_screen()).into_iter().enumerate().map(|(i, l)| line(Setting::Dual(i), &l.name, l.value, &l.note)).collect(),
             Group::Cache => {
                 let (reserve, small) = self.settings.small_games();
                 let sizes = self.home.as_ref().map(Home::cached_sizes).unwrap_or_default();
@@ -1026,6 +1032,9 @@ impl Qt {
 
     /// Changes one that has a value. `up`: to the right or left; None: it was chosen.
     fn change_setting(&mut self, setting: Setting, up: Option<bool>) -> Result<(), String> {
+        if let Setting::Dual(line) = setting {
+            return self.turn_dual(line, up);
+        }
         let (settings, look) = (&self.settings, look::now());
         let (reserve, small) = settings.small_games();
         match setting {
@@ -1126,10 +1135,12 @@ impl Qt {
                     Group::Cache => t!("Library: server cache"),
                     Group::Colours => t!("User Interface: colours"),
                     Group::Sounds => t!("User Interface: sounds"),
+                    Group::DualScreen => t!("User Interface: dual-screen"),
                     Group::Pause => t!("User Interface: suspend menu"),
                     group => group.name(),
                 };
-                off = list.iter().position(|l| l.setting == Setting::Stress).filter(|_| self.netplay.is_some());
+                let single = !self.settings.dual_screen().layout.has_ratio();
+                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Dual(1) && single);
                 own_colours = list.iter().map(|l| l.colour.clone()).collect();
                 for line in list {
                     let opens = line.value == "...";

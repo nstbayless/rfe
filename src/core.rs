@@ -354,6 +354,8 @@ pub struct State {
     pub categories: Vec<(String, String)>,
     /// What the user has set, which goes before the core's defaults
     chosen: HashMap<String, String>,
+    /// For a console with two screens, which rfe places instead of the core
+    pub dual: Option<&'static crate::dual::Rules>,
     /// Asks the core to say anew which options are visible.
     options_display: Option<unsafe extern "C" fn() -> bool>,
     format: PixelFormat,
@@ -406,7 +408,7 @@ impl State {
             frame: Frame::default(), audio: Vec::new(), av: AvInfo::default(), timing_changed: false, rotation: 0,
             hw: None, hw_target: None, input: Input::default(), frame_time: None, buffer_status: None, min_latency_ms: 0,
             shutdown: false, messages: Vec::new(), descriptors: Vec::new(), controllers: Vec::new(), display_hz: 60.0, gl_functions: None, format: PixelFormat::Rgb1555, options: HashMap::new(),
-            memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), options_display: None,
+            memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), dual: None, options_display: None,
             options_changed: false, packets: None, username: None, unseen: false, rolls_back: false, only_software: false, refused: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
         }
     }
@@ -428,9 +430,17 @@ impl State {
     /// Adds one, or replaces it: some cores define theirs again once they know the game.
     fn define(&mut self, option: CoreOption) {
         let known = |v: &&String| option.values.iter().any(|o| o.0 == **v);
-        let value = self.chosen.get(&option.key).filter(known).unwrap_or(&option.usual).clone();
+        let ours = self.dual.and_then(|d| d.option(&option.key));
+        let wanted = match ours {
+            Some(value) => value.map(String::from),
+            None => self.chosen.get(&option.key).cloned(),
+        };
+        let value = wanted.as_ref().filter(known).unwrap_or(&option.usual).clone();
         if let (Ok(key), Ok(value)) = (CString::new(option.key.as_str()), CString::new(value)) {
             self.set_option(&key, &value);
+        }
+        if ours.is_some() {
+            return;
         }
         match self.option_list.iter_mut().find(|o| o.key == option.key) {
             Some(old) => *old = option,
@@ -638,7 +648,8 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
             let v = &mut *(data as *mut Variable);
             let value = (!v.key.is_null()).then(|| s.options.get(CStr::from_ptr(v.key))).flatten();
-            v.value = value.map_or(std::ptr::null(), |x| x.as_ptr());
+            let held = value.and_then(|_| s.dual?.while_held(CStr::from_ptr(v.key), s.input.buttons[0]));
+            v.value = held.or(value.map(|x| x.as_c_str())).map_or(std::ptr::null(), |x| x.as_ptr());
             value.is_some()
         }
         // SET_VARIABLES
@@ -718,6 +729,9 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 if v.key.is_null() || v.value.is_null() {
                     return false;
                 }
+                if s.dual.is_some_and(|d| CStr::from_ptr(v.key).to_str().is_ok_and(|k| d.option(k).is_some())) {
+                    return true;
+                }
                 s.set_option(CStr::from_ptr(v.key), CStr::from_ptr(v.value));
                 s.options_changed = true;
             }
@@ -760,7 +774,14 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             s.descriptors.clear();
             while !d.is_null() && !(*d).description.is_null() {
                 let name = CStr::from_ptr((*d).description).to_string_lossy().trim().to_string();
-                s.descriptors.push(Descriptor { port: (*d).port, device: (*d).device & 0xff, index: (*d).index, id: (*d).id, name });
+                let device = (*d).device & 0xff;
+                let name = match s.dual.filter(|_| device == 1) {
+                    Some(rules) => rules.button((*d).id, &name).map(String::from),
+                    None => Some(name),
+                };
+                if let Some(name) = name {
+                    s.descriptors.push(Descriptor { port: (*d).port, device, index: (*d).index, id: (*d).id, name });
+                }
                 d = d.add(1);
             }
             true
@@ -868,14 +889,15 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id
         return 0;
     }
     let point = i.points[port];
-    let pressed = |id: u32| i.buttons[port] >> id & 1 != 0;
+    let buttons = i.buttons[port] & !s.dual.map_or(0, |d| d.withheld);
+    let pressed = |id: u32| buttons >> id & 1 != 0;
     // The upper bits are a subclass of the device.
     match (device & 0xff, index, id) {
-        (1, _, 256) => i.buttons[port] as i16,
-        (1, _, 0..=15) => (i.buttons[port] >> id & 1) as i16,
+        (1, _, 256) => buttons as i16,
+        (1, _, 0..=15) => (buttons >> id & 1) as i16,
         (5, 0 | 1, 0 | 1) => i.sticks[port][(index * 2 + id) as usize],
-        (5, 2, 12 | 13) if i.triggers[port][id as usize - 12] > 0 => i.triggers[port][id as usize - 12],
-        (5, 2, 0..=15) => (i.buttons[port] >> id & 1) as i16 * 0x7fff,
+        (5, 2, 12 | 13) if i.triggers[port][id as usize - 12] > 0 && s.dual.is_none_or(|d| d.withheld >> id & 1 == 0) => i.triggers[port][id as usize - 12],
+        (5, 2, 0..=15) => (buttons >> id & 1) as i16 * 0x7fff,
         (2, _, _) => match id {
             0 => point.moved.0,
             1 => point.moved.1,
@@ -972,6 +994,7 @@ impl Core {
             s.save_dir = cstring(&dirs.saves);
             s.core_path = cstring(path);
             s.chosen = chosen;
+            s.dual = crate::dual::Rules::of(path);
         }
         unsafe {
             let lib = Library::new(path).map_err(|e| t!("cannot load the core: {e}", e))?;

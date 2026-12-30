@@ -1,5 +1,6 @@
 //! settings.json: what is set while playing. The options of each core, and the shader of each system.
 use crate::dns::Rule;
+use crate::dual::{Arrangement, Layout, Ratio};
 use crate::look::{self, Look};
 use crate::stress::{Test, MOST_CONSOLES, MOST_FRAMES};
 use crate::warm::{Limits, GIB, MIB};
@@ -399,6 +400,18 @@ impl Settings {
         self.set(INTERFACE, "play", "fps", on.into())
     }
 
+    /// How the two screens of a DS or 3DS are placed
+    pub fn dual_screen(&self) -> Arrangement {
+        let set = self.section(INTERFACE, "dual screen");
+        let text = |key: &str| set.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        Arrangement { layout: Layout::from_id(&text("layout")), ratio: Ratio::read(&text("ratio")) }
+    }
+
+    pub fn set_dual_screen(&self, how: Arrangement) -> Result<(), String> {
+        self.set(INTERFACE, "dual screen", "layout", how.layout.id().into())?;
+        self.set(INTERFACE, "dual screen", "ratio", how.ratio.to_string().into())
+    }
+
     /// How far a stick has to go to press a button, in percent
     pub fn dead_zone(&self) -> u32 {
         self.section(INTERFACE, "play").get("stick_as_button").and_then(Value::as_u64).map_or(crate::input::DEAD_ZONE_AT_FIRST, |n| n.min(99) as u32)
@@ -533,6 +546,8 @@ mod tests {
         assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
         assert!(s.dead_zone() == 75 && s.set_dead_zone(60).is_ok() && s.dead_zone() == 60);
         assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
+        let how = Arrangement { layout: Layout::LeftRight, ratio: Ratio(7, 5) };
+        assert!(s.dual_screen() == Arrangement::default() && s.set_dual_screen(how).is_ok() && s.dual_screen() == how);
         let by = s.pause_by();
         assert!(by.grips && s.set_pause_by(PauseBy { grips: false, ..by }, true).is_ok() && !s.pause_by().grips);
         assert_eq!(s.dns_rules(), [Rule::kaeru()]);

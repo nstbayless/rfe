@@ -1475,7 +1475,7 @@ nothing! {
 
 // The second screen: the AYN Thor's lower one, or any other that Android has for presentations.
 // RfeActivity.java shows a SurfaceView there and passes its surface here; the game's thread draws on
-// it with the window's OpenGL context (video.rs: `split`).
+// it with the window's OpenGL context (video.rs: `shown_second`).
 
 #[link(name = "android")]
 extern "C" {

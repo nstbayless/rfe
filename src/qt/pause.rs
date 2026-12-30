@@ -2,6 +2,7 @@
 //! lists in the desktop window.
 use super::*;
 use super::achievements::{self, Ra, RaLine};
+use crate::dual::Arrangement;
 use crate::overrides::SHOW_FPS;
 use crate::achievements::Account;
 use crate::core::{state, CoreOption};
@@ -81,6 +82,17 @@ pub(super) enum Step {
 
 const USUAL: &str = mark!("Restore defaults");
 
+/// Is the game to be seen next to the menu there?
+fn is_beside(place: &Place) -> bool {
+    matches!(place, Place::Shaders(_) | Place::DualScreen)
+}
+
+/// The settings for consoles with two screens
+pub(super) fn dual_lines(how: Arrangement) -> [Line; 2] {
+    let ratio = if how.layout.has_ratio() { t!("Size of the console's upper screen to its lower one") } else { t!("Only with a layout that has both screens") };
+    [Line::new(t!("Layout"), how.layout.name(), how.layout.about()), Line { fixed: !how.layout.has_ratio(), ..Line::new(t!("Size ratio"), how.ratio.to_string(), ratio) }]
+}
+
 fn categories() -> Vec<(String, String)> {
     let s = state();
     s.categories.iter().filter(|c| s.option_list.iter().any(|o| o.visible && o.category == c.0)).cloned().collect()
@@ -128,6 +140,19 @@ impl Qt {
         }
     }
 
+    /// `line`: of `dual_lines`. `up`: None if it was chosen
+    pub(super) fn turn_dual(&mut self, line: usize, up: Option<bool>) -> Result<(), String> {
+        let mut how = self.settings.dual_screen();
+        match line {
+            0 => how.layout = how.layout.next(up != Some(false)),
+            _ if how.layout.has_ratio() => how.ratio = how.ratio.turned(up),
+            _ => return Ok(()),
+        }
+        self.settings.set_dual_screen(how)?;
+        self.video.iter_mut().for_each(|v| v.arrangement = how);
+        Ok(())
+    }
+
     /// The game as it is, small, as a PNG
     fn thumbnail(&mut self) -> Result<Vec<u8>, String> {
         const HEIGHT: u32 = 240;
@@ -149,7 +174,7 @@ impl Qt {
             },
             None => {
                 let large = (size.0 * 2, size.1 * 2);
-                image::RgbaImage::from_raw(large.0, large.1, video.snapshot(&picture, large, true)?).ok_or("no picture")?
+                image::RgbaImage::from_raw(large.0, large.1, video.snapshot(&picture, large, true, false)?).ok_or("no picture")?
             }
         };
         let small = image::imageops::resize(&whole, size.0, size.1, image::imageops::FilterType::Triangle);
@@ -166,7 +191,7 @@ impl Qt {
         let mut s = state();
         // There is a new one if the game goes on.
         let fresh = std::mem::take(&mut s.frame.fresh);
-        match video.snapshot(&Picture::of(&s, &s.frame, fresh), size, !moving) {
+        match video.snapshot(&Picture::of(&s, &s.frame, fresh), size, !moving, true) {
             Ok(rgba) => menu.set_game_backdrop(rgba, size),
             Err(e) => eprintln!("{e}"),
         }
@@ -231,12 +256,17 @@ impl Qt {
                 ((subtitle, turns, lines), beside) = (self.shading_lines(&system, page), true);
                 lines
             }
+            Place::DualScreen => {
+                ((subtitle, turns), beside) = ((t!("Dual-screen").into(), true), true);
+                dual_lines(self.settings.dual_screen()).into()
+            }
             Place::Settings => {
                 (subtitle, turns) = (t!("Settings").into(), true);
                 let note = game.overrides().setting(SHOW_FPS).map_or_else(|| t!("Frames per second during play").into(), |o| o.about());
                 let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note);
                 let lockstep = game.tuning().map(|_| Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")));
-                [fps].into_iter().chain(lockstep).chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
+                let dual = crate::dual::console(&system).map(|_| Line::new(t!("Dual-screen..."), "", t!("Where the console's two screens are shown")));
+                [fps].into_iter().chain(dual).chain(lockstep).chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
             }
             Place::Lockstep => {
                 (subtitle, turns) = (t!("Netplay Lockstep").into(), true);
@@ -273,7 +303,7 @@ impl Qt {
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), fixed: l.fixed, still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), fixed: l.fixed, grey: l.fixed && *place == Place::DualScreen, still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
             menu.point_at(line.min(lines.len().saturating_sub(1)));
         }
@@ -387,13 +417,18 @@ impl Qt {
                 self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
-                let lockstep = game.tuning().is_some() as usize;
-                match line.checked_sub(1 + lockstep) {
+                let pages: Vec<Place> = crate::dual::console(&system).map(|_| Place::DualScreen).into_iter().chain(game.tuning().map(|_| Place::Lockstep)).collect();
+                match line.checked_sub(1 + pages.len()) {
                     None if line == 0 => game.show_fps(!game.shows_fps())?,
-                    None => return Ok(if turn.is_none() { Step::Show(Place::Lockstep, 0) } else { Step::Show(Place::Settings, line) }),
+                    None => return Ok(if turn.is_none() { Step::Show(pages[line - 1].clone(), 0) } else { Step::Show(Place::Settings, line) }),
                     Some(n) => self.ra_settings().get(n).map(|l| l.what).map_or(Ok(()), |what| self.change_ra(what))?,
                 }
                 Step::Show(Place::Settings, line)
+            }
+            Place::DualScreen => {
+                self.turn_dual(line, turn)?;
+                self.backdrop(false);
+                Step::Show(Place::DualScreen, line)
             }
             Place::Lockstep => {
                 if let Some(now) = game.tuning().filter(|n| n.own) {
@@ -429,7 +464,8 @@ impl Qt {
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
-            Place::Lockstep => Step::Show(Place::Settings, 1),
+            Place::DualScreen => Step::Show(Place::Settings, 1),
+            Place::Lockstep => Step::Show(Place::Settings, 1 + crate::dual::console(system).is_some() as usize),
             Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
         }
     }
@@ -493,7 +529,7 @@ impl Qt {
                 self.show_place(game, &place, line, "");
             }
             tuning = now;
-            let beside = matches!(place, Place::Shaders(_));
+            let beside = is_beside(&place);
             // Also of a game that others go on with
             let every = if beside { Some(PREVIEW) } else { crate::netplay::play::goes_on().then_some(GOING) };
             // Turned round
@@ -515,9 +551,9 @@ impl Qt {
             };
             match step {
                 Ok(Step::Show(next, line)) => {
-                    let was_beside = matches!(place, Place::Shaders(_));
+                    let was_beside = is_beside(&place);
                     place = next;
-                    if was_beside && place == Place::Main {
+                    if was_beside && !is_beside(&place) {
                         self.backdrop(false);
                     }
                     self.show_place(game, &place, line, "");

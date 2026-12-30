@@ -394,6 +394,7 @@ impl Wrap {
     }
 }
 
+#[derive(Clone)]
 struct Pass {
     source: String,
     /// None: not said
@@ -410,6 +411,7 @@ struct Pass {
     feedback: bool,
 }
 
+#[derive(Clone)]
 struct Image {
     name: String,
     size: (u32, u32),
@@ -465,6 +467,7 @@ impl Parameter {
 }
 
 /// A shader, read but not yet in the graphics card
+#[derive(Clone)]
 pub struct Preset {
     passes: Vec<Pass>,
     images: Vec<Image>,

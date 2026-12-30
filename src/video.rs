@@ -5,6 +5,7 @@
 //! "shared context" arrangement); framebuffer objects are not shareable, so that one belongs to
 //! the core's context.
 use crate::core::{Frame, HwRender, State};
+use crate::dual::{self, Area, Arrangement, Console, Layout, Placed, Second};
 use crate::shader::{Chain, Destination, Parameter, Preset};
 use glow::HasContext;
 use std::collections::HashMap;
@@ -75,12 +76,22 @@ pub trait Surface {
     fn second(&self) -> Option<(u32, u32)> {
         None
     }
+    /// Is it larger than the window's, as far as one knows?
+    fn is_second_larger(&self) -> bool {
+        self.second().is_some_and(|(w, h)| (w as u64 * h as u64) > { let (w, h) = self.size(); w as u64 * h as u64 })
+    }
+    /// Some: only one of the two is known to feel fingers, and it is the second, or it is not.
+    fn is_second_touched(&self) -> Option<bool> {
+        None
+    }
     /// Has the window's context draw on the second screen; false if it cannot.
     fn begin_second(&self) -> bool {
         false
     }
     /// Shows what was drawn on the second screen, and has the context draw on the window again.
     fn end_second(&self) {}
+    /// Nothing more is shown there for now.
+    fn leave_second(&self) {}
 }
 
 fn load(surface: &dyn Surface) -> glow::Context {
@@ -181,6 +192,8 @@ pub struct Picture<'a> {
     pub rotation: u32,
     pub hw: Option<&'a HwTarget>,
     pub bottom_left_origin: bool,
+    /// If the console has two screens, are they one above the other here?
+    pub split: bool,
 }
 
 impl<'a> Picture<'a> {
@@ -190,15 +203,9 @@ impl<'a> Picture<'a> {
             rgba: (fresh && !frame.hw).then_some(&frame.rgba[..]), width: frame.width, height: frame.height,
             aspect: s.av.geometry.aspect_ratio, rotation: s.rotation, hw: s.hw_target.as_ref().filter(|_| frame.hw),
             bottom_left_origin: s.hw.is_some_and(|h| h.bottom_left_origin),
+            split: s.dual.is_none_or(|d| d.is_split(|key| s.option_value(key))),
         }
     }
-}
-
-/// A point in some lines of the picture, from `input::pointer`, as a point in all of it. `rows`: the
-/// first line and how many, as parts of its height.
-pub fn in_rows((x, y): (i16, i16), (first, lines): (f32, f32)) -> (i16, i16) {
-    let f = (y as f32 / 32767.0 + 1.0) / 2.0;
-    (x, (((first + f * lines) * 2.0 - 1.0) * 32767.0) as i16)
 }
 
 /// Something over the picture
@@ -228,18 +235,22 @@ pub struct Video {
     vertices: glow::Buffer,
     texture: glow::Texture,
     texture_size: (u32, u32),
-    chain: Option<Chain>,
+    /// The shader, once for each of a console's screens that was shown: they are not equally large, and it may look at
+    /// earlier pictures.
+    chains: Vec<Chain>,
     /// The line that shaders start with in this context, or empty
     version: &'static str,
     es: bool,
     /// x, y, width, height of the picture in the window, from its top left, in pixels.
     pub viewport: (i32, i32, i32, i32),
-    /// The picture is two screens, one above the other, and each goes on one if there are two.
-    pub split: bool,
-    /// Where the window shows lines of the picture: the first and how many, as parts of its height
-    pub rows: (f32, f32),
-    /// Where the second screen shows the picture, as `viewport`, and which lines, as `rows`
-    pub second_place: Option<((i32, i32, i32, i32), (f32, f32))>,
+    /// The console has two screens, one above the other in the picture.
+    pub dual: Option<&'static Console>,
+    /// How they are to be placed
+    pub arrangement: Arrangement,
+    /// What of the picture the window shows where
+    shown: Vec<Placed>,
+    /// The same for the second screen
+    shown_second: Option<Placed>,
 }
 
 const VERTEX: &str = "
@@ -252,14 +263,14 @@ void main() { at = texel; gl_Position = vec4(position, 0.0, 1.0); }";
 const FRAGMENT: &str = "
 IN vec2 at;
 uniform sampler2D picture;
-uniform vec2 frame_size;
+uniform vec4 part;
 uniform vec2 texture_size;
 uniform vec2 scale;
 void main() {
     vec2 reach = 0.5 - 0.5 / scale;
     vec2 centre = fract(at) - 0.5;
     vec2 blend = (centre - clamp(centre, -reach, reach)) * scale + 0.5;
-    vec2 texel = clamp(floor(at) + blend, vec2(0.5), frame_size - 0.5);
+    vec2 texel = clamp(floor(at) + blend, part.xy + 0.5, part.zw - 0.5);
     COLOR = vec4(SAMPLE(picture, texel / texture_size).rgb, 1.0);
 }";
 
@@ -331,7 +342,7 @@ impl Video {
             }
             (program, vertices, texture)
         };
-        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chain: None, version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), split: false, rows: (0.0, 1.0), second_place: None })
+        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chains: Vec::new(), version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), dual: None, arrangement: Arrangement::default(), shown: Vec::new(), shown_second: None })
     }
 
     /// Leaves the core's context current.
@@ -363,18 +374,16 @@ impl Video {
     /// Err: this graphics card or driver cannot do it, and there is none now. None: no shader.
     pub fn set_shader(&mut self, preset: Option<Preset>) -> Result<(), String> {
         self.surface.make_current(Context::Window)?;
-        if let Some(mut old) = self.chain.take() {
-            old.delete(&self.gl);
-        }
+        self.chains.drain(..).for_each(|mut old| old.delete(&self.gl));
         let made = preset.map(|p| Chain::new(&self.gl, p, self.version, self.es)).transpose();
         self.restore();
-        self.chain = made?;
+        self.chains.extend(made?);
         Ok(())
     }
 
     /// What can be changed about the shader
     pub fn parameters(&mut self) -> &mut [Parameter] {
-        self.chain.as_mut().map_or(&mut [], |c| &mut c.preset.parameters)
+        self.chains.first_mut().map_or(&mut [], |c| &mut c.preset.parameters)
     }
 
     /// What this file's own drawing expects to be bound
@@ -391,41 +400,73 @@ impl Video {
     /// `again`: the game is paused, and so is what the shader does over time.
     pub fn show(&mut self, p: &Picture, again: bool) -> Result<(), String> {
         self.finish_core(p)?;
-        // DS and 3DS cores put the lower screen under the upper one.
-        let second = self.surface.second().filter(|_| self.split && p.height > p.width);
-        let half = p.height / 2;
-        let rows = second.map(|_| (0, half));
-        self.viewport = self.paint(p, self.surface.size(), self.room(), None, again, rows);
-        self.rows = rows.map_or((0.0, 1.0), |_| (0.0, 0.5));
+        let (shown, second) = self.places(p, self.room());
+        self.upload(p);
+        self.paint(p, self.surface.size(), &shown, None, again);
+        self.viewport = dual::around(&shown);
+        self.shown = shown;
         self.paint_layers(self.surface.size());
         self.surface.swap();
-        self.second_place = None;
-        if let Some(size) = second.filter(|_| self.surface.begin_second()) {
-            // The texture already has the frame.
-            let rest = Picture { rgba: None, ..*p };
-            let place = self.paint(&rest, size, (0, 0, size.0, size.1), None, again, Some((half, p.height)));
-            self.surface.end_second();
-            self.second_place = Some((place, (half as f32 / p.height as f32, 1.0 - half as f32 / p.height as f32)));
+        let was_there = self.shown_second.take().is_some();
+        match second {
+            Some(place) => {
+                if let Some(size) = self.surface.second().filter(|_| self.surface.begin_second()) {
+                    self.paint(p, size, &[place], None, again);
+                    self.surface.end_second();
+                    self.shown_second = second;
+                }
+            }
+            None if was_there => {
+                // What was there last is not to stay.
+                if let Some(size) = self.surface.second().filter(|_| self.surface.begin_second()) {
+                    self.paint(p, size, &[], None, again);
+                    self.surface.end_second();
+                }
+                self.surface.leave_second();
+            }
+            None => {}
         }
         Ok(())
     }
 
-    /// Where a point of the second screen is in the picture, as `input::pointer` gives it.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub fn second_pointer(&self, x: f32, y: f32) -> Option<(i16, i16)> {
-        let (place, rows) = self.second_place?;
-        crate::input::pointer(x, y, place).map(|at| in_rows(at, rows))
+    /// Which part of the picture goes where: into this part of the window, and on the second screen. The window's context
+    /// has to be current.
+    fn places(&self, p: &Picture, room: Area) -> (Vec<Placed>, Option<Placed>) {
+        if let Some(console) = self.dual.filter(|c| p.split && p.rotation == 0 && c.fits(p.width, p.height)) {
+            let second = self.surface.second().filter(|_| self.arrangement.layout == Layout::Automatic);
+            let second = second.map(|size| Second { size, larger: self.surface.is_second_larger(), touch: self.surface.is_second_touched() });
+            return console.place(self.arrangement, room, second);
+        }
+        let mut aspect = if p.aspect > 0.0 { p.aspect } else { p.width as f32 / p.height.max(1) as f32 };
+        if p.rotation % 2 == 1 {
+            aspect = 1.0 / aspect;
+        }
+        let (room_w, room_h) = (room.2 as f32, room.3 as f32);
+        let w = room_w.min(room_h * aspect).round();
+        let h = room_h.min(room_w / aspect).round();
+        (vec![Placed { part: dual::WHOLE, at: (room.0 + ((room_w - w) / 2.0) as i32, room.1 + ((room_h - h) / 2.0) as i32, w as i32, h as i32) }], None)
     }
 
-    fn room(&self) -> (i32, i32, u32, u32) {
+    /// Where a point of the window is in the core's picture
+    pub fn pointer(&self, x: f32, y: f32) -> Option<(i16, i16)> {
+        dual::point(&self.shown, x, y)
+    }
+
+    /// The same for a point of the second screen
+    pub fn second_pointer(&self, x: f32, y: f32) -> Option<(i16, i16)> {
+        dual::point(self.shown_second.as_slice(), x, y)
+    }
+
+    fn room(&self) -> Area {
         let (w, h) = self.surface.size();
-        self.room.unwrap_or((0, 0, w, h))
+        let (x, y, w, h) = self.room.unwrap_or((0, 0, w, h));
+        (x, y, w as i32, h as i32)
     }
 
     /// The size of what there is for the game, in pixels: the window without the buttons on a touch screen
     pub fn size(&self) -> (u32, u32) {
         let (_, _, w, h) = self.room();
-        (w, h)
+        (w as u32, h as u32)
     }
 
     /// How much of that is empty left of the game
@@ -502,8 +543,9 @@ impl Video {
         self.surface.make_current(Context::Window)
     }
 
-    /// The same as a picture of this size: RGBA lines from the top. `again` as for `show`
-    pub fn snapshot(&mut self, p: &Picture, (width, height): (u32, u32), again: bool) -> Result<Vec<u8>, String> {
+    /// The same as a picture of this size: RGBA lines from the top. `again` as for `show`. `placed`: as the window has it
+    /// now, not as the core drew it
+    pub fn snapshot(&mut self, p: &Picture, (width, height): (u32, u32), again: bool, placed: bool) -> Result<Vec<u8>, String> {
         self.finish_core(p)?;
         let mut pixels = vec![0; width as usize * height as usize * 4];
         unsafe {
@@ -514,7 +556,9 @@ impl Video {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             self.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
             self.restore();
-            self.paint(p, (width, height), (0, 0, width, height), Some(framebuffer), again, None);
+            self.upload(p);
+            let (shown, _) = self.places(&Picture { split: placed && p.split, rgba: None, ..*p }, (0, 0, width as i32, height as i32));
+            self.paint(p, (width, height), &shown, Some(framebuffer), again);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             self.gl.read_pixels(0, 0, width as i32, height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
             self.gl.delete_framebuffer(framebuffer);
@@ -525,88 +569,106 @@ impl Video {
         Ok(pixels.chunks_exact(line).rev().flatten().copied().collect())
     }
 
-    /// Draws into the window, or into a framebuffer of this size: only lines `rows.0` to `rows.1` of
-    /// the picture if there are rows, and then without a shader. `room`: the part of it to use. Returns where the picture is.
-    fn paint(&mut self, p: &Picture, (win_w, win_h): (u32, u32), room: (i32, i32, u32, u32), framebuffer: Option<glow::Framebuffer>, again: bool, rows: Option<(u32, u32)>) -> (i32, i32, i32, i32) {
-        let lines = rows.map_or(p.height, |r| r.1.saturating_sub(r.0));
-        let square = p.width as f32 / lines.max(1) as f32;
-        let mut aspect = if p.aspect > 0.0 { p.aspect * p.height as f32 / lines.max(1) as f32 } else { square };
-        if p.rotation % 2 == 1 {
-            aspect = 1.0 / aspect;
-        }
-        let (room_w, room_h) = (room.2 as f32, room.3 as f32);
-        let w = room_w.min(room_h * aspect).round();
-        let h = room_h.min(room_w / aspect).round();
-        let viewport = (room.0 + ((room_w - w) / 2.0) as i32, room.1 + ((room_h - h) / 2.0) as i32, w as i32, h as i32);
-        if let Some(rgba) = p.rgba {
-            let pixels = glow::PixelUnpackData::Slice(Some(rgba));
-            let (w, h) = (p.width as i32, p.height as i32);
-            unsafe {
-                if self.texture_size == (p.width, p.height) {
-                    self.gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
-                } else {
-                    self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
-                    self.texture_size = (p.width, p.height);
-                }
+    /// Puts what the core drew into the texture, unless it is there.
+    fn upload(&mut self, p: &Picture) {
+        let Some(rgba) = p.rgba else { return };
+        let pixels = glow::PixelUnpackData::Slice(Some(rgba));
+        let (w, h) = (p.width as i32, p.height as i32);
+        unsafe {
+            if self.texture_size == (p.width, p.height) {
+                self.gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+            } else {
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+                self.texture_size = (p.width, p.height);
             }
         }
-        let clear = |gl: &glow::Context| unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer);
-            gl.viewport(0, 0, win_w as i32, win_h as i32);
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        };
-        clear(&self.gl);
-        let (x, y, w, h) = viewport;
-        if p.width == 0 || w <= 0 || h <= 0 || (p.hw.is_none() && self.texture_size.0 == 0) {
-            return viewport;
-        }
-        let place = (x, win_h as i32 - y - h, w, h);
-        let size = p.hw.map_or(self.texture_size, |t| (t.width, t.height));
-        let source = (p.hw.map_or(self.texture, |t| t.texture), size, p.hw.is_some() && p.bottom_left_origin);
-        let frame = (p.width, p.height);
-        if let Some(mut chain) = self.chain.take_if(|_| rows.is_none()) {
-            let drawn = chain.input(&self.gl, frame, again).and_then(|input| {
-                unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(input)) };
-                // Its first line at the bottom, which is where textures start
-                self.quad(source, frame, None, (0, 0, frame.0 as i32, frame.1 as i32), 0, true);
-                let to = Destination { framebuffer, viewport: place, rotation: p.rotation };
-                chain.draw(&self.gl, self.vertices, &to, again)
-            });
-            self.restore();
-            match drawn {
-                Ok(rest) => {
-                    unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer) };
-                    if let Some((texture, size)) = rest {
-                        self.quad((texture, size, false), size, None, place, p.rotation, false);
-                    }
-                    self.chain = Some(chain);
-                    return viewport;
-                }
-                Err(e) => {
-                    eprintln!("the shader is switched off: {e}");
-                    chain.delete(&self.gl);
-                    clear(&self.gl);
-                }
-            }
-        }
-        self.quad(source, frame, rows, place, p.rotation, false);
-        viewport
     }
 
-    /// Draws a picture that is the first `frame` pixels of a texture of some size, which has the
-    /// first line last if the third part says so; only its lines `rows.0` to `rows.1` if given.
-    fn quad(
-        &self, (texture, size, bottom_up): (glow::Texture, (u32, u32), bool), frame: (u32, u32), rows: Option<(u32, u32)>, (x, y, w, h): (i32, i32, i32, i32), rotation: u32,
-        upside_down: bool,
-    ) {
+    /// Draws these parts of the picture into the window, or into a framebuffer of this size, with nothing around them.
+    fn paint(&mut self, p: &Picture, (win_w, win_h): (u32, u32), places: &[Placed], framebuffer: Option<glow::Framebuffer>, again: bool) {
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer);
+            self.gl.viewport(0, 0, win_w as i32, win_h as i32);
+            self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        if p.width == 0 || (p.hw.is_none() && self.texture_size.0 == 0) {
+            return;
+        }
+        let size = p.hw.map_or(self.texture_size, |t| (t.width, t.height));
+        let source = (p.hw.map_or(self.texture, |t| t.texture), size, p.hw.is_some() && p.bottom_left_origin);
+        for place in places.iter().filter(|s| s.at.2 > 0 && s.at.3 > 0) {
+            let (x, y, w, h) = place.at;
+            let to = (x, win_h as i32 - y - h, w, h);
+            let [left, top, wide, high] = place.part;
+            let edge = |at: f32, of: u32| (at * of as f32).round();
+            let part = [edge(left, p.width), edge(top, p.height), edge(left + wide, p.width), edge(top + high, p.height)];
+            // The lower screen has its own.
+            if self.shade(source, p, part, (place.part[1] > 0.0) as usize, to, framebuffer, again) {
+                continue;
+            }
+            unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer) };
+            self.quad(source, p.height, part, to, p.rotation, false);
+        }
+    }
+
+    /// Draws a part of the picture there through the shader. `which`: of the chains. False: there is none.
+    #[allow(clippy::too_many_arguments)]
+    fn shade(&mut self, source: (glow::Texture, (u32, u32), bool), p: &Picture, part: [f32; 4], which: usize, to: Area, framebuffer: Option<glow::Framebuffer>, again: bool) -> bool {
+        let Some(first) = self.chains.first() else { return false };
+        let mut drawn = Ok(None);
+        if which > 0 && self.chains.len() == 1 {
+            match Chain::new(&self.gl, first.preset.clone(), self.version, self.es) {
+                Ok(chain) => self.chains.push(chain),
+                Err(e) => drawn = Err(e),
+            }
+            self.restore();
+        }
+        if drawn.is_ok() {
+            let mut chain = self.chains.swap_remove(which);
+            if which > 0 {
+                chain.preset.parameters.clone_from(&self.chains[0].preset.parameters);
+            }
+            let size = ((part[2] - part[0]) as u32, (part[3] - part[1]) as u32);
+            drawn = chain.input(&self.gl, size, again).and_then(|input| {
+                unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(input)) };
+                // Its first line at the bottom, which is where textures start
+                self.quad(source, p.height, part, (0, 0, size.0 as i32, size.1 as i32), 0, true);
+                chain.draw(&self.gl, self.vertices, &Destination { framebuffer, viewport: to, rotation: p.rotation }, again)
+            });
+            // Where it was
+            self.chains.push(chain);
+            let last = self.chains.len() - 1;
+            self.chains.swap(which, last);
+            self.restore();
+        }
+        match drawn {
+            Ok(rest) => {
+                unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, framebuffer) };
+                if let Some((texture, size)) = rest {
+                    self.quad((texture, size, false), size.1, [0.0, 0.0, size.0 as f32, size.1 as f32], to, p.rotation, false);
+                }
+                true
+            }
+            Err(e) => {
+                eprintln!("the shader is switched off: {e}");
+                self.chains.drain(..).for_each(|mut c| c.delete(&self.gl));
+                self.restore();
+                false
+            }
+        }
+    }
+
+    /// Draws a part of a picture: from its left and top edge to its right and bottom one, in pixels. The picture is so high
+    /// and the first pixels of a texture of some size, which has the first line last if the third part says so.
+    fn quad(&self, (texture, size, bottom_up): (glow::Texture, (u32, u32), bool), height: u32, [left, first, right, last]: [f32; 4], (x, y, w, h): Area, rotation: u32, upside_down: bool) {
         let gl = &self.gl;
-        let (fw, fh) = (frame.0 as f32, frame.1 as f32);
-        let (first, last) = rows.map_or((0.0, fh), |r| (r.0 as f32, r.1 as f32));
-        let (top, bottom) = if bottom_up != upside_down { (fh - first, fh - last) } else { (first, last) };
+        // Its lines as the texture counts them
+        let (upper, lower) = if bottom_up { (height as f32 - first, height as f32 - last) } else { (first, last) };
+        let (top, bottom) = if upside_down { (lower, upper) } else { (upper, lower) };
         // Corners in order, counter-clockwise from the top left; turning the picture shifts them.
         let screen = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0f32)];
-        let picture = [(0.0, top), (0.0, bottom), (fw, bottom), (fw, top)];
+        let picture = [(left, top), (left, bottom), (right, bottom), (right, top)];
         let mut data = Vec::with_capacity(64);
         for i in [0, 1, 3, 2] {
             let (s, t) = (screen[(i + rotation as usize) % 4], picture[i]);
@@ -616,9 +678,9 @@ impl Video {
         unsafe {
             gl.viewport(x, y, w, h);
             let uniform = |name| gl.get_uniform_location(self.program, name);
-            gl.uniform_2_f32(uniform("frame_size").as_ref(), fw, fh);
+            gl.uniform_4_f32(uniform("part").as_ref(), left, upper.min(lower), right, upper.max(lower));
             gl.uniform_2_f32(uniform("texture_size").as_ref(), size.0 as f32, size.1 as f32);
-            gl.uniform_2_f32(uniform("scale").as_ref(), (across as f32 / fw).max(1.0), (down as f32 / (last - first).max(1.0)).max(1.0));
+            gl.uniform_2_f32(uniform("scale").as_ref(), (across as f32 / (right - left).max(1.0)).max(1.0), (down as f32 / (last - first).max(1.0)).max(1.0));
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &data, glow::STREAM_DRAW);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);

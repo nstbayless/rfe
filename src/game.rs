@@ -589,6 +589,7 @@ fn play_loaded(
         }
         if changes.replace(crate::settings::changes()) != Some(crate::settings::changes()) {
             shows_fps = settings.shows_fps();
+            ui.screen().arrangement = settings.dual_screen();
             // Not in netplay: others press buttons as well, and a frame may be run more than once.
             let account = Account::load(&secrets).filter(|_| settings.achievements() && netplay.is_none() && stress.is_none());
             if achievements.as_ref().map(|a| &a.account) != account.as_ref() {

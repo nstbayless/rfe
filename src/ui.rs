@@ -69,6 +69,8 @@ pub enum Place {
     Settings,
     /// Rollback and delay
     Lockstep,
+    /// How the two screens of a console are placed
+    DualScreen,
     Achievements,
     Manual,
     /// Whether to do these after all

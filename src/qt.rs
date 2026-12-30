@@ -3,7 +3,7 @@
 use crate::core::{HwRender, Input};
 use crate::cores::{CoreInfo, Dirs};
 use crate::glyphs::{self, Glyph};
-use crate::input::{pointer, Host, Kind, Model, Pads, Source, KEYBOARD};
+use crate::input::{Host, Kind, Model, Pads, Source, KEYBOARD};
 use crate::netplay::seats;
 use crate::lobby::{Lobby, Outcome, Plugged, Press, Seat, Step};
 use crate::menu::{Action, Answer, EditPart, Item, Menu, PadsPage, Page, PlayerPart, Prompts};
@@ -168,6 +168,19 @@ extern "C" {
     fn rfq_poll(out: *mut ZqEvents);
 }
 
+// The second display of a PC. Android has its own (src/android.rs).
+#[cfg(not(target_os = "android"))]
+extern "C" {
+    fn rfq_second_size(width: *mut u32, height: *mut u32) -> bool;
+    fn rfq_second_larger() -> bool;
+    /// 1: only that one feels fingers, 0: only the other, -1: unknown or both
+    fn rfq_second_touched() -> c_int;
+    fn rfq_second_begin() -> bool;
+    fn rfq_second_end();
+    fn rfq_second_leave();
+    fn rfq_second_mouse(x: *mut c_int, y: *mut c_int, down: *mut bool) -> bool;
+}
+
 fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
 }
@@ -224,6 +237,41 @@ impl Surface for QtSurface {
     #[cfg(target_os = "android")]
     fn second(&self) -> Option<(u32, u32)> {
         crate::android::second_size()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn second(&self) -> Option<(u32, u32)> {
+        let (mut w, mut h) = (0, 0);
+        unsafe { rfq_second_size(&mut w, &mut h) }.then_some((w, h))
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn is_second_larger(&self) -> bool {
+        unsafe { rfq_second_larger() }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn is_second_touched(&self) -> Option<bool> {
+        match unsafe { rfq_second_touched() } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn begin_second(&self) -> bool {
+        unsafe { rfq_second_begin() }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn end_second(&self) {
+        unsafe { rfq_second_end() }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn leave_second(&self) {
+        unsafe { rfq_second_leave() }
     }
 
     #[cfg(target_os = "android")]
@@ -1637,6 +1685,9 @@ impl Ui for Qt {
     }
 
     fn open_screen(&mut self, title: &str, system: &str, aspect: f32, hw: Option<&HwRender>) -> Result<(), String> {
+        let (console, how) = (crate::dual::console(system), self.settings.dual_screen());
+        // The window is to suit how its screens are placed.
+        let aspect = console.and_then(|c| c.shape(how)).unwrap_or(aspect);
         let request = GlRequest::new(hw);
         let (api, major, minor) = match request.api {
             Api::Compatible => (0, 0, 0),
@@ -1649,7 +1700,7 @@ impl Ui for Qt {
         self.title = title.into();
         match Video::new(Box::new(QtSurface), &request) {
             Ok(mut video) => {
-                video.split = matches!(system, "nds" | "3ds");
+                (video.dual, video.arrangement) = (console, how);
                 self.shape = aspect;
                 self.video = Some(video);
                 self.start_with_shader(system);
@@ -1873,12 +1924,18 @@ impl Ui for Qt {
 
 fn add_qt_input(input: &mut Input, port: usize, e: &ZqEvents, video: &Video) {
     let point = &mut input.points[port];
-    point.at = e.mouse_inside.then(|| pointer(e.mouse_x as f32, e.mouse_y as f32, video.viewport)).flatten().map(|at| crate::video::in_rows(at, video.rows));
+    point.at = e.mouse_inside.then(|| video.pointer(e.mouse_x as f32, e.mouse_y as f32)).flatten();
     point.left |= e.mouse_left;
-    // A finger on the second screen, which is the lower one of DS and 3DS games
+    // On the second display, which may have one of the screens of a DS or 3DS game
     #[cfg(target_os = "android")]
-    if let Some(at) = crate::android::second_touch().and_then(|(x, y)| video.second_pointer(x, y)) {
-        (point.at, point.left) = (Some(at), true);
+    let second = crate::android::second_touch().map(|(x, y)| (x, y, true));
+    #[cfg(not(target_os = "android"))]
+    let second = {
+        let (mut x, mut y, mut down) = (0, 0, false);
+        unsafe { rfq_second_mouse(&mut x, &mut y, &mut down) }.then_some((x as f32, y as f32, down))
+    };
+    if let Some((at, down)) = second.and_then(|(x, y, down)| Some((video.second_pointer(x, y)?, down))) {
+        (point.at, point.left) = (Some(at), down);
     }
     point.right |= e.mouse_right;
     point.moved = (e.moved_x.clamp(-0x7fff, 0x7fff) as i16, e.moved_y.clamp(-0x7fff, 0x7fff) as i16);

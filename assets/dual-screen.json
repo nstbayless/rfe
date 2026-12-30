@@ -1,0 +1,61 @@
+{
+  "about": [
+    "Consoles with two screens. rfe itself places the two (src/dual.rs), so their cores always have to draw the upper one right",
+    "above the lower one, and whatever would change that is kept from the user and from the core.",
+    "consoles: how wide and high the screens are. The narrower one is in the middle.",
+    "cores, options: what these are always set to; null: to what is usual. They are not shown. Unknown ones do not matter.",
+    "withheld: buttons that only change the layout, by libretro's numbers. The core is never told of them.",
+    "swaps: a button that the console has, but which also changes the layout. While it is held the option has this value, which",
+    "makes the core change from the wrong layout to the right one. name: what the button is called instead.",
+    "one picture: options with which the picture is not just the two screens. Then it is shown as it comes."
+  ],
+  "consoles": {
+    "nds": {"top": [256, 192], "bottom": [256, 192]},
+    "3ds": {"top": [400, 240], "bottom": [320, 240]}
+  },
+  "cores": {
+    "melondsds": {
+      "options": {
+        "melonds_number_of_screen_layouts": "1", "melonds_screen_layout1": "top-bottom", "melonds_screen_layout2": null, "melonds_screen_layout3": null, "melonds_screen_layout4": null,
+        "melonds_screen_layout5": null, "melonds_screen_layout6": null, "melonds_screen_layout7": null, "melonds_screen_layout8": null, "melonds_hybrid_ratio": null, "melonds_hybrid_small_screen": null,
+        "melonds_opengl_filtering": null, "melonds_screen_gap": "0", "melonds_secondary_screen_scale": "100", "melonds_secondary_screen_filtering": null, "melonds_show_current_layout": "disabled"
+      },
+      "withheld": [15]
+    },
+    "melonds": {
+      "options": {"melonds_screen_layout": "Top/Bottom", "melonds_swapscreen_mode": null, "melonds_screen_gap": "0", "melonds_hybrid_small_screen": null, "melonds_hybrid_ratio": null},
+      "withheld": [13]
+    },
+    "desmume": {
+      "options": {
+        "desmume_screens_layout": "top/bottom", "desmume_screens_gap": "0", "desmume_hybrid_layout_ratio": null, "desmume_hybrid_layout_scale": null, "desmume_hybrid_showboth_screens": null,
+        "desmume_hybrid_cursor_always_smallscreen": null, "desmume_input_rotation": "0"
+      },
+      "withheld": [15]
+    },
+    "desmume2015": {
+      "options": {
+        "desmume_screens_layout": "top/bottom", "desmume_screens_gap": "0", "desmume_hybrid_layout_scale": null, "desmume_hybrid_showboth_screens": null, "desmume_hybrid_cursor_always_smallscreen": null
+      },
+      "withheld": [15]
+    },
+    "noods": {
+      "options": {
+        "noods_screenArrangement": "Vertical", "noods_screenRotation": "Normal", "noods_screenSizing": "Even", "noods_screenPosition": "Center", "noods_screenGap": "None", "noods_swapScreenMode": null
+      },
+      "withheld": [13]
+    },
+    "azahar": {
+      "options": {"citra_frontend_layout": "off", "citra_layout_option": "default", "citra_swap_screen": "Top", "citra_swap_screen_mode": "Hold", "citra_large_screen_proportion": null},
+      "swaps": {"button": 14, "option": "citra_swap_screen", "value": "Bottom", "name": "Home"},
+      "one picture": {"citra_render_3d": ["side-by-side", "side-by-side-full", "cardboard"]}
+    },
+    "citra": {
+      "options": {"citra_layout_option": "Default Top-Bottom Screen", "citra_swap_screen": "Top", "citra_swap_screen_mode": "Hold"},
+      "swaps": {"button": 14, "option": "citra_swap_screen", "value": "Bottom", "name": "Home"}
+    },
+    "citra2018": {
+      "options": {"citra2018_layout_option": "Default Top-Bottom Screen", "citra2018_swap_screen": "Top"}
+    }
+  }
+}

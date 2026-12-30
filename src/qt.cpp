@@ -157,6 +157,59 @@ protected:
     void resizeEvent(QResizeEvent *) override { events.retime = true; }
 };
 
+/* The second display of a PC, for the other screen of a DS or 3DS. The game's own context draws on it, too. It never has the
+ * keyboard: that stays with the game's window. */
+class SecondView : public QWindow {
+public:
+    bool inside = false, down = false, paced = false;
+    QPointF at;
+
+    SecondView(const QSurfaceFormat &format, QScreen *where) : QWindow(where)
+    {
+        setFlags(Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+        setSurfaceType(QSurface::OpenGLSurface);
+        setFormat(format);
+        setTitle("ReallyFriendlyEmulator");
+        setGeometry(where->geometry());
+        showFullScreen();
+    }
+
+protected:
+    void mouseMoveEvent(QMouseEvent *e) override { use(e); }
+    void mousePressEvent(QMouseEvent *e) override { use(e); }
+    void mouseReleaseEvent(QMouseEvent *e) override { use(e); }
+    bool event(QEvent *e) override
+    {
+        if (e->type() == QEvent::Leave)
+            inside = down = false;
+        return QWindow::event(e);
+    }
+
+private:
+    void use(QMouseEvent *e)
+    {
+        at = e->position() * devicePixelRatio();
+        inside = true;
+        down = e->buttons() & Qt::LeftButton;
+    }
+};
+SecondView *second = nullptr;
+
+void leaveSecond()
+{
+    delete second;
+    second = nullptr;
+}
+
+/* How large it is really, or in pixels if one of them does not say */
+bool isLarger(QScreen *a, QScreen *b)
+{
+    auto area = [](QSizeF s) { return s.width() * s.height(); };
+    if (a->physicalSize().isEmpty() || b->physicalSize().isEmpty())
+        return area(QSizeF(a->size()) * a->devicePixelRatio()) > area(QSizeF(b->size()) * b->devicePixelRatio());
+    return area(a->physicalSize()) > area(b->physicalSize());
+}
+
 enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase, Release, Wheel, PageUp, PageDown };
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
@@ -1719,6 +1772,24 @@ public:
             return box;
         };
         auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
+        auto *dual = new QComboBox;
+        QList<bool> ratioCounts;
+        for (const QJsonValue &one : before["duals"].toArray()) {
+            dual->addItem(one[1].toString(), one[0].toString());
+            ratioCounts << one[2].toBool();
+        }
+        dual->setCurrentIndex(qMax(0, dual->findData(before["dual"].toString())));
+        dual->setToolTip(T("Where the two screens of a DS or 3DS are shown"));
+        form->addRow(T("Dual-screen:"), dual);
+        auto *ratio = new QComboBox;
+        for (const QJsonValue &one : before["ratios"].toArray())
+            ratio->addItem(one.toString());
+        ratio->setCurrentText(before["ratio"].toString());
+        ratio->setToolTip(T("Size of the console's upper screen to its lower one"));
+        auto counts = [=] { ratio->setEnabled(ratioCounts.value(dual->currentIndex())); };
+        connect(dual, &QComboBox::currentIndexChanged, ratio, counts);
+        counts();
+        form->addRow(T("Size ratio:"), ratio);
         form = tab(T("Suspend Menu"));
         auto *hold = new QComboBox;
         for (int seconds : {0, 1, 2, 3, 5})
@@ -1800,7 +1871,7 @@ public:
                 newScanAtStart = scanAtStart = scan->isChecked();
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()},
+                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"dual", dual->currentData().toString()}, {"ratio", ratio->currentText()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
                 QMessageBox::warning(this, "ReallyFriendlyEmulator", error);
@@ -2307,6 +2378,7 @@ void rfq_view_close()
     window->inGame(false);
     if (QOpenGLContext *c = QOpenGLContext::currentContext())
         c->doneCurrent();
+    leaveSecond();
     window->view = nullptr;
     window->pages->removeWidget(window->container);
     delete window->container; /* and the view with it */
@@ -2325,6 +2397,77 @@ void rfq_swap()
     /* Without a visible window there is nothing to swap; the pacing notices. */
     if (window->view->isExposed())
         window->view->context->swapBuffers(window->view);
+}
+
+/* The largest display besides the one that the game fills; false if there is none, or if the game is in a window, which is not
+ * to take a whole display away from what else is there. Its window takes a moment. */
+bool rfq_second_size(uint32_t *width, uint32_t *height)
+{
+    QScreen *own = window->view->screen(), *other = nullptr;
+    if (window->isFullScreen())
+        for (QScreen *s : QGuiApplication::screens())
+            /* One with the same picture is not another. */
+            if (s != own && !s->geometry().intersects(own->geometry()) && (!other || isLarger(s, other)))
+                other = s;
+    if (second && second->screen() != other)
+        leaveSecond();
+    if (!other)
+        return false;
+    if (!second)
+        second = new SecondView(window->view->format(), other);
+    QSizeF s = QSizeF(second->size()) * second->devicePixelRatio();
+    *width = qMax(1, qRound(s.width()));
+    *height = qMax(1, qRound(s.height()));
+    return second->isExposed();
+}
+
+bool rfq_second_larger() { return second && isLarger(second->screen(), window->view->screen()); }
+
+int rfq_second_touched()
+{
+    if (!second)
+        return -1;
+    bool here = false, there = false;
+    for (const QInputDevice *d : QInputDevice::devices())
+        if (d->type() == QInputDevice::DeviceType::TouchScreen) {
+            QRect r = d->availableVirtualGeometry();
+            if (r.isEmpty())
+                return -1;
+            here |= r.intersects(window->view->screen()->geometry());
+            there |= r.intersects(second->screen()->geometry());
+        }
+    return here == there ? -1 : there;
+}
+
+void rfq_swap_interval(int interval);
+
+bool rfq_second_begin()
+{
+    if (!second || !second->isExposed() || !window->view->context->makeCurrent(second))
+        return false;
+    /* Its own pace must not hold up the game's window. */
+    if (!second->paced)
+        rfq_swap_interval(0);
+    second->paced = true;
+    return true;
+}
+
+void rfq_second_end()
+{
+    window->view->context->swapBuffers(second);
+    window->view->context->makeCurrent(window->view);
+}
+
+void rfq_second_leave() { leaveSecond(); }
+
+bool rfq_second_mouse(int *x, int *y, bool *down)
+{
+    if (!second || !second->inside)
+        return false;
+    *x = qRound(second->at.x());
+    *y = qRound(second->at.y());
+    *down = second->down;
+    return true;
 }
 
 void rfq_size(uint32_t *width, uint32_t *height)

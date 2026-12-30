@@ -79,8 +79,9 @@ To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::sho
 
 If Android has a display for presentations, as the AYN Thor's lower screen is, RfeActivity shows a
 surface there, and rfe draws on it with the same OpenGL context. DS and 3DS games, whose cores put
-one screen above the other, are split: the upper screen on the main display, the lower one on the
-second, where touches are the stylus. Other games leave it black. A television that is plugged in is
+one screen above the other, are split (src/dual.rs): the upper screen on the larger display, the lower one on the
+other, and touches are the stylus on either. With another layout than "Automatic" both are on the
+main display, and the second is black, as it is with other games. A television that is plugged in is
 left alone (`secondScreen`): Android shows a copy of the main display there.
 
 AYN's Android covers both screens with noise against burn-in when for 30 s nothing was drawn with more than 15 pictures

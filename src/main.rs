@@ -22,6 +22,7 @@ mod fetches;
 mod detect;
 mod disk;
 mod dns;
+mod dual;
 mod discover;
 #[cfg(feature = "fake-pads")]
 mod fakepads;

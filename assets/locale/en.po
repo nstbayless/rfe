@@ -1543,6 +1543,56 @@ msgstr "{free} free ({folder})"
 msgid "never played"
 msgstr "never played"
 
+#: src/dual.rs src/qt/home.rs src/setup.rs
+#, fuzzy
+msgid "Automatic"
+msgstr "Automatic"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Top/Bottom"
+msgstr "Top/Bottom"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Bottom/Top"
+msgstr "Bottom/Top"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Left/Right"
+msgstr "Left/Right"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Right/Left"
+msgstr "Right/Left"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Top only"
+msgstr "Top only"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Bottom only"
+msgstr "Bottom only"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Uses a second display if there is one, or else suits the shape of the window"
+msgstr "Uses a second display if there is one, or else suits the shape of the window"
+
+#: src/dual.rs
+#, fuzzy
+msgid "The other screen is not shown"
+msgstr "The other screen is not shown"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Both on one display. The console's upper screen is named first"
+msgstr "Both on one display. The console's upper screen is named first"
+
 #: src/fetches.rs
 #, fuzzy
 msgid "cannot start the download: {e}"
@@ -3637,6 +3687,11 @@ msgstr "Server cache"
 msgid "User Interface"
 msgstr "User Interface"
 
+#: src/qt/home.rs src/qt/pause.rs
+#, fuzzy
+msgid "Dual-screen"
+msgstr "Dual-screen"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Colours"
@@ -3872,6 +3927,11 @@ msgstr "Volume of each sound"
 msgid "In-game suspend options"
 msgstr "In-game suspend options"
 
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Where the two screens of a DS or 3DS are shown"
+msgstr "Where the two screens of a DS or 3DS are shown"
+
 #: src/qt/home.rs src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Show FPS"
@@ -3906,11 +3966,6 @@ msgstr "Landscape"
 #, fuzzy
 msgid "Portrait"
 msgstr "Portrait"
-
-#: src/qt/home.rs src/setup.rs
-#, fuzzy
-msgid "Automatic"
-msgstr "Automatic"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4116,6 +4171,11 @@ msgstr "User Interface: colours"
 #, fuzzy
 msgid "User Interface: sounds"
 msgstr "User Interface: sounds"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "User Interface: dual-screen"
+msgstr "User Interface: dual-screen"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -5116,6 +5176,26 @@ msgid_plural "{n} days ago"
 msgstr[0] "{n} day ago"
 msgstr[1] "{n} days ago"
 
+#: src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "Size of the console's upper screen to its lower one"
+msgstr "Size of the console's upper screen to its lower one"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Only with a layout that has both screens"
+msgstr "Only with a layout that has both screens"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Layout"
+msgstr "Layout"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Size ratio"
+msgstr "Size ratio"
+
 #: src/qt/pause.rs
 #, fuzzy
 msgid "Disc streaming: server connection lost"
@@ -5165,6 +5245,16 @@ msgstr "Netplay Lockstep..."
 #, fuzzy
 msgid "Rollback and delay"
 msgstr "Rollback and delay"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Dual-screen..."
+msgstr "Dual-screen..."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Where the console's two screens are shown"
+msgstr "Where the console's two screens are shown"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -6182,6 +6272,16 @@ msgstr "Small game limit:"
 #, fuzzy
 msgid "Disk &Usage…"
 msgstr "Disk &Usage…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Dual-screen:"
+msgstr "Dual-screen:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Size ratio:"
+msgstr "Size ratio:"
 
 #: src/qt.cpp
 #, fuzzy

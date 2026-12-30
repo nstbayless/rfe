@@ -1329,16 +1329,6 @@ fn move_aim(input: &mut Input, port: usize, aim: &mut (f32, f32)) {
     point.right = input.buttons[port] >> 8 & 1 != 0;
 }
 
-/// Where a point in the window (in pixels) is on the picture, for a touch screen.
-pub fn pointer(x: f32, y: f32, viewport: (i32, i32, i32, i32)) -> Option<(i16, i16)> {
-    let place = |at: f32, start: i32, size: i32| {
-        let f = (at - start as f32) / size.max(1) as f32;
-        (0.0..=1.0).contains(&f).then_some(((f * 2.0 - 1.0) * 32767.0) as i16)
-    };
-    let (left, top, width, height) = viewport;
-    place(x, left, width).zip(place(y, top, height))
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -1371,14 +1361,6 @@ pub mod tests {
         assert_eq!(doubled(&[(1, (0x28de, 0x1302), true), (2, eight, false), (3, eight, true)]), [2]);
         assert_eq!(doubled(&[(1, eight, true), (2, eight, false), (3, eight, false), (4, xbox, false)]), [2], "Steam has only one of the two");
         assert!(doubled(&[(1, eight, false), (2, eight, false), (3, (0, 0), true), (4, (0, 0), false)]).is_empty());
-    }
-
-    #[test]
-    fn pointing() {
-        let view = (100, 0, 200, 100);
-        assert_eq!(super::pointer(200.0, 50.0, view), Some((0, 0)));
-        assert_eq!(super::pointer(300.0, 0.0, view), Some((32767, -32767)));
-        assert_eq!(super::pointer(99.0, 50.0, view), None);
     }
 
     /// By SDL's names for what is on it
