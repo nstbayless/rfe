@@ -356,13 +356,14 @@ impl Qt {
                     unsafe { rfq_library_show(c(result.err().as_deref().unwrap_or_default()).as_ptr()) };
                     continue;
                 }
-                if game.is_none_or(|g| self.has_core(dirs, &g)) {
+                let ready = game.map_or(Ok(true), |g| self.has_core(dirs, &g));
+                if ready == Ok(true) {
                     return Some(path);
                 }
                 if self.closing {
                     return None;
                 }
-                unsafe { rfq_library_show(c("").as_ptr()) };
+                unsafe { rfq_library_show(c(ready.err().as_deref().unwrap_or_default()).as_ptr()) };
                 continue;
             }
             if let Some((what, path)) = self.wants_done.take() {
@@ -637,6 +638,10 @@ impl Qt {
                         looked = None;
                         continue;
                     }
+                    if let (What::Launch | What::LaunchOld, Err(e)) = (what, crate::cores::can_start(&entry.system, &entry.path)) {
+                        self.home.iter_mut().for_each(|h| h.warn(e.clone()));
+                        continue;
+                    }
                     if matches!(what, What::Launch | What::LaunchOld) && self.core_of(dirs, &entry).is_none() {
                         self.mode = Mode::Menu;
                         let ready = self.over_home(|qt| qt.has_core(dirs, &entry));
@@ -647,7 +652,7 @@ impl Qt {
                         }
                         self.home.iter_mut().for_each(|h| h.show_again());
                         self.show_game_page(dirs);
-                        if !ready {
+                        if ready != Ok(true) {
                             continue;
                         }
                     }

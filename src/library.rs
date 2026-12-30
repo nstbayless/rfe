@@ -493,6 +493,12 @@ fn stamp(dirs: &Dirs) -> String {
     all
 }
 
+/// For one file: also changes when more is known of its kind than before.
+fn stamp_of(path: &Path, stamp: &str) -> String {
+    let more = if readers::ext_of(&path.to_string_lossy()) == "cia" { " cia" } else { "" };
+    format!("{stamp}{more}")
+}
+
 fn changed(m: &std::fs::Metadata) -> u64 {
     m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
@@ -843,7 +849,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
         // This unpacks the databases built in, if need be, so it comes before the stamp.
         let (checker, stamp) = databases.get_or_insert_with(|| (crate::databases::open(dirs), stamp(dirs)));
         // With other databases, what was not certain may be found now; so it may with all of a file.
-        let better = |path: &Path, k: &Seen| k.databases != *stamp || (k.part && server.as_ref().is_some_and(|s| s.is_warm(path)));
+        let better = |path: &Path, k: &Seen| k.databases != stamp_of(path, stamp) || (k.part && server.as_ref().is_some_and(|s| s.is_warm(path)));
         let old = wanted.len();
         wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && (!k.based || !k.exact && better(&f.0, k) || !k.hashed && server.as_ref().is_none_or(|s| s.is_warm(&f.0))))));
         again += wanted.len() - old;
@@ -907,7 +913,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 queue.push_back((path.clone(), signature.clone(), false));
                 lock().total += 1;
             }
-            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp.clone(), exact, part, dated: true, hashed: true, based: true, entry });
+            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp_of(path, stamp), exact, part, dated: true, hashed: true, based: true, entry });
             unsaved = true;
             lock().done += 1;
             if live && shown.elapsed() > UPDATE {

@@ -585,7 +585,7 @@ impl Qt {
     /// The host has chosen this game: how is it to be played? Some: it is to be started.
     pub(super) fn host_game(&mut self, dirs: &Dirs, entry: &Entry) -> Result<Option<PathBuf>, String> {
         // To download it, the user may have stopped hosting.
-        if !self.has_core(dirs, entry) || self.netplay.is_none() {
+        if !self.has_core(dirs, entry)? || self.netplay.is_none() {
             return Ok(None);
         }
         let warm = Warm::new(dirs, 0);

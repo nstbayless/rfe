@@ -8,6 +8,7 @@
     "and is wrong for some. In the system folder, with what each is. Of each group one is enough; a name with a / at its end is a folder",
     "that must have something in it. needed: it does not start without. useful: it has a replacement of its own, but the real one is better.",
     "optional: it uses it if it is there. only discs: for games on discs. Nothing: it uses none for this console.",
+    "not started: by console, extensions of games that no core can start, unless the .info file of one lists it after all.",
     "streams: how a core reads games through libretro's file system, so that they can be played while they are downloaded. always; or",
     "with scheme: only if the path has one. android: as always, but its builds for other systems read files by themselves."
   ],
@@ -48,6 +49,7 @@
   },
   "same": {"mupen64plus_next_gles3": "mupen64plus_next"},
   "left out": ["mupen64plus_next_gles2"],
+  "not started": {"3ds": ["cia"]},
   "bios": {
     "nes": {
       "*": {}

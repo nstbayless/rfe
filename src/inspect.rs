@@ -425,6 +425,8 @@ mod tests {
         assert!(i.ask(|g| g.contents(1).is_none()).unwrap());
         assert!(has_contents("psx", Path::new("a.cue")) && !has_contents("pce", Path::new("a.pce")) && !has_contents("gc", Path::new("a.7z")) && has_header("nes", Path::new("a.zip")) && has_header("wii", Path::new("a.wad")) && !has_header("wii", Path::new("a.zip")));
         drop((s, i));
-        std::fs::remove_dir_all(root).unwrap();
+        // Its thread may still be writing down what it has read.
+        let gone = (0..100).any(|_| std::fs::remove_dir_all(&root).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+        assert!(gone);
     }
 }

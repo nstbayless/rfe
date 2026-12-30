@@ -423,6 +423,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
     if known.is_empty() {
         return Err(t!("no core available for {system}", system = system.name));
     }
+    cores::can_start(&system.id, rom)?;
     let mut failed: Vec<&str> = Vec::new();
     let mut problem = String::new();
     let mut choose = false;

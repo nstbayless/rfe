@@ -192,7 +192,7 @@ impl Qt {
     fn launch_saved(&mut self, shown: &Shown, set: &Set, slot: Option<usize>, state: Option<&Path>) -> Result<Done, String> {
         let (settings, dirs, system, rom, wanted) = (self.settings.clone(), shown.dirs.clone(), shown.system.clone(), shown.rom.clone(), set.clone());
         let game = Entry { path: shown.rom.clone(), system: shown.system.clone(), ..Default::default() };
-        if state.is_none() && !self.has_core(&shown.dirs, &game) {
+        if state.is_none() && !self.has_core(&shown.dirs, &game)? {
             return Ok(Done::Nothing);
         }
         let done = self.with_target(self.target_of(shown), move |target| saves::enable(&settings, &dirs, &system, &rom, &wanted, target));

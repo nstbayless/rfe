@@ -108,6 +108,7 @@ impl Qt {
     pub(super) fn game_lines(&self, dirs: &Dirs, game: &Entry) -> Vec<(What, Line)> {
         let line = |what, name: &str, value: String, note: &str| (what, Line { name: name.into(), value, note: note.into(), ..Default::default() });
         let old = crate::updates::is_outdated(dirs, &game.path);
+        let starts = crate::cores::can_start(&game.system, &game.path);
         // For a host it leads to the lobby, with this game.
         let hosts = self.is_hosting();
         let (plain, updating) = match hosts {
@@ -148,8 +149,11 @@ impl Qt {
         if self.settings.achievements() && crate::achievements::covers(&game.system) {
             lines.push(line(What::Achievements, t!("Achievements..."), String::new(), t!("Progress and leaderboards")));
         }
+        if let Err(e) = &starts {
+            lines[0].1.note = e.clone();
+        }
         let core = self.core_of(dirs, game);
-        lines.push(line(What::Core, if core.is_some() { t!("Core...") } else { t!("Set Core...") }, core.map_or(String::new(), |c| c.name.into()), t!("Emulator core for this game")));
+        lines.extend(starts.is_ok().then(|| line(What::Core, if core.is_some() { t!("Core...") } else { t!("Set Core...") }, core.map_or(String::new(), |c| c.name.into()), t!("Emulator core for this game"))));
         lines.push(line(What::Settings, t!("Settings..."), String::new(), t!("Settings for this game only")));
         if crate::hacks::has_any(&game.system) {
             let mut hacks = line(What::Hacks, t!("Cheats, Hacks, & Patches..."), String::new(), t!("Romhacks, Game Genie, Action Replay"));
@@ -413,13 +417,14 @@ impl Qt {
     }
 
     /// Before a game is played: one that has no core yet gets one here, not in the game's own process. False: the
-    /// user went back.
-    pub(super) fn has_core(&mut self, dirs: &Dirs, game: &Entry) -> bool {
+    /// user went back. Err: there is none for such files.
+    pub(super) fn has_core(&mut self, dirs: &Dirs, game: &Entry) -> Result<bool, String> {
+        crate::cores::can_start(&game.system, &game.path)?;
         let known = for_system(&game.system);
         if known.is_empty() || self.core_of(dirs, game).is_some() {
-            return true;
+            return Ok(true);
         }
-        self.pick_core(dirs, &self.title_of(game), "", String::new(), &[], "", (&game.system, &game.path)).is_some()
+        Ok(self.pick_core(dirs, &self.title_of(game), "", String::new(), &[], "", (&game.system, &game.path)).is_some())
     }
 
     fn set_core(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {

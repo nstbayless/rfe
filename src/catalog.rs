@@ -20,6 +20,8 @@ pub struct CoreInfo {
     /// Empty if it has none, or only says that it is from Git
     pub version: &'static str,
     pub experimental: bool,
+    /// Extensions of the files that it says it can start, in lower case
+    pub starts: &'static str,
     /// Files in the BIOS folder, as libretro says: see `cores::bios`
     pub needed: &'static [Bios],
     pub optional: &'static [Bios],
@@ -118,8 +120,9 @@ fn put_together(files: Vec<String>, here: Vec<String>, infos: &HashMap<String, H
         let name = [of("corename"), of("display_name"), id].into_iter().find(|n| !n.is_empty()).unwrap_or(id);
         let version = Some(of("display_version")).filter(|v| !v.eq_ignore_ascii_case("git")).unwrap_or_default();
         let (id, name, about, file, version) = (keep(id), keep(name), keep(of("description")), keep(&file), keep(version));
+        let starts = keep(&of("supported_extensions").to_lowercase());
         for system in systems {
-            all.entry(system).or_default().push(CoreInfo { id, name, about, file, version, experimental: of("is_experimental") == "true", needed, optional });
+            all.entry(system).or_default().push(CoreInfo { id, name, about, file, version, experimental: of("is_experimental") == "true", starts, needed, optional });
         }
     }
     all.into_iter().map(|(system, mut cores)| {

@@ -415,6 +415,16 @@ msgstr "Partition"
 
 #: gamechecker/src/inspect.rs
 #, fuzzy
+msgid "Title id"
+msgstr "Title id"
+
+#: gamechecker/src/inspect.rs
+#, fuzzy
+msgid "Encryption"
+msgstr "Encryption"
+
+#: gamechecker/src/inspect.rs
+#, fuzzy
 msgid "Program id"
 msgstr "Program id"
 
@@ -422,11 +432,6 @@ msgstr "Program id"
 #, fuzzy
 msgid "Format version"
 msgstr "Format version"
-
-#: gamechecker/src/inspect.rs
-#, fuzzy
-msgid "Encryption"
-msgstr "Encryption"
 
 #: gamechecker/src/inspect.rs
 #, fuzzy
@@ -687,11 +692,6 @@ msgstr "Save memory"
 #, fuzzy
 msgid "Clock"
 msgstr "Clock"
-
-#: gamechecker/src/inspect.rs
-#, fuzzy
-msgid "Title id"
-msgstr "Title id"
 
 #: gamechecker/src/inspect.rs
 #, fuzzy
@@ -1317,6 +1317,11 @@ msgstr "cannot read core options"
 #, fuzzy
 msgid "the core reported no options"
 msgstr "the core reported no options"
+
+#: src/cores.rs
+#, fuzzy
+msgid "No core that can launch this file type (.{ext})"
+msgstr "No core that can launch this file type (.{ext})"
 
 #: src/cores.rs
 #, fuzzy

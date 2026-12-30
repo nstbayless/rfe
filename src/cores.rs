@@ -27,6 +27,17 @@ pub fn streams(core: &str) -> Option<Streams> {
     }
 }
 
+/// Err: no core starts files of this kind, though they are games. There are few of them, see notes.json; what
+/// else a core does not list, it may still start.
+pub fn can_start(system: &str, game: &Path) -> Result<(), String> {
+    let ext = game.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let listed = NOTES["not started"][system].as_array().is_some_and(|l| l.iter().any(|e| *e == ext));
+    if listed && !for_system(system).iter().any(|c| c.starts.split('|').any(|e| e == ext)) {
+        return Err(t!("No core that can launch this file type (.{ext})", ext));
+    }
+    Ok(())
+}
+
 /// The core that plays a game, of those that are `there`: its own, else the one last used for its
 /// system, else the recommended one
 pub fn for_game(settings: &crate::settings::Settings, system: &str, key: &str, there: impl Fn(&CoreInfo) -> bool) -> Option<&'static CoreInfo> {
@@ -407,6 +418,12 @@ mod tests {
         for s in gamechecker::systems::SYSTEMS.iter() {
             assert!(!for_system(&s.id).is_empty(), "{}", s.id);
         }
+    }
+
+    #[test]
+    fn files_that_no_core_starts() {
+        assert!(can_start("3ds", Path::new("a.CIA")).is_err());
+        assert!([("3ds", "a.3ds"), ("3ds", "a.cia.cci"), ("nes", "a.nes"), ("wii", "a.wad")].iter().all(|(s, f)| can_start(s, Path::new(f)).is_ok()));
     }
 
     #[test]
