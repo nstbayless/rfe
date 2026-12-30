@@ -71,7 +71,7 @@ impl Machine for Emulated<'_> {
             let mut s = state();
             s.unseen = !seen;
             for (port, pad) in pads.iter().enumerate().take(PORTS) {
-                (s.input.buttons[port], s.input.sticks[port], s.input.points[port]) = (pad.buttons, pad.sticks, pad.point);
+                (s.input.buttons[port], s.input.sticks[port], s.input.triggers[port], s.input.points[port]) = (pad.buttons, pad.sticks, pad.triggers, pad.point);
             }
         }
         self.core.run();

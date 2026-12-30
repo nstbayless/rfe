@@ -318,6 +318,8 @@ pub struct Input {
     pub buttons: [u16; PORTS],
     /// Per port: left x, left y, right x, right y.
     pub sticks: [[i16; 4]; PORTS],
+    /// How far L2 and R2 are pressed. 0 with their button down: all the way
+    pub triggers: [[i16; 2]; PORTS],
     pub points: [Point; PORTS],
 }
 
@@ -872,6 +874,7 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id
         (1, _, 256) => i.buttons[port] as i16,
         (1, _, 0..=15) => (i.buttons[port] >> id & 1) as i16,
         (5, 0 | 1, 0 | 1) => i.sticks[port][(index * 2 + id) as usize],
+        (5, 2, 12 | 13) if i.triggers[port][id as usize - 12] > 0 => i.triggers[port][id as usize - 12],
         (5, 2, 0..=15) => (i.buttons[port] >> id & 1) as i16 * 0x7fff,
         (2, _, _) => match id {
             0 => point.moved.0,

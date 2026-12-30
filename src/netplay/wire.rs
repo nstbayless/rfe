@@ -155,6 +155,7 @@ pub struct Pad {
     /// As in `core::Input`
     pub buttons: u16,
     pub sticks: [i16; 4],
+    pub triggers: [i16; 2],
     pub point: Point,
 }
 
@@ -164,13 +165,14 @@ const STICKS: u8 = 2;
 const AT: u8 = 4;
 /// ... or was moved, or clicked. With a byte for the two buttons
 const MOVED: u8 = 8;
+const TRIGGERS: u8 = 16;
 
 impl Pad {
     /// Which of these there are, and then only those
     pub fn write(&self, out: &mut Vec<u8>) {
         let p = &self.point;
         let clicks = p.left as u8 | (p.right as u8) << 1;
-        let has = [(BUTTONS, self.buttons != 0), (STICKS, self.sticks != [0; 4]), (AT, p.at.is_some()), (MOVED, clicks != 0 || p.moved != (0, 0))];
+        let has = [(BUTTONS, self.buttons != 0), (STICKS, self.sticks != [0; 4]), (AT, p.at.is_some()), (MOVED, clicks != 0 || p.moved != (0, 0)), (TRIGGERS, self.triggers != [0; 2])];
         let has = has.iter().filter(|h| h.1).fold(0, |all, h| all | h.0);
         out.push(has);
         let mut numbers = Vec::new();
@@ -179,6 +181,9 @@ impl Pad {
         }
         if has & STICKS != 0 {
             numbers.extend(self.sticks);
+        }
+        if has & TRIGGERS != 0 {
+            numbers.extend(self.triggers);
         }
         numbers.extend(p.at.into_iter().flat_map(|(x, y)| [x, y]));
         if has & MOVED != 0 {
@@ -199,6 +204,9 @@ impl Pad {
         if has & STICKS != 0 {
             pad.sticks = [r.i16()?, r.i16()?, r.i16()?, r.i16()?];
         }
+        if has & TRIGGERS != 0 {
+            pad.triggers = [r.i16()?, r.i16()?];
+        }
         if has & AT != 0 {
             pad.point.at = Some((r.i16()?, r.i16()?));
         }
@@ -207,13 +215,14 @@ impl Pad {
             let clicks = r.u8()?;
             (pad.point.left, pad.point.right) = (clicks & 1 != 0, clicks & 2 != 0);
         }
-        (has < 16).then_some(pad)
+        (has < 32).then_some(pad)
     }
 
-    /// Several players may share a slot: every button that one of them holds, each stick as whoever moves it the furthest
-    /// does, and one pointer. The result does not depend on anything but the order, which is that of the clients' numbers.
+    /// Several players may share a slot: every button that one of them holds, each stick and trigger as whoever moves it the
+    /// furthest does, and one pointer. The result does not depend on anything but the order, which is that of the clients' numbers.
     pub fn with(mut self, other: &Pad) -> Pad {
         self.buttons |= other.buttons;
+        self.triggers = [0, 1].map(|t| self.triggers[t].max(other.triggers[t]));
         for stick in [0, 2] {
             let far = |s: &[i16; 4]| (s[stick] as i64).pow(2) + (s[stick + 1] as i64).pow(2);
             if far(&other.sticks) > far(&self.sticks) {
@@ -353,7 +362,7 @@ mod tests {
         let point = Point { at: Some((-5, 300)), moved: (0, -1), left: true, right: false };
         Turn {
             events: vec![Event::Claim(1 | 1 << 40), Event::Pause(true), Event::Hash(60, u64::MAX), Event::Reset, Event::Option("a".into(), "b\u{e9}".into()), Event::Tune(30, 2), Event::Leave],
-            pads: vec![(0, Pad { buttons: 0x8001, sticks: [1, -2, 3, i16::MIN], point }), (31, Pad::default()), (40, Pad { buttons: 2, ..Pad::default() })],
+            pads: vec![(0, Pad { buttons: 0x8001, sticks: [1, -2, 3, i16::MIN], triggers: [0, 700], point }), (31, Pad::default()), (40, Pad { buttons: 2, ..Pad::default() })],
         }
     }
 
@@ -421,10 +430,10 @@ mod tests {
 
     #[test]
     fn shared_slots() {
-        let a = Pad { buttons: 1, sticks: [10, 0, 0, 0], ..Pad::default() };
+        let a = Pad { buttons: 1, sticks: [10, 0, 0, 0], triggers: [5, 6], ..Pad::default() };
         let point = Point { at: Some((1, 1)), ..Point::default() };
-        let b = Pad { buttons: 4, sticks: [-7, -8, 0, i16::MIN], point };
-        assert_eq!(a.with(&b), Pad { buttons: 5, sticks: [-7, -8, 0, i16::MIN], point });
+        let b = Pad { buttons: 4, sticks: [-7, -8, 0, i16::MIN], triggers: [9, 0], point };
+        assert_eq!(a.with(&b), Pad { buttons: 5, sticks: [-7, -8, 0, i16::MIN], triggers: [9, 6], point });
         assert_eq!(b.with(&Pad { point: Point { at: Some((2, 2)), ..Point::default() }, ..a }).point, point);
     }
 }

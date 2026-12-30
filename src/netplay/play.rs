@@ -423,7 +423,7 @@ impl Playing {
             // Who took their gamepads in the setup has them where they are in the console. Otherwise this device's first
             // player has the first of its slots, and so on.
             let port = if each { 0 } else if sets_up { slot as usize } else { (own & ((1 << slot) - 1)).count_ones() as usize };
-            input.buttons.get(port).map_or(Pad::default(), |b| Pad { buttons: *b, sticks: input.sticks[port], point: input.points[port] })
+            input.buttons.get(port).map_or(Pad::default(), |b| Pad { buttons: *b, sticks: input.sticks[port], triggers: input.triggers[port], point: input.points[port] })
         };
         let tick = session.tick(&mut Emulated { core, settles: self.start.settles, consoles: self.consoles.as_ref() }, pad)?;
         for (to, m) in session.send() {

@@ -872,10 +872,10 @@ public:
     LibraryPage *library = new LibraryPage([this] { chooseFile(); }, [this] { chooseFolder(); });
     QLabel *title = new QLabel, *system = new QLabel, *text = new QLabel, *problem = new QLabel, *status = new QLabel;
     QListWidget *list = new QListWidget;
-    /* What is said of the current line, and in a box above it. See rfq_describe */
-    QLabel *boxed = new QLabel;
+    /* What is said of the current line, and in two boxes above it. See rfq_describe */
+    QLabel *facts = new QLabel, *boxed = new QLabel;
     QPlainTextEdit *about = new QPlainTextEdit;
-    QStringList abouts, boxes;
+    QStringList abouts, allFacts, boxes;
     QWidget *places = new QWidget;
     QPushButton *use = new QPushButton;
     /* These three only for changing what buttons do */
@@ -940,11 +940,14 @@ public:
         c->addWidget(places);
         c->addWidget(text);
         c->addWidget(list, 1);
-        boxed->setFrameShape(QFrame::StyledPanel);
-        boxed->setMargin(6);
-        boxed->setWordWrap(true);
-        boxed->setTextFormat(Qt::PlainText);
+        for (QLabel *l : {facts, boxed}) {
+            l->setFrameShape(QFrame::StyledPanel);
+            l->setMargin(6);
+            l->setWordWrap(true);
+            l->setTextFormat(Qt::PlainText);
+        }
         about->setReadOnly(true);
+        c->addWidget(facts);
         c->addWidget(boxed);
         c->addWidget(about, 1);
         describe();
@@ -1037,6 +1040,8 @@ public:
         int row = list->currentRow();
         about->setVisible(!abouts.isEmpty());
         about->setPlainText(abouts.value(row));
+        facts->setText(allFacts.value(row));
+        facts->setVisible(!facts->text().isEmpty());
         boxed->setText(boxes.value(row));
         boxed->setVisible(!boxed->text().isEmpty());
     }
@@ -1933,6 +1938,7 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     window->buttonText = str(button);
     checks = false;
     window->abouts.clear();
+    window->allFacts.clear();
     window->boxes.clear();
     window->describe();
     window->list->setDragDropMode(QAbstractItemView::NoDragDrop);
@@ -1958,11 +1964,12 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     window->list->setFocus();
 }
 
-/* For what rfq_ask shows, until its next call: what is said of each line below the list, and above that in a box */
-void rfq_describe(int n, const char *const *abouts, const char *const *boxes)
+/* For what rfq_ask shows, until its next call: what is said of each line below the list, and above that in boxes */
+void rfq_describe(int n, const char *const *abouts, const char *const *facts, const char *const *boxes)
 {
     for (int i = 0; i < n; i++) {
         window->abouts << str(abouts[i]);
+        window->allFacts << str(facts[i]);
         window->boxes << str(boxes[i]);
     }
     window->describe();

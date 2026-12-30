@@ -313,7 +313,8 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
     let played = if hacks.is_empty() { rom.to_path_buf() } else { content.path.clone() };
     if crate::stream::is_active() {
         match crate::cores::streams(info.id) {
-            None => return Err(t!("{core} does not support disc streaming.", core = info.name)),
+            None if crate::inspect::is_on_disc(system, rom) => return Err(t!("{core} does not support disc streaming.", core = info.name)),
+            None => return Err(t!("{core} does not support cartridge streaming.", core = info.name)),
             Some(crate::cores::Streams::WithScheme) => content.path = format!("{}{}", crate::vfs::SCHEME, content.path.display()).into(),
             Some(crate::cores::Streams::Always) => {}
         }

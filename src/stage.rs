@@ -69,6 +69,27 @@ fn cut(shape: &[Point], at: Point, inward: Vec2) -> Vec<Point> {
 /// What a knob is called among the buttons
 pub const DIAL: &str = "dial";
 
+/// How far it is pressed
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum How {
+    #[default]
+    Fully,
+    /// A trigger, from 0 to 1
+    Partly(f32),
+    /// Where a stick is, from -1 to 1, down being positive. `Pressed::target` is the first of its four.
+    At(f32, f32),
+}
+
+impl How {
+    fn far(self) -> f32 {
+        match self {
+            How::Fully => 1.0,
+            How::Partly(far) => far,
+            How::At(x, y) => x.hypot(y),
+        }
+    }
+}
+
 /// Something pressed on an emulated pad
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pressed {
@@ -78,6 +99,7 @@ pub struct Pressed {
     pub names: Vec<String>,
     /// The player's colour
     pub colour: [u8; 3],
+    pub how: How,
 }
 
 /// What a button is called that is pressed
@@ -241,7 +263,12 @@ impl Stage {
             let all: Vec<_> = pressed.iter().filter(same).map(|p| p.colour).collect();
             let [r, g, b] = [0, 1, 2].map(|c| (all.iter().map(|a| a[c] as usize).sum::<usize>() / all.len()) as u8);
             let Some(outline) = self.ports.get(one.port) else { continue };
-            let (shapes, name) = outline.lit(one.target, &one.names);
+            // Of several, whoever goes the furthest
+            let how = pressed.iter().filter(same).map(|p| p.how).max_by(|a, b| a.far().total_cmp(&b.far())).unwrap_or_default();
+            let (shapes, name) = match how {
+                How::At(x, y) => (outline.tilted(one.target, (x as f64, y as f64)).into_iter().collect(), None),
+                _ => outline.lit(one.target, &one.names),
+            };
             let name = name.or(one.names.first());
             let text = one.names.iter().find_map(|n| written(one.target, n).filter(|t| t == "C")).or_else(|| written(one.target, name?));
             if let Some(text) = text {
@@ -252,7 +279,7 @@ impl Stage {
                 }, |s| s.bounding_box().center());
                 self.labels.push(Label { port: one.port, at, text, colour: opposite([r, g, b]) });
             }
-            let colour = Color::from_rgb8(r, g, b);
+            let colour = Color::from_rgb8(r, g, b).with_alpha(if let How::Partly(far) = how { 0.15 + 0.85 * far.min(1.0) } else { 1.0 });
             if shapes.is_empty() {
                 self.lights.push((one.port, None, colour));
             }
@@ -410,7 +437,7 @@ fn radiate(scene: &mut impl PaintScene, top: Point, side: f64) {
     }
 }
 
-/// A glow around a shape: white, that quickly turns into `colour` and fades
+/// A glow around a shape: white, that quickly turns into `colour` and fades. The less opaque that is, the weaker
 fn bloom(scene: &mut impl PaintScene, shape: &BezPath, colour: Color, unit: f64) {
     const RINGS: usize = 14;
     const REACH: f64 = 38.0;
@@ -418,7 +445,7 @@ fn bloom(scene: &mut impl PaintScene, shape: &BezPath, colour: Color, unit: f64)
     // The widest first; each adds what is missing to how strong it is that close.
     for ring in (1..=RINGS).rev() {
         let far = ring as f64 / RINGS as f64;
-        let there = 0.95 * (1.0 - (ring - 1) as f64 / RINGS as f64).powf(1.9);
+        let there = 0.95 * colour.components[3] as f64 * (1.0 - (ring - 1) as f64 / RINGS as f64).powf(1.9);
         let tint = Color::WHITE.lerp_rect(colour, (far * 1.5 - 0.3).clamp(0.0, 1.0) as f32).with_alpha(((there - before) / (1.0 - before)) as f32);
         let pen = Stroke::new(2.0 * REACH * far * unit).with_caps(Cap::Round).with_join(Join::Round);
         scene.stroke(&pen, Affine::IDENTITY, tint, None, shape, Default::default());
@@ -522,6 +549,15 @@ impl Outline {
         let mut points = Vec::new();
         kurbo::flatten(shape.elements().iter().copied(), 0.1, |e| if let PathEl::MoveTo(p) | PathEl::LineTo(p) = e { points.push(p) });
         Some(polygon(&cut(&cut(&points, middle, to + aside), middle, to - aside)))
+    }
+
+    /// A stick's top where it is tilted to: as far as `way` is all the way
+    fn tilted(&self, target: usize, (x, y): (f64, f64)) -> Option<BezPath> {
+        let spot = self.spots.iter().find(|s| s.name == if target < 20 { "stick" } else { "right" })?;
+        let [left, top, far] = *spot.at.get(..3)? else { return None };
+        // The corners of a square are not further away.
+        let by = Vec2::new(x, y) / x.hypot(y).max(1.0) * far;
+        Some(Circle::new(Point::new(left, top) + by, far * 0.7).to_path(0.1))
     }
 
     /// What lights up for a target (see `input::TARGETS`), and by which of the names it was found
@@ -655,6 +691,16 @@ mod tests {
         assert!(up.x > 168.0 && up.y < 32.0, "{up:?}");
     }
 
+    #[test]
+    fn sticks_by_degrees() {
+        let ps2 = pad("ps2");
+        let at = |target, x, y| ps2.tilted(target, (x, y)).unwrap().bounding_box().center();
+        let near = |a: Point, b: (f64, f64)| (a - Point::from(b)).hypot() < 0.1;
+        assert!(near(at(16, 0.0, 0.0), (70.0, 78.0)) && near(at(16, 0.5, 0.0), (73.0, 78.0)) && near(at(20, 0.0, -1.0), (130.0, 72.0)));
+        assert!((at(16, 1.0, 1.0) - Point::new(70.0, 78.0)).hypot() < 6.1);
+        assert!(pad("nes").tilted(16, (1.0, 0.0)).is_none());
+    }
+
     /// What a player holds goes over to another place, and does not jump.
     #[test]
     fn slides_to_another_port() {
@@ -679,9 +725,12 @@ mod tests {
         let mut stage = Stage::new(&[include_str!("../assets/gamepads/emulated/nes.svg")], Vec::new(), false, Vec::new(), Vec::new(), None);
         assert_eq!(opposite([0, 0, 255]), [255, 255, 76]);
         assert_eq!((written(8, "Select"), written(20, "C left"), written(20, "C stick left"), written(6, "D-pad left")), (Some("SELECT".into()), Some("C".into()), None, None));
-        let a = |colour| Pressed { port: 0, target: 8, names: vec!["A".into()], colour };
+        let a = |colour| Pressed { port: 0, target: 8, names: vec!["A".into()], colour, how: How::Fully };
         assert!(stage.light(vec![a([200, 0, 0]), a([0, 0, 100])]) && !stage.light(vec![a([200, 0, 0]), a([0, 0, 100])]));
         assert!(stage.lights.len() == 1 && stage.lights[0].1.is_some() && stage.lights[0].2 == Color::from_rgb8(100, 0, 50));
         assert!(stage.light(Vec::new()) && stage.lights.is_empty());
+        let half = Pressed { how: How::Partly(0.5), ..a([200, 0, 0]) };
+        assert!(stage.light(vec![half.clone()]) && (0.5..0.6).contains(&stage.lights[0].2.components[3]));
+        assert!(stage.light(vec![half, a([200, 0, 0])]) && stage.lights[0].2.components[3] == 1.0);
     }
 }

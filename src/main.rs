@@ -10,6 +10,7 @@ mod content;
 mod core;
 mod artwork;
 mod cheats;
+mod cartridge;
 mod catalog;
 mod chart;
 mod cores;

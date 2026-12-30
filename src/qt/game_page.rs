@@ -178,9 +178,11 @@ impl Qt {
         }
     }
 
-    /// Can its core start before all of the disc is here? None: it is not on a disc. Err: why not
-    pub(super) fn can_stream(&self, dirs: &Dirs, game: &Entry) -> Option<Result<(), String>> {
-        if !crate::inspect::is_on_disc(&game.system, &game.path) {
+    /// Can its core start before all of the game is here? None: it is not on a disc, nor on a cartridge that is as
+    /// large. Ok: what that is called. Err: why not
+    pub(super) fn can_stream(&self, dirs: &Dirs, game: &Entry) -> Option<Result<&'static str, String>> {
+        let disc = crate::inspect::is_on_disc(&game.system, &game.path);
+        if !disc && game.system != "3ds" {
             return None;
         }
         // No core can change that.
@@ -193,8 +195,9 @@ impl Qt {
         }
         Some(match self.core_of(dirs, game).map(|c| crate::cores::streams(c.id)) {
             None => Err(t!("Can't launch early -- no core installed").into()),
-            Some(None) => Err(t!("Can't launch early -- core does not support vfs (disc streaming)").into()),
-            Some(_) => Ok(()),
+            Some(None) if disc => Err(t!("Can't launch early -- core does not support vfs (disc streaming)").into()),
+            Some(None) => Err(t!("Can't launch early -- core does not support vfs (cartridge streaming)").into()),
+            Some(_) => Ok(if disc { t!("launch now (disc streaming)") } else { t!("launch now (cartridge streaming)") }),
         })
     }
 
@@ -202,7 +205,7 @@ impl Qt {
     pub(super) fn download(&mut self, dirs: &Dirs, entry: &Entry) -> Result<Download, String> {
         let game = entry.path.as_path();
         let can = self.can_stream(dirs, entry);
-        let now = can.as_ref().is_some_and(|c| c.is_ok()).then(|| t!("launch now (disc streaming)"));
+        let now = can.as_ref().and_then(|c| c.as_ref().ok().copied());
         let not_now = can.as_ref().and_then(|c| c.as_ref().err()).map(String::as_str);
         let address = Address::of(game).ok_or(t!("Not a remote game."))?;
         let mut fetch = match fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
@@ -419,6 +422,11 @@ impl Qt {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pick_core(&mut self, dirs: &Dirs, name: &str, text: &str, mut problem: String, failed: &[&str], at: &str, of: (&str, &Path)) -> Option<&'static CoreInfo> {
         let there = |core: &CoreInfo| dirs.core_path(core).exists();
+        let facts = |core: &CoreInfo| {
+            let here = dirs.core_path(core).metadata().and_then(|m| m.modified()).ok().map(|t| crate::saves::date(t).split(' ').next().unwrap_or_default().to_string());
+            let said = [(core.version, t!("Version")), (core.date, t!("Date")), (here.as_deref().unwrap_or_default(), t!("Installed"))];
+            said.iter().filter(|s| !s.0.is_empty()).map(|(what, name)| format!("{name}: {what}")).collect::<Vec<_>>().join("  |  ")
+        };
         let title = format!("{name}\n{}", t!("Select a core"));
         if crate::catalog::is_old(dirs) && self.has_internet() {
             let (progress, to) = (Arc::<Progress>::default(), dirs.clone());
@@ -435,7 +443,7 @@ impl Qt {
         known.sort_by_key(|c| failed.contains(&c.id));
         let mut at = known.iter().position(|c| c.id == at).unwrap_or(0);
         loop {
-            let lines: Vec<Line> = known.iter().map(|c| Line { name: if c.experimental { t!("{name} (experimental)", name = c.name) } else { c.name.into() }, value: if there(c) { t!("Installed") } else { t!("Download") }.into(), about: c.about, boxed: crate::bios::report(dirs, &self.settings, c.id, of.0, of.1), ..Default::default() }).collect();
+            let lines: Vec<Line> = known.iter().map(|c| Line { name: if c.experimental { t!("{name} (experimental)", name = c.name) } else { c.name.into() }, value: if there(c) { t!("Installed") } else { t!("Download") }.into(), about: c.about, facts: facts(c), boxed: crate::bios::report(dirs, &self.settings, c.id, of.0, of.1), ..Default::default() }).collect();
             at = self.pick_at(&title, text, &problem, &lines, at, false)?.0;
             let core = *known.get(at)?;
             if there(core) {
@@ -470,7 +478,7 @@ impl Qt {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, about: l.about, boxed: l.boxed.clone(), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, about: l.about, facts: l.facts.clone(), boxed: l.boxed.clone(), ..Default::default() }).collect();
             menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {
@@ -484,9 +492,10 @@ impl Qt {
             unsafe { rfq_turns(turns) };
             unsafe { rfq_mono(self.mono) };
             if lines.iter().any(|l| !l.about.is_empty()) {
-                let (abouts, boxes): (Vec<_>, Vec<_>) = lines.iter().map(|l| (c(l.about), c(l.boxed.as_ref().map_or("", |b| &b.0)))).unzip();
+                let (abouts, facts): (Vec<_>, Vec<_>) = lines.iter().map(|l| (c(l.about), c(&l.facts))).unzip();
+                let boxes: Vec<_> = lines.iter().map(|l| c(l.boxed.as_ref().map_or("", |b| &b.0))).collect();
                 let pointers = |v: &[CString]| v.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
-                unsafe { rfq_describe(lines.len() as c_int, pointers(&abouts).as_ptr(), pointers(&boxes).as_ptr()) };
+                unsafe { rfq_describe(lines.len() as c_int, pointers(&abouts).as_ptr(), pointers(&facts).as_ptr(), pointers(&boxes).as_ptr()) };
             }
             unsafe { rfq_select(at.min(lines.len().saturating_sub(1)) as c_int) };
         }

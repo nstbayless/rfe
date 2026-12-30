@@ -96,7 +96,7 @@ impl Qt {
         let thread = std::thread::spawn(job);
         self.answers.clear();
         let offer = self.offer.take();
-        let now = offer.as_ref().is_some_and(|o| o.is_ok()).then(|| t!("launch now (disc streaming)"));
+        let now = offer.as_ref().and_then(|o| o.as_ref().ok().copied());
         match &mut self.menu {
             Some(menu) => menu.show(&Page { title, progress: Some(0.0), now, not_now: offer.as_ref().and_then(|o| o.as_ref().err()).map(String::as_str), ..Default::default() }),
             None => unsafe {

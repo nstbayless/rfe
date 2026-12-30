@@ -12,7 +12,7 @@ use crate::secrets::{Secrets, RETROACHIEVEMENTS, ROMHACK_PLAZA, SCREENSCRAPER};
 use crate::settings::Settings;
 use crate::mappings::{self, mappings, shortcomings};
 use crate::setup::{lines, Layouts, Setup};
-use crate::stage::{Pressed, DIAL, Cell, Far, Stage};
+use crate::stage::{How, Pressed, DIAL, Cell, Far, Stage};
 use crate::ui::{self, After, Choice, Events, Game, Place, Question, Ui};
 use crate::video::{Api, Context, GlRequest, Picture, ProcAddress, Surface, Video};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -147,7 +147,7 @@ extern "C" {
     fn rfq_text(title: *const c_char, text: *const c_char);
     fn rfq_open_bios_folder();
     fn rfq_mono(on: bool);
-    fn rfq_describe(n: c_int, abouts: *const *const c_char, boxes: *const *const c_char);
+    fn rfq_describe(n: c_int, abouts: *const *const c_char, facts: *const *const c_char, boxes: *const *const c_char);
     fn rfq_rename(line: *const c_char);
     fn rfq_answer() -> c_int;
     fn rfq_offer(what: *const c_char);
@@ -303,7 +303,7 @@ pub struct Qt {
     /// How the game that was chosen is to be played, see main.rs
     pub how: String,
     /// Whether the game that is about to be downloaded can be streamed instead. Err: why not
-    offer: Option<Result<(), String>>,
+    offer: Option<Result<&'static str, String>>,
     /// `loading` is shown.
     loading: bool,
     /// Since when the window before this one is still shown instead of it, see `cover`
@@ -937,6 +937,10 @@ type Devices = Choice<Plugged>;
 
 /// So soon the key for going back has to be pressed again, where it takes more than one press.
 const TWICE: Duration = Duration::from_secs(2);
+/// So little of a stick's or trigger's way is not shown: they are never quite still.
+const SLIGHT: f32 = 0.06;
+/// Whose L2 and R2 go by degrees
+const ANALOG_TRIGGERS: [&str; 4] = ["gc", "dreamcast", "xbox", "ps2"];
 
 /// See `Qt::agree`.
 #[derive(Default)]
@@ -1032,23 +1036,40 @@ impl Qt {
         menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others: others.into_iter().map(|o| (o.1, o.2)).collect(), waiting });
     }
 
-    /// Shows on the emulated pads what everyone presses.
+    /// Shows on the emulated pads what everyone presses, and how far.
     fn light_up(&mut self, lobby: &Lobby) {
         let Some(menu) = &mut self.menu else { return };
         let look = crate::look::now();
         let known = crate::setup::known_buttons(&lobby.setup.system);
         let mut all = Vec::new();
         for (player, colour) in lobby.players().iter().zip(menu.colours()) {
-            let (targets, turning) = self.pads.pressed_by(player, self.keys);
+            let held = self.pads.held_by(player, self.keys);
             let own = &lobby.pad(player.port).targets;
-            let mut add = |target, names| all.push(Pressed { port: player.port, target, names, colour: look.light(colour) });
-            for target in targets {
+            let mut add = |target, names, how| all.push(Pressed { port: player.port, target, names, colour: look.light(colour), how });
+            // In steps, so that a hand that trembles does not have it drawn all the time
+            let step = |far: f32| (far * 40.0).round() / 40.0;
+            // The Virtual Boy has two crosses there, and the N64's C buttons are no stick.
+            let is_stick = |i: usize| lobby.setup.system != "vb" && !(i == 1 && player.c_buttons);
+            for (i, (x, y)) in held.sticks.into_iter().enumerate().filter(|s| is_stick(s.0)) {
+                let first = 16 + i * 4;
+                if x.hypot(y) > SLIGHT && own.iter().any(|t| (first..first + 4).contains(&t.0)) {
+                    add(first, Vec::new(), How::At(step(x), step(y)));
+                }
+            }
+            let by_degrees = ANALOG_TRIGGERS.contains(&lobby.setup.system.as_str());
+            for (i, far) in held.triggers.into_iter().enumerate().filter(|t| by_degrees && t.1 > SLIGHT) {
+                if let Some(name) = own.iter().find(|t| t.0 == 12 + i) {
+                    add(12 + i, vec![name.1.clone()], How::Partly(step(far)));
+                }
+            }
+            let shown = |t: usize| by_degrees && (12..14).contains(&t) || (16..24).contains(&t) && is_stick((t - 16) / 4);
+            for target in held.targets.into_iter().filter(|t| !shown(*t)) {
                 // What the pad does not have is not pressed.
                 let Some(name) = own.iter().find(|t| t.0 == target) else { continue };
-                add(target, [name].into_iter().chain(known.iter().find(|t| t.0 == target)).map(|t| t.1.clone()).collect());
+                add(target, [name].into_iter().chain(known.iter().find(|t| t.0 == target)).map(|t| t.1.clone()).collect(), How::Fully);
             }
-            if turning {
-                add(usize::MAX, vec![DIAL.into()]);
+            if held.turning {
+                add(usize::MAX, vec![DIAL.into()], How::Fully);
             }
         }
         menu.light(all);

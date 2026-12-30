@@ -154,6 +154,8 @@
     "pcsx_rearmed": "always",
     "ppsspp": "always",
     "opera": "always",
+    "azahar": "android",
+    "citra": "android",
     "mednafen_saturn": "with scheme",
     "mednafen_psx_hw": "with scheme",
     "swanstation": "with scheme",

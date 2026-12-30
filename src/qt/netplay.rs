@@ -592,7 +592,8 @@ impl Qt {
         if is_remote(&entry.path) && !warm.is_here(&entry.path) {
             match self.download(dirs, entry)? {
                 Download::Done => {}
-                Download::Stream => return Err(t!("Netplay needs the whole game: disc streaming is not available.").into()),
+                Download::Stream if crate::inspect::is_on_disc(&entry.system, &entry.path) => return Err(t!("Netplay needs the whole game: disc streaming is not available.").into()),
+                Download::Stream => return Err(t!("Netplay needs the whole game: cartridge streaming is not available.").into()),
                 _ => return Ok(None),
             }
         }

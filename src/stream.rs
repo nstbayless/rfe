@@ -1,4 +1,4 @@
-//! Playing a disc that is still on a server. Its files are `Partial`: what the core reads and is not here
+//! Playing a disc, or a large cartridge, that is still on a server. Its files are `Partial`: what the core reads and is not here
 //! yet is fetched while the core waits for it, and the game with it. The rest comes in the background. That
 //! works with cores that read through libretro's file system (`vfs`).
 //!
@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Files of one disc, or lists of such. (What is in an archive cannot be read in part.)
-const KINDS: [&str; 14] = ["chd", "cue", "iso", "gdi", "ccd", "m3u", "bin", "img", "rvz", "wia", "wbfs", "ciso", "gcz", "gcm"];
+const KINDS: [&str; 17] = ["chd", "cue", "iso", "gdi", "ccd", "m3u", "bin", "img", "rvz", "wia", "wbfs", "ciso", "gcz", "gcm", "3ds", "cci", "cxi"];
 /// How long a read waits for a server that does not answer
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Connections, if the server allows so many. The others are only for one that takes so long (in seconds) to answer.

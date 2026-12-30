@@ -213,7 +213,7 @@ main .mako-list-item[data-selected]:before { animation: .8s steps(2, end) infini
 /* What is said of a line, below the list */
 #about, #about div { line-height: 1.35; }
 #about { font-size: .85em; }
-#boxed { margin: 2px 0 8px; padding: 3px 12px; border: 2px solid #8a90b0; border-radius: 6px; background: rgba(0, 0, 0, .35); }
+#facts, #boxed { margin: 2px 0 8px; padding: 3px 12px; border: 2px solid #8a90b0; border-radius: 6px; background: rgba(0, 0, 0, .35); }
 .two .mako-list-item .value { white-space: nowrap; padding-left: 14px; }
 /* A readme is laid out for that. */
 .mono #text { font-family: "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace; font-size: 17px; line-height: 23px; white-space: pre-wrap; }

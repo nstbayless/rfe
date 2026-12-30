@@ -15,8 +15,8 @@ pub type Extent = (usize, u64, u64);
 
 /// What games read bit by bit while they play it, rather than whole before they need it: films and music.
 /// And what they have no use for at all, but was left on the disc
-const STREAMED: [&str; 34] = [
-    "ast", "thp", "adp", "hps", "brstm", "bcstm", "bfstm", "dtk", "str", "xa", "pss", "pmf", "at3", "sfd", "mpg", "mpeg", "m1v", "m2v", "ipu", "bik", "smk", "avi", "wmv", "wma", "xmv", "ads", "ss2", "da", "cpk", "map", "sym", "elf", "dbg", "lst",
+const STREAMED: [&str; 36] = [
+    "ast", "thp", "adp", "hps", "brstm", "bcstm", "bfstm", "dtk", "str", "xa", "pss", "pmf", "at3", "sfd", "mpg", "mpeg", "m1v", "m2v", "ipu", "bik", "smk", "avi", "wmv", "wma", "xmv", "ads", "ss2", "da", "cpk", "moflex", "bcwav", "map", "sym", "elf", "dbg", "lst",
 ];
 /// Larger ones are read like that, whatever they are.
 const LARGE: u64 = 24 << 20;
@@ -163,6 +163,12 @@ thread_local! {
 
 /// `find`: a file that is streamed, if this is one. None: it can not be told what is on the disc.
 pub fn draw(system: &str, disc: &Path, wait: &dyn Fn() -> u64, find: &dyn Fn(&Path) -> Option<Reader>) -> Option<Chart> {
+    if system == "3ds" {
+        // Its files are as they are, and never in several.
+        let reader = find(disc)?;
+        let (file, all) = (reader.file(), crate::cartridge::files(&reader, reader.size())?);
+        return (all.len() <= MOST).then(|| Chart::of(all.into_iter().map(|f| ((file, f.at / BLOCK, (f.at + f.size - 1) / BLOCK + 1), f.folder, ext_of(&f.name), f.size)).collect(), wait()));
+    }
     let (asks, last) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let contents = Contents::open(system, disc, &|path| match find(path) {
         Some(reader) => {

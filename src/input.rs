@@ -941,6 +941,32 @@ impl Player {
             (far, _) => if far > PRESSED { i16::MAX } else { 0 },
         }).max().unwrap_or(0)
     }
+
+    /// The same without making an on or off of it: a stick or trigger that works a trigger does so by degrees.
+    fn depth(&self, target: usize, strength: impl Fn(Source) -> i16) -> i16 {
+        self.layout[target].iter().map(|s| strength(*s)).max().unwrap_or(0)
+    }
+}
+
+/// What a player holds, for showing it
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    pub targets: Vec<usize>,
+    /// Where the emulated sticks are, from -1 to 1, down being positive
+    pub sticks: [(f32, f32); 2],
+    /// How far L2 and R2 are pressed, from 0 to 1
+    pub triggers: [f32; 2],
+    /// A knob is turned.
+    pub turning: bool,
+}
+
+impl Held {
+    /// `depth`: how far a target is pressed, from 0
+    fn of(targets: Vec<usize>, depth: impl Fn(usize) -> i16, turning: bool) -> Held {
+        let part = |target| depth(target) as f32 / 32767.0;
+        let stick = |first| (part(first + 1) - part(first), part(first + 3) - part(first + 2));
+        Held { targets, sticks: [stick(16), stick(20)], triggers: [part(12), part(13)], turning }
+    }
 }
 
 /// How far a stick has to be pushed to turn a knob
@@ -1183,6 +1209,9 @@ impl Pads {
                 });
             }
             apply(&mut input, player.port, |target| player.pressure(target, |s| strength(pad, s)));
+            for (i, trigger) in input.triggers[player.port].iter_mut().enumerate() {
+                *trigger = player.depth(12 + i, |s| strength(pad, s)).max(*trigger);
+            }
             if player.aims {
                 move_aim(&mut input, player.port, aim);
             }
@@ -1218,10 +1247,11 @@ impl Pads {
         self.holding.is_some_and(|h| h.1.elapsed() >= hold)
     }
 
-    /// The targets that a player presses, and whether they turn a knob. `keys`: the keyboard's
-    pub fn pressed_by(&self, player: &Player, keys: u32) -> (Vec<usize>, bool) {
+    /// `keys`: the keyboard's
+    pub fn held_by(&self, player: &Player, keys: u32) -> Held {
         if player.host.id == KEYBOARD {
-            return ((0..TARGETS).filter(|t| keys >> t & 1 == 1).collect(), false);
+            let down = |t: usize| keys >> t & 1 == 1;
+            return Held::of((0..TARGETS).filter(|t| down(*t)).collect(), |t| if down(t) { i16::MAX } else { 0 }, false);
         }
         let Some((_, pad)) = self.connected.iter().find(|c| c.0.id == player.host.id) else { return Default::default() };
         // As in `read`
@@ -1233,7 +1263,8 @@ impl Pads {
             own.max(stick) > PRESSED
         }).collect();
         let far = |x, y| (pad.axis(x) as f32).hypot(pad.axis(y) as f32) / 32767.0 > RIM;
-        (pressed, player.turns && (far(Axis::LeftX, Axis::LeftY) || far(Axis::RightX, Axis::RightY)))
+        let turning = player.turns && (far(Axis::LeftX, Axis::LeftY) || far(Axis::RightX, Axis::RightY));
+        Held::of(pressed, |t| player.depth(t, |s| strength(pad, s)), turning)
     }
 
     /// How many of the players' gamepads are there and how many are not, once after one was unplugged.
@@ -1448,6 +1479,13 @@ pub mod tests {
         assert_eq!(p.pressure(20, |s| if matches!(s, Source::Button(_)) { i16::MAX } else { 0 }), i16::MAX);
         p.c_buttons = false;
         assert_eq!(at(&p, 20, 0.7), far(0.7));
+        // As a trigger, both as a button and by degrees
+        p.layout[12] = vec![push];
+        p.layout[13] = vec![Source::Axis(Axis::TriggerRight, false), Source::Button(Button::North)];
+        let depth = |target| p.depth(target, |s| if matches!(s, Source::Axis(..)) { far(0.3) } else { 0 });
+        assert_eq!((depth(12), depth(13), at(&p, 12, 0.3), at(&p, 13, 0.3)), (far(0.3), far(0.3), 0, 0));
+        let held = Held::of(Vec::new(), |t| match t { 13 | 16 => far(0.3), 19 => i16::MAX, _ => 0 }, false);
+        assert!(held.triggers[0] == 0.0 && (held.triggers[1] - 0.3).abs() < 0.01 && (held.sticks[0].0 + 0.3).abs() < 0.01 && held.sticks[0].1 == 1.0 && held.sticks[1] == (0.0, 0.0));
     }
 
     #[test]

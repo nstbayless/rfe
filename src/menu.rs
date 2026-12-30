@@ -297,7 +297,9 @@ pub struct Item<'a> {
     pub aside: String,
     /// About it, in a box below the list that has a scroll bar if this is too long for it
     pub about: &'a str,
-    /// Above that, in a box of its own, and whether something is wrong
+    /// Above that, in a box of its own
+    pub facts: String,
+    /// The same between them, and whether something is wrong
     pub boxed: Option<(String, bool)>,
     /// One of `look::COLOURS`, shown before the value
     pub swatch: Option<usize>,
@@ -488,8 +490,8 @@ pub struct Menu {
     rolled: Instant,
     /// The page's text, if there is more than fits
     text: Option<Roll>,
-    /// `Item::about` and `Item::boxed` of each line, if any has them, and how high their window is
-    abouts: Vec<(String, Option<(String, bool)>)>,
+    /// `Item::about`, `facts` and `boxed` of each line, if any has them, and how high their window is
+    abouts: Vec<(String, String, Option<(String, bool)>)>,
     about_height: f64,
     /// Where the finger or the mouse is that moves the text
     pulled: Option<i32>,
@@ -737,7 +739,7 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
             out += r#"</div><div class="right"><div class="mako-window"><img id="aside" src=""><div id="aside-text">-</div></div></div></div>"#;
         }
         if !longest.is_empty() {
-            out += &format!(r#"<div class="mako-window" id="about"><div id="boxed">-</div>{}</div>"#, roll(&escape(longest)));
+            out += &format!(r#"<div class="mako-window" id="about"><div id="facts">-</div><div id="boxed">-</div>{}</div>"#, roll(&escape(longest)));
         }
         if p.items.iter().any(|i| !i.note.is_empty()) {
             out += r#"<div class="mako-window mako-window--compact" id="note">-</div>"#;
@@ -1494,7 +1496,7 @@ impl Menu {
         self.text = None;
         self.keep_clear();
         if page.items.iter().any(|i| !i.about.is_empty()) {
-            self.abouts = page.items.iter().map(|i| (i.about.to_string(), i.boxed.clone())).collect();
+            self.abouts = page.items.iter().map(|i| (i.about.to_string(), i.facts.clone(), i.boxed.clone())).collect();
             self.fit_abouts();
         } else if !page.text.is_empty() {
             self.fit_text();
@@ -1539,9 +1541,10 @@ impl Menu {
 
     /// What is said of this line, from its beginning
     fn show_about(&mut self, line: usize) {
-        let Some((text, boxed)) = self.abouts.get(line).cloned() else { return };
+        let Some((text, facts, boxed)) = self.abouts.get(line).cloned() else { return };
         self.text = None;
         self.set_text("text", &text);
+        self.set_text("facts", if facts.is_empty() { "-" } else { &facts });
         self.set_text("boxed", boxed.as_ref().map_or("-", |b| &b.0));
         let set = |menu: &mut Menu, id: &str, all: &[(&str, &str)]| {
             if let Some(node) = menu.doc.get_element_by_id(id) {
@@ -1550,6 +1553,7 @@ impl Menu {
             }
         };
         set(self, "boxed", &[("display", if boxed.is_some() { "block" } else { "none" }), ("border-color", if boxed.is_some_and(|b| b.1) { "#e05050" } else { "#8a90b0" })]);
+        set(self, "facts", &[("display", if facts.is_empty() { "none" } else { "block" })]);
         set(self, "text", &[("top", "0px")]);
         set(self, "text-box", &[("height", "auto"), ("overflow", "hidden"), ("padding-right", "0px")]);
         ["text-bar", "text-thumb", "scrolls"].iter().for_each(|id| set(self, id, &[("display", "none")]));
@@ -2528,7 +2532,7 @@ mod tests {
         let before = m.pixels.clone();
         let mut pressed = Vec::new();
         for (port, (system, _)) in pads.iter().enumerate() {
-            pressed.extend(crate::setup::known_buttons(system).into_iter().map(|(target, name)| Pressed { port, target, names: vec![name], colour: [[40, 60, 240], [40, 200, 60], [230, 50, 50], [220, 200, 60]][port] }));
+            pressed.extend(crate::setup::known_buttons(system).into_iter().map(|(target, name)| Pressed { port, target, names: vec![name], colour: [[40, 60, 240], [40, 200, 60], [230, 50, 50], [220, 200, 60]][port], how: Default::default() }));
         }
         m.light(pressed);
         m.draw(SIZE).unwrap();

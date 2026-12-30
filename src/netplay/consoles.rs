@@ -444,7 +444,7 @@ impl Consoles {
 /// On its first gamepad, and the screen
 fn of(pad: &Pad) -> Input {
     let mut input = Input::default();
-    (input.buttons[0], input.sticks[0], input.points[0]) = (pad.buttons, pad.sticks, pad.point);
+    (input.buttons[0], input.sticks[0], input.triggers[0], input.points[0]) = (pad.buttons, pad.sticks, pad.triggers, pad.point);
     input
 }
 

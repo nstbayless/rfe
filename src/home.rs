@@ -188,8 +188,9 @@ pub struct Line {
     pub grey: bool,
     /// The file that it is about, if that is not the selected game's
     pub path: String,
-    /// See `menu::Item::about` and `boxed`
+    /// See `menu::Item::about`, `facts` and `boxed`
     pub about: &'static str,
+    pub facts: String,
     pub boxed: Option<(String, bool)>,
 }
 
@@ -1430,14 +1431,21 @@ impl Home {
             } else {
                 (MIDDLE - tall / 2.0, LINES + (1.0 - slide) * 0.12)
             };
-            let mut html = String::from(r#"<div class="options"><div class="mako-window"><div class="mako-list">"#);
+            let all = self.lines.len();
+            let bar = if all > SEEN {
+                let part = |n: usize| n as f64 * 100.0 / all as f64;
+                format!(r#"<div class="bar"></div><div class="thumb" style="top: {:.2}%; height: {:.2}%"></div>"#, part(first), part(SEEN))
+            } else {
+                String::new()
+            };
+            let mut html = format!(r#"<div class="options"><div class="mako-window"><div class="rows{}"><div class="mako-list">"#, if bar.is_empty() { "" } else { " scrolls" });
             for (i, line) in self.lines.iter().skip(first).take(SEEN).enumerate() {
                 let selected = if first + i == self.line { " data-highlighted" } else { "" };
                 html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span>{}<span class="value">{}</span></div>"#, menu::escape(&line.name), if line.count > 0 { menu::count(line.count) } else { String::new() }, if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
                 self.places.push((left * height, (top + (AROUND + i as f64 * LINE) * large) * height, width * height, LINE * large * height));
             }
             let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
-            self.ask_for_larger(Key::Lines, html + "</div></div></div>", (width, tall), large);
+            self.ask_for_larger(Key::Lines, html + "</div>" + &bar + "</div></div></div>", (width, tall), large);
             fading |= self.put(Key::Lines, left * height, top * height, slide);
             self.ask_for_words(Key::Note, if note.is_empty() { String::new() } else { format!(r#"<div class="note"><div class="mako-window">{note}</div></div>"#) }, (width, NOTE * close));
             let mut below = top + tall + 0.012;

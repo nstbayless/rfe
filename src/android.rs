@@ -1467,7 +1467,7 @@ nothing! {
     rfq_open_file(*const c_char);
     rfq_open_bios_folder();
     rfq_mono(bool);
-    rfq_describe(c_int, *const *const c_char, *const *const c_char);
+    rfq_describe(c_int, *const *const c_char, *const *const c_char, *const *const c_char);
     rfq_rename(*const c_char);
     rfq_offer(*const c_char);
     rfq_progress(*const c_char, f64);
