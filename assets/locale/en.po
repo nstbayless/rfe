@@ -1058,6 +1058,151 @@ msgstr "Block size"
 msgid "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
 msgstr "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
 
+#: src/bios.rs
+#, fuzzy
+msgid "present"
+msgstr "present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "will be downloaded"
+msgstr "will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "partly present, the rest will be downloaded"
+msgstr "partly present, the rest will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "only partly present!"
+msgstr "only partly present!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "partly present"
+msgstr "partly present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "only a part will be downloaded!"
+msgstr "only a part will be downloaded!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "a part will be downloaded"
+msgstr "a part will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "partly present, and only a part of the rest will be downloaded!"
+msgstr "partly present, and only a part of the rest will be downloaded!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "partly present, a part of the rest will be downloaded"
+msgstr "partly present, a part of the rest will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "not present!"
+msgstr "not present!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "not present"
+msgstr "not present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "BIOS required - {state}"
+msgstr "BIOS required - {state}"
+
+#: src/bios.rs
+#, fuzzy
+msgid "BIOS optional - {state}"
+msgstr "BIOS optional - {state}"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components are present"
+msgstr "required components are present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components will be downloaded"
+msgstr "required components will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components are partly present, the rest will be downloaded"
+msgstr "required components are partly present, the rest will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components are only partly present!"
+msgstr "required components are only partly present!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "only some required components will be downloaded!"
+msgstr "only some required components will be downloaded!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components are partly present, and only some others will be downloaded!"
+msgstr "required components are partly present, and only some others will be downloaded!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "required components are not present!"
+msgstr "required components are not present!"
+
+#: src/bios.rs
+#, fuzzy
+msgid "optional components are present"
+msgstr "optional components are present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "optional components will be downloaded"
+msgstr "optional components will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "optional components are partly present, the rest will be downloaded"
+msgstr "optional components are partly present, the rest will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "some optional components are present"
+msgstr "some optional components are present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "some optional components will be downloaded"
+msgstr "some optional components will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "some optional components are present, and more will be downloaded"
+msgstr "some optional components are present, and more will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "fully present"
+msgstr "fully present"
+
+#: src/bios.rs
+#, fuzzy
+msgid "all components will be downloaded"
+msgstr "all components will be downloaded"
+
+#: src/bios.rs
+#, fuzzy
+msgid "BIOS partially-optional - {state}"
+msgstr "BIOS partially-optional - {state}"
+
 #: src/booklet.rs
 #, fuzzy
 msgid "single page"
@@ -1162,136 +1307,6 @@ msgstr "cannot read core options"
 #, fuzzy
 msgid "the core reported no options"
 msgstr "the core reported no options"
-
-#: src/cores.rs
-#, fuzzy
-msgid "accurate"
-msgstr "accurate"
-
-#: src/cores.rs
-#, fuzzy
-msgid "fast"
-msgstr "fast"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS disksys.rom"
-msgstr "needs BIOS disksys.rom"
-
-#: src/cores.rs
-#, fuzzy
-msgid "accurate, fast"
-msgstr "accurate, fast"
-
-#: src/cores.rs
-#, fuzzy
-msgid "very accurate"
-msgstr "very accurate"
-
-#: src/cores.rs
-#, fuzzy
-msgid "also GBA"
-msgstr "also GBA"
-
-#: src/cores.rs
-#, fuzzy
-msgid "very fast"
-msgstr "very fast"
-
-#: src/cores.rs
-#, fuzzy
-msgid "very accurate, slower"
-msgstr "very accurate, slower"
-
-#: src/cores.rs
-#, fuzzy
-msgid "demanding (CPU)"
-msgstr "demanding (CPU)"
-
-#: src/cores.rs
-#, fuzzy
-msgid "decrypted games only"
-msgstr "decrypted games only"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS and hard disk image"
-msgstr "needs BIOS and hard disk image"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS bios_CD_U/E/J.bin"
-msgstr "needs BIOS bios_CD_U/E/J.bin"
-
-#: src/cores.rs
-#, fuzzy
-msgid "no BIOS required"
-msgstr "no BIOS required"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS lynxboot.img"
-msgstr "needs BIOS lynxboot.img"
-
-#: src/cores.rs
-#, fuzzy
-msgid "accurate; CDs need syscard3.pce"
-msgstr "accurate; CDs need syscard3.pce"
-
-#: src/cores.rs
-#, fuzzy
-msgid "fast; CDs need syscard3.pce"
-msgstr "fast; CDs need syscard3.pce"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs a BIOS such as scph5501.bin"
-msgstr "needs a BIOS such as scph5501.bin"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS scph5500/5501/5502.bin"
-msgstr "needs BIOS scph5500/5501/5502.bin"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs a BIOS in pcsx2/bios"
-msgstr "needs a BIOS in pcsx2/bios"
-
-#: src/cores.rs
-#, fuzzy
-msgid "no BIOS required, low compatibility"
-msgstr "no BIOS required, low compatibility"
-
-#: src/cores.rs
-#, fuzzy
-msgid "accurate; needs BIOS sega_101.bin, mpr-17933.bin"
-msgstr "accurate; needs BIOS sega_101.bin, mpr-17933.bin"
-
-#: src/cores.rs
-#, fuzzy
-msgid "demanding (GPU)"
-msgstr "demanding (GPU)"
-
-#: src/cores.rs
-#, fuzzy
-msgid "needs BIOS panafz10.bin"
-msgstr "needs BIOS panafz10.bin"
-
-#: src/cores.rs
-#, fuzzy
-msgid "recommended"
-msgstr "recommended"
-
-#: src/cores.rs
-#, fuzzy
-msgid "MAME 0.78 romsets"
-msgstr "MAME 0.78 romsets"
-
-#: src/cores.rs
-#, fuzzy
-msgid "current romsets, very large"
-msgstr "current romsets, very large"
 
 #: src/cores.rs
 #, fuzzy

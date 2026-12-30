@@ -872,6 +872,10 @@ public:
     LibraryPage *library = new LibraryPage([this] { chooseFile(); }, [this] { chooseFolder(); });
     QLabel *title = new QLabel, *system = new QLabel, *text = new QLabel, *problem = new QLabel, *status = new QLabel;
     QListWidget *list = new QListWidget;
+    /* What is said of the current line, and in a box above it. See rfq_describe */
+    QLabel *boxed = new QLabel;
+    QPlainTextEdit *about = new QPlainTextEdit;
+    QStringList abouts, boxes;
     QWidget *places = new QWidget;
     QPushButton *use = new QPushButton;
     /* These three only for changing what buttons do */
@@ -925,7 +929,7 @@ public:
             if (checks)
                 answer = MOVED + (from << 12) + (to > from ? to - 1 : to);
         });
-        connect(list, &QListWidget::currentRowChanged, this, [this](int) { nameButton(); });
+        connect(list, &QListWidget::currentRowChanged, this, [this](int) { nameButton(); describe(); });
         connect(buttons, &QDialogButtonBox::rejected, this, [] { answer = -2; });
         auto *c = new QVBoxLayout(chooser);
         c->setContentsMargins(24, 24, 24, 24);
@@ -936,6 +940,14 @@ public:
         c->addWidget(places);
         c->addWidget(text);
         c->addWidget(list, 1);
+        boxed->setFrameShape(QFrame::StyledPanel);
+        boxed->setMargin(6);
+        boxed->setWordWrap(true);
+        boxed->setTextFormat(Qt::PlainText);
+        about->setReadOnly(true);
+        c->addWidget(boxed);
+        c->addWidget(about, 1);
+        describe();
         c->addWidget(buttons);
 
         auto *cancel = new QPushButton(T("Cancel"));
@@ -1018,6 +1030,15 @@ public:
         list->viewport()->setAttribute(Qt::WA_TransparentForMouseEvents, yes);
         for (QPushButton *b : {use, add, clear, restore})
             b->setEnabled(!yes);
+    }
+
+    void describe()
+    {
+        int row = list->currentRow();
+        about->setVisible(!abouts.isEmpty());
+        about->setPlainText(abouts.value(row));
+        boxed->setText(boxes.value(row));
+        boxed->setVisible(!boxed->text().isEmpty());
     }
 
     void nameButton()
@@ -1911,6 +1932,9 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     window->warningIcon->setVisible(*problem);
     window->buttonText = str(button);
     checks = false;
+    window->abouts.clear();
+    window->boxes.clear();
+    window->describe();
     window->list->setDragDropMode(QAbstractItemView::NoDragDrop);
     window->list->clear();
     window->list->setFont(QFont());
@@ -1932,6 +1956,16 @@ void rfq_ask(const char *title, const char *system, const char *text, const char
     window->nameButton();
     showPage(window->chooser);
     window->list->setFocus();
+}
+
+/* For what rfq_ask shows, until its next call: what is said of each line below the list, and above that in a box */
+void rfq_describe(int n, const char *const *abouts, const char *const *boxes)
+{
+    for (int i = 0; i < n; i++) {
+        window->abouts << str(abouts[i]);
+        window->boxes << str(boxes[i]);
+    }
+    window->describe();
 }
 
 void rfq_select(int line) { window->list->setCurrentRow(line); }

@@ -452,6 +452,8 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                     problem: std::mem::take(&mut problem),
                     // Those that failed stay, at the end: the cause may be mended by now.
                     cores: known.iter().filter(|c| !failed.contains(&c.id)).chain(known.iter().filter(|c| failed.contains(&c.id))).collect(),
+                    system: system.id.clone(),
+                    rom: rom.into(),
                 };
                 match ui.choose_core(dirs, question) {
                     Choice::Picked(core) => core,

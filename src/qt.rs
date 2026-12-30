@@ -147,6 +147,7 @@ extern "C" {
     fn rfq_text(title: *const c_char, text: *const c_char);
     fn rfq_open_bios_folder();
     fn rfq_mono(on: bool);
+    fn rfq_describe(n: c_int, abouts: *const *const c_char, boxes: *const *const c_char);
     fn rfq_rename(line: *const c_char);
     fn rfq_answer() -> c_int;
     fn rfq_offer(what: *const c_char);
@@ -1544,7 +1545,7 @@ impl Ui for Qt {
 
     fn choose_core(&mut self, dirs: &Dirs, question: Question) -> Choice<&'static CoreInfo> {
         (self.may_open, self.loading) = (true, false);
-        let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.cores, "");
+        let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.cores, "", (&question.system, &question.rom));
         self.may_open = false;
         match (core, self.opened.take()) {
             (Some(core), _) => Choice::Picked(core),

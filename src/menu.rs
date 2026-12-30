@@ -292,6 +292,10 @@ pub struct Item<'a> {
     pub held: bool,
     /// About it, below its picture, on a page with `aside`
     pub aside: String,
+    /// About it, in a box below the list that has a scroll bar if this is too long for it
+    pub about: &'a str,
+    /// Above that, in a box of its own, and whether something is wrong
+    pub boxed: Option<(String, bool)>,
     /// One of `look::COLOURS`, shown before the value
     pub swatch: Option<usize>,
     /// The colour of its part of the bar
@@ -481,6 +485,11 @@ pub struct Menu {
     rolled: Instant,
     /// The page's text, if there is more than fits
     text: Option<Roll>,
+    /// `Item::about` and `Item::boxed` of each line, if any has them, and how high their window is
+    abouts: Vec<(String, Option<(String, bool)>)>,
+    about_height: f64,
+    /// Where the finger or the mouse is that moves the text
+    pulled: Option<i32>,
     prompts: Prompts,
     /// Where the next letter goes is seen, and since when it blinks
     caret: bool,
@@ -622,6 +631,9 @@ pub fn player_box(name: &str, [r, g, b]: [u8; 3], state: &str) -> String {
 /// `scale`: the font is to be sharp with that.
 fn markup(p: &Page, scale: Option<f32>) -> String {
     let (title, subtitle, text, problem) = (escape(p.title), escape(p.subtitle), escape(p.text), escape(p.problem));
+    // Of the lines, only one text has the scroll bar: the page's own is short then.
+    let longest = p.items.iter().map(|i| i.about).max_by_key(|a| a.len()).unwrap_or_default();
+    let roll = |text: &str| format!(r#"<div class="rows" id="text-box"><div class="roll" id="text">{text}</div><div class="bar" id="text-bar" style="display: none"></div><div class="thumb" id="text-thumb" style="display: none"></div></div>"#);
     let mut out = String::new();
     if let Some(done) = p.progress {
         out += &format!(
@@ -630,7 +642,8 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
     } else {
         out += &format!(r#"<div class="mako-window"><div>{title}</div><div class="mako-label--regular">{subtitle}</div>"#);
         if !text.is_empty() {
-            out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div class="rows" id="text-box"><div class="roll" id="text">{text}</div><div class="bar" id="text-bar" style="display: none"></div><div class="thumb" id="text-thumb" style="display: none"></div></div>"#);
+            out += r#"<div class="mako-separator" data-orientation="horizontal"></div>"#;
+            out += &if longest.is_empty() { roll(&text) } else { format!("<div>{text}</div>") };
         }
         out += "</div>";
     }
@@ -718,6 +731,9 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
         if p.aside {
             out += r#"</div><div class="right"><div class="mako-window"><img id="aside" src=""><div id="aside-text">-</div></div></div></div>"#;
         }
+        if !longest.is_empty() {
+            out += &format!(r#"<div class="mako-window" id="about"><div id="boxed">-</div>{}</div>"#, roll(&escape(longest)));
+        }
         if p.items.iter().any(|i| !i.note.is_empty()) {
             out += r#"<div class="mako-window mako-window--compact" id="note">-</div>"#;
         }
@@ -741,7 +757,7 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
             out += &format!(r#"</div><div class="right"><div class="mako-window"><img id="aside" class="cover" src="{}"></div></div></div>"#, picture_address(cover));
         }
     }
-    if !text.is_empty() {
+    if !text.is_empty() || !longest.is_empty() {
         out = out.replace("<footer>", &format!(r#"<footer><span id="scrolls" style="display: none"><span class="mako-badge"><span id="scroll" class="framed">-</span><span id="scroll-with-badge"> <span id="scroll-with" class="framed">-</span></span> {}</span></span>"#, t!("scroll")));
     }
     let class = if p.beside { "beside" } else if p.mono { "mono" } else if p.pictures { "pictures" } else { "" };
@@ -1223,6 +1239,9 @@ impl Menu {
     fn with(sounds: Option<Sounds>) -> Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
+            abouts: Vec::new(),
+            about_height: 0.0,
+            pulled: None,
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
             lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
@@ -1462,10 +1481,15 @@ impl Menu {
         self.update_keyboard();
         self.update_prompts();
         self.selected = 0;
+        self.abouts.clear();
+        self.pulled = None;
         self.select(0);
         self.text = None;
         self.keep_clear();
-        if !page.text.is_empty() {
+        if page.items.iter().any(|i| !i.about.is_empty()) {
+            self.abouts = page.items.iter().map(|i| (i.about.to_string(), i.boxed.clone())).collect();
+            self.fit_abouts();
+        } else if !page.text.is_empty() {
             self.fit_text();
         }
         if !page.problem.is_empty() {
@@ -1485,18 +1509,58 @@ impl Menu {
         }
     }
 
-    /// A text that is too long for the page gets what the rest leaves of it, and a scroll bar.
-    fn fit_text(&mut self) {
-        /// It has at least this much, in the style sheet's pixels.
-        const LEAST: f64 = 150.0;
-        let height = |menu: &Menu, id: &str| -> Option<f64> { Some(menu.doc.get_node(menu.doc.get_element_by_id(id)?)?.final_layout().size.height as f64) };
-        self.doc.resolve(0.0);
+    /// In the style sheet's pixels
+    fn height_of(&self, id: &str) -> Option<f64> {
+        Some(self.doc.get_node(self.doc.get_element_by_id(id)?)?.final_layout().size.height as f64)
+    }
+
+    /// The window for what is said of the lines gets as high as the longest needs, or as there is room for, and
+    /// stays so.
+    fn fit_abouts(&mut self) {
+        const LEAST: f64 = 170.0;
+        self.about_height = 0.0;
+        let mut most: f64 = 0.0;
+        for line in 0..self.abouts.len() {
+            self.show_about(line);
+            most = most.max(self.height_of("about").unwrap_or(0.0));
+        }
         let main = self.doc.query_selector("main").ok().flatten().and_then(|n| self.doc.get_node(n)).map_or(0.0, |n| n.final_layout().size.height as f64);
-        let Some(whole) = height(self, "text") else { return };
-        let seen = (whole - (main - self.size.1 as f64 / self.view(self.size).scale_f64())).max(LEAST).floor();
-        if seen >= whole {
+        let rest = main - self.height_of("about").unwrap_or(0.0);
+        self.about_height = most.min((self.size.1 as f64 / self.view(self.size).scale_f64() - rest).max(LEAST)).floor();
+        self.show_about(self.selected);
+    }
+
+    /// What is said of this line, from its beginning
+    fn show_about(&mut self, line: usize) {
+        let Some((text, boxed)) = self.abouts.get(line).cloned() else { return };
+        self.text = None;
+        self.set_text("text", &text);
+        self.set_text("boxed", boxed.as_ref().map_or("-", |b| &b.0));
+        let set = |menu: &mut Menu, id: &str, all: &[(&str, &str)]| {
+            if let Some(node) = menu.doc.get_element_by_id(id) {
+                let mut change = menu.doc.mutate();
+                all.iter().for_each(|(name, value)| change.set_style_property(node, name, value));
+            }
+        };
+        set(self, "boxed", &[("display", if boxed.is_some() { "block" } else { "none" }), ("border-color", if boxed.is_some_and(|b| b.1) { "#e05050" } else { "#8a90b0" })]);
+        set(self, "text", &[("top", "0px")]);
+        set(self, "text-box", &[("height", "auto"), ("overflow", "hidden"), ("padding-right", "0px")]);
+        ["text-bar", "text-thumb", "scrolls"].iter().for_each(|id| set(self, id, &[("display", "none")]));
+        self.doc.resolve(0.0);
+        self.drawn = None;
+        let (Some(whole), Some(all)) = (self.height_of("text"), self.height_of("about")) else { return };
+        if self.about_height == 0.0 {
             return;
         }
+        let seen = (self.about_height - (all - whole)).max(1.0);
+        set(self, "text-box", &[("height", &format!("{seen}px"))]);
+        if whole > seen + 1.0 {
+            self.add_scroll_bar(seen);
+        }
+    }
+
+    /// For the text, of which this much is seen
+    fn add_scroll_bar(&mut self, seen: f64) {
         let set = |menu: &mut Menu, id: &str, all: &[(&str, &str)]| {
             if let Some(node) = menu.doc.get_element_by_id(id) {
                 let mut change = menu.doc.mutate();
@@ -1508,13 +1572,26 @@ impl Menu {
         set(self, "scrolls", &[("display", "inline")]);
         self.doc.resolve(0.0);
         // It is narrower now.
-        let whole = height(self, "text").unwrap_or(whole);
+        let whole = self.height_of("text").unwrap_or(seen);
         set(self, "text-thumb", &[("display", "block"), ("top", "0px"), ("height", &format!("{:.1}px", seen * seen / whole))]);
         if self.is_only_text() && self.prompts.scroll.len() > 1 {
             set(self, "scroll", &[("display", "none")]);
         }
         self.text = Some(Roll { seen, most: (whole - seen).max(0.0), speed: 3.0 * ROLL_SPEED, ..Roll::new() });
         self.drawn = None;
+    }
+
+    /// A text that is too long for the page gets what the rest leaves of it, and a scroll bar.
+    fn fit_text(&mut self) {
+        /// It has at least this much, in the style sheet's pixels.
+        const LEAST: f64 = 150.0;
+        self.doc.resolve(0.0);
+        let main = self.doc.query_selector("main").ok().flatten().and_then(|n| self.doc.get_node(n)).map_or(0.0, |n| n.final_layout().size.height as f64);
+        let Some(whole) = self.height_of("text") else { return };
+        let seen = (whole - (main - self.size.1 as f64 / self.view(self.size).scale_f64())).max(LEAST).floor();
+        if seen < whole {
+            self.add_scroll_bar(seen);
+        }
     }
 
     /// Without a list, all directions are for the text.
@@ -1533,9 +1610,31 @@ impl Menu {
         }
     }
 
+    /// A finger or the mouse takes the text along. True: that is all this is about
+    fn pull(&mut self, action: Action) -> bool {
+        match (action, self.pulled) {
+            (Action::Click(x, y), _) => {
+                let scale = self.view(self.size).scale_f64();
+                let (x, y_) = (x as f64 / scale, y as f64 / scale);
+                let there = self.has_long_text() && self.doc.get_element_by_id("text-box").and_then(|n| self.doc.get_client_bounding_rect(n)).is_some_and(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y_));
+                self.pulled = there.then_some(y);
+            }
+            (Action::Hover(_, y), Some(from)) => {
+                self.move_text((from - y) as f64 / self.view(self.size).scale_f64());
+                self.pulled = Some(y);
+            }
+            (Action::Release, Some(_)) => {
+                self.pulled = None;
+                return true;
+            }
+            _ => return false,
+        }
+        self.pulled.is_some()
+    }
+
     pub fn move_text(&mut self, by: f64) {
         if let Some(roll) = &mut self.text {
-            roll.to += by;
+            roll.to = (roll.to + by).clamp(0.0, roll.most);
         }
     }
 
@@ -1659,6 +1758,10 @@ impl Menu {
             self.set_text("aside-text", &text);
         }
         self.set_text("note", if note.is_empty() { "\u{a0}" } else { &note });
+        // The mouse on the same line leaves it where it was scrolled to.
+        if self.selected != line {
+            self.show_about(line);
+        }
         self.selected = line;
         self.scroll();
         self.drawn = None;
@@ -1907,6 +2010,9 @@ impl Menu {
         if let Some(answer) = self.reorder(action) {
             return answer;
         }
+        if self.pull(action) {
+            return None;
+        }
         let count = self.lines.len();
         let next = match action {
             Action::Back => {
@@ -2053,6 +2159,9 @@ impl Menu {
             if let Some(page) = self.pads.take() {
                 self.lay_out_pads(page);
             }
+            if !self.abouts.is_empty() {
+                self.fit_abouts();
+            }
         }
         self.go_on_rolling();
         if self.keyboard.is_some() {
@@ -2169,6 +2278,40 @@ mod tests {
         menu.show(&Page { title: "a & b", items: items.into(), ..Default::default() });
         menu.draw(SIZE).unwrap();
         menu
+    }
+
+    /// Below the list, as high for each line, and with a scroll bar only for those that need one
+    #[test]
+    fn what_is_said_of_lines() {
+        let mut m = Menu::with(None);
+        let long = "word ".repeat(400);
+        let items = |boxed: bool| [("one", "short"), ("two", &long)].map(|(name, about)| Item { name, about, boxed: boxed.then(|| ("BIOS".into(), name == "one")), ..Default::default() }).into();
+        m.show(&Page { title: "Cores", text: "a text", items: items(true), ..Default::default() });
+        m.draw(SIZE).unwrap();
+        let high = m.height_of("about").unwrap();
+        assert!(!m.has_long_text());
+        assert_eq!(m.handle(Action::Down), None);
+        assert!(m.has_long_text() && (m.height_of("about").unwrap() - high).abs() < 1.5);
+        let main = m.doc.query_selector("main").unwrap().unwrap();
+        assert!(m.doc.get_node(main).unwrap().final_layout().size.height as f64 * m.view(SIZE).scale_f64() <= SIZE.1 as f64 + 1.0);
+        // It stays where it was scrolled to until there is another.
+        m.move_text(100.0);
+        let to = |m: &Menu| m.text.as_ref().map(|t| t.to);
+        m.select(1);
+        assert_eq!(to(&m), Some(100.0));
+        assert_eq!((m.handle(Action::Up), to(&m)), (None, None));
+        assert_eq!((m.handle(Action::Down), to(&m)), (None, Some(0.0)));
+        // Pulled along, even over the list
+        let at = m.doc.get_client_bounding_rect(m.doc.get_element_by_id("text-box").unwrap()).unwrap();
+        let scale = m.view(SIZE).scale_f64();
+        let (x, y) = (((at.x + 30.0) * scale) as i32, ((at.y + 60.0) * scale) as i32);
+        assert_eq!((m.handle(Action::Click(x, y)), m.handle(Action::Hover(x, 5)), m.selected()), (None, None, 1));
+        assert!((to(&m).unwrap() - (y - 5) as f64 / scale).abs() < 0.5);
+        assert_eq!((m.handle(Action::Hover(x, y)), m.handle(Action::Release), to(&m)), (None, None, Some(0.0)));
+        m.handle(Action::Hover(x, y - 20));
+        assert_eq!(to(&m), Some(0.0));
+        m.show(&Page { title: "Other", items: [Item { name: "a", ..Default::default() }].into(), ..Default::default() });
+        assert!(!m.has_long_text() && m.abouts.is_empty());
     }
 
     #[test]

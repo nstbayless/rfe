@@ -403,25 +403,26 @@ impl Qt {
         if known.is_empty() || self.core_of(dirs, game).is_some() {
             return true;
         }
-        self.pick_core(dirs, &self.title_of(game), "", String::new(), &known.iter().collect::<Vec<_>>(), "").is_some()
+        self.pick_core(dirs, &self.title_of(game), "", String::new(), &known.iter().collect::<Vec<_>>(), "", (&game.system, &game.path)).is_some()
     }
 
     fn set_core(&mut self, dirs: &Dirs, game: &Entry) -> Result<(), String> {
         let at = self.core_of(dirs, game).map_or("", |c| c.id);
-        match self.pick_core(dirs, &self.title_of(game), "", String::new(), &for_system(&game.system).iter().collect::<Vec<_>>(), at) {
+        match self.pick_core(dirs, &self.title_of(game), "", String::new(), &for_system(&game.system).iter().collect::<Vec<_>>(), at, (&game.system, &game.path)) {
             Some(core) => self.settings.set_of_game(&game_key(&game.system, &game.path), "core", Some(core.id)),
             None => Ok(()),
         }
     }
 
     /// Lets the user choose one of these cores, and downloads it if need be. `at`: the id of the one that
-    /// the hand is on at first
-    pub(super) fn pick_core(&mut self, dirs: &Dirs, name: &str, text: &str, mut problem: String, known: &[&'static CoreInfo], at: &str) -> Option<&'static CoreInfo> {
+    /// the hand is on at first. `of`: the system and the game
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pick_core(&mut self, dirs: &Dirs, name: &str, text: &str, mut problem: String, known: &[&'static CoreInfo], at: &str, of: (&str, &Path)) -> Option<&'static CoreInfo> {
         let there = |core: &CoreInfo| dirs.core_path(core).exists();
         let title = format!("{name}\n{}", t!("Select a core"));
         let mut at = known.iter().position(|c| c.id == at).unwrap_or(0);
         loop {
-            let lines: Vec<Line> = known.iter().map(|c| Line { name: c.name.into(), value: if there(c) { t!("Installed") } else { t!("Download") }.into(), note: crate::text::of(c.note).into(), ..Default::default() }).collect();
+            let lines: Vec<Line> = known.iter().map(|c| Line { name: c.name.into(), value: if there(c) { t!("Installed") } else { t!("Download") }.into(), about: crate::cores::about(c.id), boxed: crate::bios::report(dirs, &self.settings, c.id, of.0, of.1), ..Default::default() }).collect();
             at = self.pick_at(&title, text, &problem, &lines, at, false)?.0;
             let core = *known.get(at)?;
             if there(core) {
@@ -456,7 +457,7 @@ impl Qt {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, about: l.about, boxed: l.boxed.clone(), ..Default::default() }).collect();
             menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {
@@ -469,6 +470,11 @@ impl Qt {
             self.show(title, text, problem, items, Some(if self.mono { t!("OK") } else if turns { t!("Next Value") } else { t!("Choose") }));
             unsafe { rfq_turns(turns) };
             unsafe { rfq_mono(self.mono) };
+            if lines.iter().any(|l| !l.about.is_empty()) {
+                let (abouts, boxes): (Vec<_>, Vec<_>) = lines.iter().map(|l| (c(l.about), c(l.boxed.as_ref().map_or("", |b| &b.0)))).unzip();
+                let pointers = |v: &[CString]| v.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+                unsafe { rfq_describe(lines.len() as c_int, pointers(&abouts).as_ptr(), pointers(&boxes).as_ptr()) };
+            }
             unsafe { rfq_select(at.min(lines.len().saturating_sub(1)) as c_int) };
         }
         loop {

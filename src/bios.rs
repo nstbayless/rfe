@@ -188,6 +188,95 @@ pub fn need(dirs: &Dirs, settings: &Settings, core: &str, system: &str, rom: &Pa
     order.into_iter().find(|n| all.contains(n))
 }
 
+/// How a file is there for a core, best first
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum There {
+    Here,
+    /// It will be fetched from a server when a game is played.
+    Far,
+    Not,
+}
+
+/// The names of regions that `cores::bios` has
+const REGIONS: [&str; 4] = ["US", "Europe", "Japan", "US and Europe"];
+
+/// What is said of a core's BIOS files where it is chosen, and whether it lacks any that it needs. None: it uses none.
+pub fn report(dirs: &Dirs, settings: &Settings, core: &str, system: &str, rom: &Path) -> Option<(String, bool)> {
+    use crate::cores::{bios, spare_bios, useful_bios};
+    let (needed, useful) = (bios(core, system, rom), useful_bios(core, system));
+    let warm = Warm::new(dirs, 0);
+    let coming = wanted(dirs, settings, &[needed, useful].concat(), system);
+    let there = |name: &str| {
+        let path = dirs.system.join(name);
+        let (folder, file) = (name.ends_with('/'), coming.iter().find(|f| f.place == name || name.ends_with('/') && f.place.starts_with(name)));
+        if if folder { path.read_dir().is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.path().is_file()))) } else { path.is_file() } {
+            return There::Here;
+        }
+        file.map_or(There::Not, |f| if is_here(&warm, f) { There::Here } else { There::Far })
+    };
+    let (mut must, mut may) = (Vec::new(), Vec::new());
+    for (files, needs) in needed.iter().map(|b| (b, true)).chain(useful.iter().chain(spare_bios(core, system)).map(|b| (b, false))) {
+        let best = files.iter().map(|f| there(f.0)).min().unwrap_or(There::Not);
+        // With one it runs; games of other regions want theirs.
+        let mut others: Vec<There> = files.iter().filter(|f| by_region(system) && REGIONS.contains(&f.1)).map(|f| there(f.0)).collect();
+        others.sort();
+        may.extend(others.into_iter().skip(1));
+        if needs { must.push(best) } else { may.push(best) }
+    }
+    (!must.is_empty() || !may.is_empty()).then(|| (sentence(&must, &may), must.contains(&There::Not)))
+}
+
+/// Without naming any of them
+fn sentence(must: &[There], may: &[There]) -> String {
+    let of = |all: &[There]| [There::Here, There::Far, There::Not].map(|t| all.contains(&t));
+    let state = |all: &[There], needs: bool| match (of(all), needs) {
+        ([true, false, false], _) => t!("present"),
+        ([false, true, false], _) => t!("will be downloaded"),
+        ([true, true, false], _) => t!("partly present, the rest will be downloaded"),
+        ([true, false, true], true) => t!("only partly present!"),
+        ([true, false, true], false) => t!("partly present"),
+        ([false, true, true], true) => t!("only a part will be downloaded!"),
+        ([false, true, true], false) => t!("a part will be downloaded"),
+        ([true, true, true], true) => t!("partly present, and only a part of the rest will be downloaded!"),
+        ([true, true, true], false) => t!("partly present, a part of the rest will be downloaded"),
+        (_, true) => t!("not present!"),
+        (_, false) => t!("not present"),
+    };
+    if may.is_empty() {
+        return t!("BIOS required - {state}", state = state(must, true));
+    }
+    if must.is_empty() {
+        return t!("BIOS optional - {state}", state = state(may, false));
+    }
+    let required = match of(must) {
+        [true, false, false] => t!("required components are present"),
+        [false, true, false] => t!("required components will be downloaded"),
+        [true, true, false] => t!("required components are partly present, the rest will be downloaded"),
+        [true, false, true] => t!("required components are only partly present!"),
+        [false, true, true] => t!("only some required components will be downloaded!"),
+        [true, true, true] => t!("required components are partly present, and only some others will be downloaded!"),
+        _ => t!("required components are not present!"),
+    };
+    // Optional ones that cannot be had are not spoken of.
+    let optional = match of(may) {
+        [true, false, false] => t!("optional components are present"),
+        [false, true, false] => t!("optional components will be downloaded"),
+        [true, true, false] => t!("optional components are partly present, the rest will be downloaded"),
+        [true, false, true] => t!("some optional components are present"),
+        [false, true, true] => t!("some optional components will be downloaded"),
+        [true, true, true] => t!("some optional components are present, and more will be downloaded"),
+        _ => "",
+    };
+    let state = match (of(must), of(may)) {
+        ([true, false, false], [true, false, false]) => t!("fully present").to_string(),
+        ([false, true, false], [false, true, false]) => t!("all components will be downloaded").to_string(),
+        ([false, _, true], [false, false, true]) if !must.contains(&There::Far) => t!("not present!").to_string(),
+        _ if optional.is_empty() => required.to_string(),
+        _ => format!("{required}{} {optional}", if required.ends_with('!') { "" } else { ";" }),
+    };
+    t!("BIOS partially-optional - {state}", state)
+}
+
 /// Do games of different regions need different ones?
 fn by_region(system: &str) -> bool {
     ["psx", "segacd", "saturn"].contains(&system)
@@ -210,7 +299,6 @@ pub fn wanted(dirs: &Dirs, settings: &Settings, asked: &[Bios], system: &str) ->
     all.sort_by_key(|f| (!is_here(&warm, f), f.path.as_os_str().len()));
     let there = |place: &str| dirs.system.join(place).is_file();
     let of = |place: &str| all.iter().find(|f| f.place == place).cloned();
-    let regions = ["US", "Europe", "Japan", "US and Europe"];
     let mut wanted = Vec::new();
     for files in asked {
         if files[0].0.ends_with('/') {
@@ -218,7 +306,7 @@ pub fn wanted(dirs: &Dirs, settings: &Settings, asked: &[Bios], system: &str) ->
             wanted.extend(all.iter().find(|f| !full && f.place.starts_with(files[0].0)).cloned());
             continue;
         }
-        let some = files.iter().filter(|f| by_region(system) && regions.contains(&f.1));
+        let some = files.iter().filter(|f| by_region(system) && REGIONS.contains(&f.1));
         let mut now: Vec<File> = some.clone().filter(|f| !there(f.0)).filter_map(|f| of(f.0)).collect();
         if now.is_empty() && !files.iter().any(|f| there(f.0)) {
             now.extend(files.iter().find_map(|f| of(f.0)));
@@ -294,6 +382,33 @@ mod tests {
     }
 
     #[test]
+    fn sentences() {
+        use There::{Far, Here, Not};
+        for (must, may, said) in [
+            (&[Here][..], &[][..], "BIOS required - present"),
+            (&[Far], &[], "BIOS required - will be downloaded"),
+            (&[Not, Not], &[], "BIOS required - not present!"),
+            (&[Here, Not], &[], "BIOS required - only partly present!"),
+            (&[], &[Not], "BIOS optional - not present"),
+            (&[], &[Here, Far], "BIOS optional - partly present, the rest will be downloaded"),
+            (&[Here], &[Here, Here], "BIOS partially-optional - fully present"),
+            (&[Here], &[Not], "BIOS partially-optional - required components are present"),
+            (&[Here], &[Here, Not], "BIOS partially-optional - required components are present; some optional components are present"),
+            (&[Far], &[Far], "BIOS partially-optional - all components will be downloaded"),
+            (&[Far], &[Not], "BIOS partially-optional - required components will be downloaded"),
+            (&[Not], &[Not], "BIOS partially-optional - not present!"),
+            (&[Not], &[Here], "BIOS partially-optional - required components are not present! optional components are present"),
+            (&[Far, Not], &[Not], "BIOS partially-optional - only some required components will be downloaded!"),
+        ] {
+            assert_eq!(sentence(must, may), said, "{must:?} {may:?}");
+        }
+        // Whatever there is, it differs from all else.
+        let sets: Vec<Vec<There>> = (1..8).map(|n| [Here, Far, Not].into_iter().enumerate().filter(|(i, _)| n >> i & 1 == 1).map(|t| t.1).collect()).collect();
+        let all: std::collections::BTreeSet<String> = sets.iter().flat_map(|a| sets.iter().map(|b| sentence(a, b)).chain([sentence(a, &[]), sentence(&[], a)])).collect();
+        assert_eq!(all.len(), 49 + 14);
+    }
+
+    #[test]
     fn placing() {
         let (root, dirs) = crate::warm::tests::dirs("bios");
         let settings = Settings::new(dirs.settings.clone());
@@ -314,6 +429,12 @@ mod tests {
         assert_eq!(names(&core("swanstation", "psx")), [far("scph5501.bin"), games.join("x/PSX - SCPH5502.bin")]);
         assert!(core("pcsx_rearmed", "psx").is_empty());
         let need = |id: &str, system: &str| need(&dirs, &settings, id, system, Path::new("a.cue"));
+        let report = |id: &str, system: &str| report(&dirs, &settings, id, system, Path::new("a.cue"));
+        // Europe's is among the games, the US one on a server, and there is none of Japan.
+        assert_eq!(report("swanstation", "psx").unwrap(), ("BIOS partially-optional - required components are present; some optional components will be downloaded".into(), false));
+        assert_eq!(report("genesis_plus_gx", "segacd").unwrap(), ("BIOS partially-optional - not present!".into(), true));
+        assert_eq!((report("mgba", "gba").unwrap(), report("snes9x", "snes")), (("BIOS optional - not present".into(), false), None));
+        assert_eq!(report("mednafen_pce", "pce").unwrap().0, "BIOS required - present");
         // One of the user's own, one it cannot do without, one it can, and none that it would use
         assert_eq!([need("swanstation", "psx"), need("genesis_plus_gx", "segacd"), need("mgba", "gba"), need("snes9x", "snes")], [None, Some(Need::Missing), Some(Need::Hle), None]);
         for file in core("swanstation", "psx").iter().filter(|f| !remote::is_remote(&f.path)).chain(&core("mednafen_pce", "pce")) {

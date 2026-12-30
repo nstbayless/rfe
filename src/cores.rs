@@ -1,57 +1,63 @@
 //! Which libretro cores play a system, where they are kept, and downloading them from
 //! RetroArch's build server.
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::LazyLock;
 
 pub struct CoreInfo {
     /// File name without "_libretro.so".
     pub id: &'static str,
     pub name: &'static str,
-    /// Something to know before choosing it, e.g. BIOS files it cannot do without.
-    pub note: &'static str,
 }
 
-const fn c(id: &'static str, name: &'static str, note: &'static str) -> CoreInfo {
-    CoreInfo { id, name, note }
+const fn c(id: &'static str, name: &'static str) -> CoreInfo {
+    CoreInfo { id, name }
+}
+
+/// What libretro says of a core. It is in English only.
+pub fn about(core: &str) -> &'static str {
+    static ALL: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/cores/descriptions.json")).expect("it is checked by a test"));
+    ALL.get(core).map_or("", String::as_str)
 }
 
 /// Recommended core first. Cores that run without BIOS files are preferred.
 pub fn for_system(system: &str) -> &'static [CoreInfo] {
-    const GPGX: CoreInfo = c("genesis_plus_gx", "Genesis Plus GX", mark!("accurate"));
-    const PICO: CoreInfo = c("picodrive", "PicoDrive", mark!("fast"));
+    const GPGX: CoreInfo = c("genesis_plus_gx", "Genesis Plus GX");
+    const PICO: CoreInfo = c("picodrive", "PicoDrive");
     match system {
-        "nes" => const { &[c("mesen", "Mesen", mark!("accurate")), c("fceumm", "FCEUmm", mark!("fast")), c("nestopia", "Nestopia UE", mark!("accurate"))] },
-        "fds" => const { &[c("fceumm", "FCEUmm", mark!("needs BIOS disksys.rom")), c("mesen", "Mesen", mark!("needs BIOS disksys.rom")), c("nestopia", "Nestopia UE", mark!("needs BIOS disksys.rom"))] },
-        "gb" => const { &[c("gambatte", "Gambatte", mark!("accurate, fast")), c("sameboy", "SameBoy", mark!("very accurate")), c("mgba", "mGBA", mark!("also GBA"))] },
-        "gba" => const { &[c("mgba", "mGBA", mark!("accurate")), c("vbam", "VBA-M", ""), c("gpsp", "gpSP", mark!("very fast"))] },
-        "nds" => const { &[c("melondsds", "melonDS DS", mark!("accurate")), c("desmume", "DeSmuME", "")] },
-        "snes" => const { &[c("snes9x", "Snes9x", mark!("accurate, fast")), c("bsnes", "bsnes", mark!("very accurate, slower")), c("mesen-s", "Mesen-S", mark!("accurate"))] },
-        "n64" => const { &[c("mupen64plus_next", "Mupen64Plus-Next", ""), c("parallel_n64", "ParaLLEl N64", "")] },
-        "vb" => const { &[c("mednafen_vb", "Beetle VB", "")] },
-        "pokemini" => const { &[c("pokemini", "PokeMini", "")] },
-        "gc" | "wii" => const { &[c("dolphin", "Dolphin", mark!("demanding (CPU)"))] },
-        "3ds" => const { &[c("azahar", "Azahar", mark!("decrypted games only")), c("citra", "Citra", mark!("decrypted games only"))] },
-        "xbox" => const { &[c("xemu", "xemu", mark!("needs BIOS and hard disk image"))] },
+        "nes" => const { &[c("mesen", "Mesen"), c("fceumm", "FCEUmm"), c("nestopia", "Nestopia UE")] },
+        "fds" => const { &[c("fceumm", "FCEUmm"), c("mesen", "Mesen"), c("nestopia", "Nestopia UE")] },
+        "gb" => const { &[c("gambatte", "Gambatte"), c("sameboy", "SameBoy"), c("mgba", "mGBA")] },
+        "gba" => const { &[c("mgba", "mGBA"), c("vbam", "VBA-M"), c("gpsp", "gpSP")] },
+        "nds" => const { &[c("melondsds", "melonDS DS"), c("desmume", "DeSmuME")] },
+        "snes" => const { &[c("snes9x", "Snes9x"), c("bsnes", "bsnes"), c("mesen-s", "Mesen-S")] },
+        "n64" => const { &[c("mupen64plus_next", "Mupen64Plus-Next"), c("parallel_n64", "ParaLLEl N64")] },
+        "vb" => const { &[c("mednafen_vb", "Beetle VB")] },
+        "pokemini" => const { &[c("pokemini", "PokeMini")] },
+        "gc" | "wii" => const { &[c("dolphin", "Dolphin")] },
+        "3ds" => const { &[c("azahar", "Azahar"), c("citra", "Citra")] },
+        "xbox" => const { &[c("xemu", "xemu")] },
         "32x" => const { &[PICO] },
-        "megadrive" => const { &[GPGX, PICO, c("blastem", "BlastEm", mark!("very accurate"))] },
-        "sms" | "gg" => const { &[GPGX, c("gearsystem", "Gearsystem", mark!("accurate")), c("smsplus", "SMS Plus GX", mark!("fast"))] },
-        "sg1000" => const { &[GPGX, c("gearsystem", "Gearsystem", mark!("accurate"))] },
-        "segacd" => const { &[c("genesis_plus_gx", "Genesis Plus GX", mark!("needs BIOS bios_CD_U/E/J.bin")), c("picodrive", "PicoDrive", mark!("needs BIOS bios_CD_U/E/J.bin"))] },
-        "a2600" => const { &[c("stella", "Stella", mark!("accurate")), c("stella2014", "Stella 2014", mark!("fast"))] },
-        "a7800" => const { &[c("prosystem", "ProSystem", "")] },
-        "lynx" => const { &[c("handy", "Handy", mark!("no BIOS required")), c("mednafen_lynx", "Beetle Lynx", mark!("needs BIOS lynxboot.img"))] },
-        "jaguar" => const { &[c("virtualjaguar", "Virtual Jaguar", "")] },
-        "ws" => const { &[c("mednafen_wswan", "Beetle Cygne", "")] },
-        "ngp" => const { &[c("mednafen_ngp", "Beetle NeoPop", ""), c("race", "RACE", "")] },
-        "pce" => const { &[c("mednafen_pce", "Beetle PCE", mark!("accurate; CDs need syscard3.pce")), c("mednafen_pce_fast", "Beetle PCE Fast", mark!("fast; CDs need syscard3.pce"))] },
-        "psx" => const { &[c("pcsx_rearmed", "PCSX ReARMed", mark!("no BIOS required")), c("swanstation", "SwanStation", mark!("needs a BIOS such as scph5501.bin")), c("mednafen_psx_hw", "Beetle PSX HW", mark!("needs BIOS scph5500/5501/5502.bin"))] },
-        "ps2" => const { &[c("pcsx2", "LRPS2", mark!("needs a BIOS in pcsx2/bios")), c("play", "Play!", mark!("no BIOS required, low compatibility"))] },
-        "psp" => const { &[c("ppsspp", "PPSSPP", "")] },
-        "saturn" => const { &[c("mednafen_saturn", "Beetle Saturn", mark!("accurate; needs BIOS sega_101.bin, mpr-17933.bin")), c("yabause", "Yabause", mark!("no BIOS required")), c("kronos", "Kronos", mark!("demanding (GPU)"))] },
-        "dreamcast" => const { &[c("flycast", "Flycast", mark!("no BIOS required"))] },
-        "3do" => const { &[c("opera", "Opera", mark!("needs BIOS panafz10.bin"))] },
-        "arcade" => const { &[c("fbneo", "FinalBurn Neo", mark!("recommended")), c("mame2003_plus", "MAME 2003-Plus", mark!("MAME 0.78 romsets")), c("mame", "MAME", mark!("current romsets, very large"))] },
+        "megadrive" => const { &[GPGX, PICO, c("blastem", "BlastEm")] },
+        "sms" | "gg" => const { &[GPGX, c("gearsystem", "Gearsystem"), c("smsplus", "SMS Plus GX")] },
+        "sg1000" => const { &[GPGX, c("gearsystem", "Gearsystem")] },
+        "segacd" => const { &[c("genesis_plus_gx", "Genesis Plus GX"), c("picodrive", "PicoDrive")] },
+        "a2600" => const { &[c("stella", "Stella"), c("stella2014", "Stella 2014")] },
+        "a7800" => const { &[c("prosystem", "ProSystem")] },
+        "lynx" => const { &[c("handy", "Handy"), c("mednafen_lynx", "Beetle Lynx")] },
+        "jaguar" => const { &[c("virtualjaguar", "Virtual Jaguar")] },
+        "ws" => const { &[c("mednafen_wswan", "Beetle Cygne")] },
+        "ngp" => const { &[c("mednafen_ngp", "Beetle NeoPop"), c("race", "RACE")] },
+        "pce" => const { &[c("mednafen_pce", "Beetle PCE"), c("mednafen_pce_fast", "Beetle PCE Fast")] },
+        "psx" => const { &[c("pcsx_rearmed", "PCSX ReARMed"), c("swanstation", "SwanStation"), c("mednafen_psx_hw", "Beetle PSX HW")] },
+        "ps2" => const { &[c("pcsx2", "LRPS2"), c("play", "Play!")] },
+        "psp" => const { &[c("ppsspp", "PPSSPP")] },
+        "saturn" => const { &[c("mednafen_saturn", "Beetle Saturn"), c("yabause", "Yabause"), c("kronos", "Kronos")] },
+        "dreamcast" => const { &[c("flycast", "Flycast")] },
+        "3do" => const { &[c("opera", "Opera")] },
+        "arcade" => const { &[c("fbneo", "FinalBurn Neo"), c("mame2003_plus", "MAME 2003-Plus"), c("mame", "MAME")] },
         _ => &[],
     }
 }
@@ -105,6 +111,7 @@ pub fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
     ]];
     const PLAYSTATION_2: &[Bios] = &[&[("pcsx2/bios/", mark!("any PlayStation 2 BIOS"))]];
     const SATURN: &[Bios] = &[&[("mpr-17933.bin", mark!("US and Europe")), ("sega_101.bin", mark!("Japan"))]];
+    const KRONOS: &[Bios] = &[&[("mpr-17933.bin", mark!("US and Europe")), ("sega_101.bin", mark!("Japan")), ("saturn_bios.bin", "")]];
     const OPERA: &[Bios] = &[&[
         ("panafz10.bin", "Panasonic FZ-10"), ("panafz1.bin", "Panasonic FZ-1"), ("goldstar.bin", "Goldstar"), ("sanyotry.bin", "Sanyo"), ("panafz1j.bin", mark!("Japan")),
         ("panafz10-norsa.bin", ""), ("panafz10e-anvil.bin", ""), ("panafz10e-anvil-norsa.bin", ""), ("panafz1j-norsa.bin", ""),
@@ -120,6 +127,8 @@ pub fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
         ("psx", "mednafen_psx_hw") => BEETLE_PLAYSTATION,
         ("ps2", "pcsx2") => PLAYSTATION_2,
         ("saturn", "mednafen_saturn") => SATURN,
+        // It says that its replacement for one is not to be used any more.
+        ("saturn", "kronos") => KRONOS,
         ("3do", _) => OPERA,
         ("xbox", _) => XBOX,
         _ => &[],
@@ -136,6 +145,23 @@ pub fn useful_bios(core: &str, system: &str) -> &'static [Bios] {
         ("lynx", "handy") => &[&[("lynxboot.img", "")]],
         ("saturn", "yabause") => &[&[("saturn_bios.bin", "")]],
         ("dreamcast", "flycast") => &[&[("dc/dc_boot.bin", "")]],
+        _ => &[],
+    }
+}
+
+/// What a core uses if it is there, but games play the same without it: the console's own first screen, for
+/// one. rfe says whether it is there, and does not look for it among the games.
+pub fn spare_bios(core: &str, system: &str) -> &'static [Bios] {
+    match (system, core) {
+        ("gb", "gambatte" | "mgba") => &[&[("gb_bios.bin", "")], &[("gbc_bios.bin", "")]],
+        ("gb", "sameboy") => &[&[("dmg_boot.bin", "")], &[("cgb_boot.bin", "")]],
+        ("nds", "melondsds" | "desmume") => &[&[("bios7.bin", "")], &[("bios9.bin", "")], &[("firmware.bin", "")]],
+        ("gc", "dolphin") => &[&[("dolphin-emu/Sys/GC/USA/IPL.bin", "")], &[("dolphin-emu/Sys/GC/EUR/IPL.bin", "")], &[("dolphin-emu/Sys/GC/JAP/IPL.bin", "")]],
+        ("megadrive", "genesis_plus_gx" | "blastem") => &[&[("bios_MD.bin", "")]],
+        ("sms", "genesis_plus_gx") => &[&[("bios_U.sms", "")], &[("bios_E.sms", "")], &[("bios_J.sms", "")]],
+        ("sms", "gearsystem" | "smsplus") => &[&[("bios.sms", "")]],
+        ("gg", "genesis_plus_gx" | "gearsystem") => &[&[("bios.gg", "")]],
+        ("a7800", "prosystem") => &[&[("7800 BIOS (U).rom", "")]],
         _ => &[],
     }
 }
@@ -477,6 +503,13 @@ mod tests {
         for s in gamechecker::systems::SYSTEMS.iter() {
             assert!(!for_system(&s.id).is_empty(), "{}", s.id);
         }
+    }
+
+    #[test]
+    fn all_are_described() {
+        let all = gamechecker::systems::SYSTEMS.iter().flat_map(|s| for_system(&s.id));
+        assert!(all.clone().count() > 40);
+        all.for_each(|c| assert!(!about(c.id).is_empty(), "{}", c.id));
     }
 
     #[test]

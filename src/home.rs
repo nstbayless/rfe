@@ -188,6 +188,9 @@ pub struct Line {
     pub grey: bool,
     /// The file that it is about, if that is not the selected game's
     pub path: String,
+    /// See `menu::Item::about` and `boxed`
+    pub about: &'static str,
+    pub boxed: Option<(String, bool)>,
 }
 
 struct Job {

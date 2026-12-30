@@ -125,6 +125,9 @@ pub struct Question {
     /// Shown in another colour, e.g. why a core failed.
     pub problem: String,
     pub cores: Vec<&'static CoreInfo>,
+    /// What is to be played
+    pub system: String,
+    pub rom: PathBuf,
 }
 
 pub enum Choice<T> {
