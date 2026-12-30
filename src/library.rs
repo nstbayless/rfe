@@ -472,6 +472,29 @@ impl Library {
     }
 }
 
+/// Looks through all games folders, as "Rescan" does, for the command line. `say`: what is being done. Err: what went
+/// wrong, though the rest was looked through
+pub fn scan(dirs: &Dirs, say: &mut dyn FnMut(&str)) -> Result<String, Vec<String>> {
+    let folders = Settings::new(dirs.settings.clone()).folders();
+    if folders.is_empty() {
+        return Err(vec![t!("No games folders.").into()]);
+    }
+    let library = Library::search(dirs.clone(), folders, Scan::Asked);
+    loop {
+        // Asked first: what it says last is not to be missed.
+        let over = library.is_complete();
+        // Problems are among it, but are told at the end.
+        library.log().iter().filter(|l| !l.starts_with("! ")).for_each(|l| say(l));
+        if over {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let problems = std::mem::take(&mut library.found.lock().unwrap_or_else(|e| e.into_inner()).problems);
+    let count = library.news(&mut 0).map_or(0, |g| g.len());
+    if problems.is_empty() { Ok(tn!("{n} game", "{n} games", count)) } else { Err(problems) }
+}
+
 impl Drop for Library {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);

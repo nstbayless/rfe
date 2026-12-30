@@ -75,6 +75,7 @@ use ui::{Choice, Ui};
 
 const USAGE: &str = mark!("usage: rfe [--qt | --big-picture] [ROM | URL]
        rfe --mappings
+       rfe --scan
        rfe --update-databases
 
 Runs a game with a libretro core. The system is detected from the file. Missing cores can be
@@ -84,6 +85,7 @@ downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
   --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);
                       without a ROM, shows the library
   --mappings          print all gamepad mappings in the format of mappings.json
+  --scan              look through the games folders without opening a window
   --update-databases  download the latest game databases
 
 Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding
@@ -146,6 +148,19 @@ fn start(args: Vec<OsString>) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("rfe: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.get(1).is_some_and(|a| a == "--scan") {
+        let result = cores::Dirs::from_env().map_err(|e| vec![e]).and_then(|dirs| library::scan(&dirs, &mut |m| eprintln!("{m}")));
+        return match result {
+            Ok(found) => {
+                println!("{found}");
+                ExitCode::SUCCESS
+            }
+            Err(problems) => {
+                problems.iter().for_each(|p| eprintln!("rfe: {p}"));
                 ExitCode::FAILURE
             }
         };

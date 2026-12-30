@@ -1648,7 +1648,7 @@ msgstr "Select"
 msgid "Back"
 msgstr "Back"
 
-#: src/home.rs src/qt/home.rs
+#: src/home.rs src/library.rs src/qt/home.rs
 #, fuzzy
 msgid "{n} game"
 msgid_plural "{n} games"
@@ -1744,6 +1744,11 @@ msgstr "e.g. USA, or Japan, Rev 1"
 #, fuzzy
 msgid "via {console}"
 msgstr "via {console}"
+
+#: src/library.rs
+#, fuzzy
+msgid "No games folders."
+msgstr "No games folders."
 
 #: src/library.rs
 #, fuzzy
@@ -1865,6 +1870,7 @@ msgstr "Black"
 msgid ""
 "usage: rfe [--qt | --big-picture] [ROM | URL]\n"
 "       rfe --mappings\n"
+"       rfe --scan\n"
 "       rfe --update-databases\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
@@ -1874,6 +1880,7 @@ msgid ""
 "  --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);\n"
 "                      without a ROM, shows the library\n"
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
+"  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
@@ -1895,6 +1902,7 @@ msgid ""
 msgstr ""
 "usage: rfe [--qt | --big-picture] [ROM | URL]\n"
 "       rfe --mappings\n"
+"       rfe --scan\n"
 "       rfe --update-databases\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
@@ -1904,6 +1912,7 @@ msgstr ""
 "  --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);\n"
 "                      without a ROM, shows the library\n"
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
+"  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
