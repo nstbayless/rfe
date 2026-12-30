@@ -3,9 +3,9 @@
 use crate::core::{Descriptor, PORTS};
 use crate::cores::write_atomic_as;
 use crate::glyphs::{self, Glyph};
-use crate::input::{Layout, Model, Source, TARGETS};
+use crate::input::{Layout, Model, Source};
 use crate::multitap::Tap;
-use crate::sdl::{Axis, Button};
+use crate::sdl::Axis;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -376,8 +376,9 @@ impl Setup {
 }
 
 /// The lines of a mapping as shown: all of the player's buttons for something, then what they do.
+/// Each direction of a cross or stick has its own, as when it is changed.
 pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32) -> String) -> Vec<(Vec<Glyph>, Glyph)> {
-    use Source::{Axis as A, Button as B};
+    use Source::Axis as A;
     let host = |source: Source| glyphs::host(model, source, &if let Source::Key(k) = source { key_name(k) } else { String::new() });
     let mut out: Vec<(Vec<Glyph>, Glyph)> = Vec::new();
     let mut add = |from: Glyph, to: Glyph| match out.iter_mut().find(|line| line.1 == to) {
@@ -385,40 +386,12 @@ pub fn lines(model: Model, pad: &PadType, layout: &Layout, key_name: &dyn Fn(i32
         Some((all, _)) => all.push(from),
         None => out.push((vec![from], to)),
     };
-    // A cross or stick is one line if all of it is on one.
-    let cross = |first: usize| -> [usize; 4] { if first == 4 { [6, 7, 4, 5] } else { [first, first + 1, first + 2, first + 3] } };
-    let whole = |first: usize| -> Vec<([Source; 4], char)> {
-        let has = cross(first).iter().all(|t| pad.targets.iter().any(|p| p.0 == *t));
-        if !has {
-            return Vec::new();
-        }
-        let stick = |x, y| [A(x, true), A(x, false), A(y, true), A(y, false)];
-        [
-            ([B(Button::DPadLeft), B(Button::DPadRight), B(Button::DPadUp), B(Button::DPadDown)], glyphs::whole_dpad(model)),
-            (stick(Axis::LeftX, Axis::LeftY), glyphs::LEFT_STICK), (stick(Axis::RightX, Axis::RightY), glyphs::right_stick(model)),
-        ].into_iter().filter(|(s, _)| cross(first).iter().zip(s).all(|(t, s)| layout[*t].contains(s))).collect()
-    };
     if pad.turns {
         let sticks = [(Axis::LeftX, glyphs::LEFT_STICK), (Axis::RightX, glyphs::right_stick(model))];
         sticks.into_iter().filter(|s| model.has(A(s.0, false))).for_each(|s| add(Glyph::Icon(s.1), Glyph::Framed(t!("Turn").into())));
     }
     for (target, name) in &pad.targets {
-        let first = match target {
-            4..=7 => 4,
-            16..=19 => 16,
-            20..=23 => 20,
-            _ => usize::MAX,
-        };
-        let crosses = if first < TARGETS { whole(first) } else { Vec::new() };
-        for (_, from) in &crosses {
-            // Whichever of the four is listed first
-            add(Glyph::Icon(*from), match first {
-                4 => Glyph::Icon(glyphs::whole_dpad_of_system(&pad.system)),
-                20 if glyphs::c_button(name) => Glyph::Yellow(glyphs::C_BUTTONS),
-                _ => Glyph::Framed(WAYS.iter().find_map(|w| name.strip_suffix(w)).unwrap_or(name).trim().into()),
-            });
-        }
-        for source in layout[*target].iter().filter(|s| !crosses.iter().any(|(four, _)| four.contains(s))) {
+        for source in &layout[*target] {
             add(host(*source), glyphs::emulated(&pad.system, *target, name));
         }
     }
@@ -483,6 +456,7 @@ mod tests {
     use super::*;
     use crate::input::Kind;
     use crate::mappings::mappings;
+    use crate::sdl::Button;
 
     fn descriptors(names: &[(u32, u32, u32, &str)]) -> Vec<Descriptor> {
         names.iter().map(|&(device, index, id, name)| Descriptor { port: 0, device, index, id, name: name.into() }).collect()
@@ -568,8 +542,16 @@ mod tests {
         let pad = setup("n64").ports[0][0].clone();
         let (all, chosen) = mappings("n64", Kind::Xbox360.into(), &pad, None);
         let shown = lines(Kind::Xbox360.into(), &pad, &all[chosen].layout, &|_| String::new());
-        assert_eq!(shown.len(), 6 + 3, "{shown:?}");
-        assert!(shown.contains(&(vec![Glyph::Icon(glyphs::right_stick(Kind::Xbox360.into()))], Glyph::Yellow(glyphs::C_BUTTONS))));
+        // Three times four directions, none of them together with another
+        assert_eq!(shown.len(), 6 + 12, "{shown:?}");
+        let c_left = Source::Axis(Axis::RightX, true);
+        assert!(shown.contains(&(vec![glyphs::host(Kind::Xbox360.into(), c_left, "")], glyphs::emulated("n64", 20, "C left"))));
+        // No system has the same picture for two directions, or they would share a line.
+        for system in gamechecker::systems::SYSTEMS.iter().map(|s| s.id.as_str()) {
+            let pad = setup(system).ports[0][0].clone();
+            let ways: Vec<_> = pad.targets.iter().filter(|t| matches!(t.0, 4..=7 | 16..=23)).map(|t| glyphs::emulated(&pad.system, t.0, &t.1)).collect();
+            assert!((1..ways.len()).all(|i| !ways[..i].contains(&ways[i])), "{system}: {ways:?}");
+        }
         // Another button for the same is on the same line.
         let mut layout = all[chosen].layout.clone();
         layout[0].push(Source::Button(Button::LeftStick));

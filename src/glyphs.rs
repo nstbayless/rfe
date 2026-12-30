@@ -121,18 +121,8 @@ fn dpad_of_system(system: &str) -> Dpad {
     }
 }
 
-pub fn whole_dpad(model: Model) -> char {
-    dpad(model)[0]
-}
-
-pub fn whole_dpad_of_system(system: &str) -> char {
-    dpad_of_system(system)[0]
-}
-
 pub const LEFT_STICK: char = '\u{21cb}';
 const RIGHT_STICK: char = '\u{21cc}';
-/// All four of an N64's
-pub const C_BUTTONS: char = '\u{21a8}';
 /// By itself, or beside a yellow one: left, right, up, down
 const ONLY_STICK: [char; 4] = ['\u{21c7}', '\u{21c9}', '\u{21c8}', '\u{21ca}'];
 const ONLY_STICK_WHOLE: char = '\u{21cd}';
@@ -313,7 +303,7 @@ mod tests {
         let ways = |k: Kind| [Button::DPadLeft, Button::DPadRight, Button::DPadUp, Button::DPadDown].map(|b| button(k, b));
         assert_eq!(ways(Kind::Ps4), ['\u{219e}', '\u{21a0}', '\u{219f}', '\u{21a1}'].map(Glyph::Icon));
         let kinds = [Kind::Ps4, Kind::JoyConPair, Kind::XboxOne, Kind::SwitchPro, Kind::GameCube, Kind::Genesis, Kind::Steam];
-        let all: std::collections::HashSet<char> = kinds.iter().map(|k| whole_dpad((*k).into())).collect();
+        let all: std::collections::HashSet<char> = kinds.iter().map(|k| dpad((*k).into())[0]).collect();
         assert_eq!(all.len(), kinds.len());
         assert!(emulated("snes", 6, "Left") == ways(Kind::Snes)[0] && emulated("psx", 6, "Left") == ways(Kind::Ps1)[0]);
         // All that is drawn is in one of the fonts.
