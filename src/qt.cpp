@@ -1688,7 +1688,7 @@ public:
         };
         auto *cache = size(T("Size:"), cacheSize, 1, " GiB", T("Remote games are cached on launch. Least recently played games are removed first."));
         cache->setSpecialValueText(T("Off (one game at a time)"));
-        auto *reserve = size(T("Reserved for small games:"), reserveSize, 0, " MiB", T("Not available to larger games. At most half of the cache."));
+        auto *reserve = size(T("Small ROM reserve:"), reserveSize, 0, " MiB", T("Not available to larger games. At most half of the cache."));
         auto *small = size(T("Small game limit:"), smallSize, 3, " MiB", "");
         auto *share = new QLabel;
         auto count = [share, small] {

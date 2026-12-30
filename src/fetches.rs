@@ -6,6 +6,7 @@ use crate::remote::{self, Address};
 use crate::secrets::Secrets;
 use crate::settings::Settings;
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -33,7 +34,7 @@ fn folder(dirs: &Dirs) -> PathBuf {
     dirs.cache.join("fetches")
 }
 
-/// A file that is there if the game is to be kept. It says whether that is what it is fetched for.
+/// A file that is there if the game is to be kept
 fn wish(file: &Path) -> PathBuf {
     file.with_extension("keep")
 }
@@ -76,11 +77,21 @@ pub fn start(dirs: &Dirs, game: &Path, keep: bool) -> Result<Fetch, String> {
     let name = || format!("{}-{:04}.json", std::process::id(), COUNT.fetch_add(1, Relaxed));
     let file = std::iter::repeat_with(name).map(|n| folder(dirs).join(n)).find(|f| !f.exists()).expect("there are many numbers");
     if keep {
-        std::fs::write(wish(&file), "only").map_err(|e| e.to_string())?;
+        std::fs::write(wish(&file), "").map_err(|e| e.to_string())?;
     }
     let exe = crate::cores::program().map_err(|e| e.to_string())?;
     let child = Command::new(exe).arg(FETCH).arg(&file).arg(game).stdin(Stdio::null()).spawn().map_err(|e| t!("cannot start the download: {e}", e))?;
-    Ok(Fetch { file, pid: child.id() as i32, game: game.into(), done: 0, total: 0, keep, end: None })
+    let fetch = Fetch { file, pid: child.id() as i32, game: game.into(), done: 0, total: 0, keep, end: None };
+    // It only writes this itself a little later, and until then `all` would not know of it: it was started twice.
+    if let Ok(mut file) = std::fs::File::create_new(&fetch.file) {
+        let _ = file.write_all(state(game, child.id(), (0, 0), None).as_bytes());
+    }
+    Ok(fetch)
+}
+
+/// What its file says
+fn state(game: &Path, pid: u32, (done, total): (u64, u64), end: Option<String>) -> String {
+    json!({ "game": game.to_string_lossy(), "pid": pid, "done": done, "total": total, "end": end }).to_string()
 }
 
 impl Fetch {
@@ -100,17 +111,13 @@ impl Fetch {
         if self.total > 0 { self.done as f64 / self.total as f64 } else { 0.0 }
     }
 
-    /// The user has changed their mind about keeping the game. If it was only fetched for that, this ends it.
+    /// The user has changed their mind about keeping the game. It is still fetched, to the cache.
     pub fn set_keep(self, keep: bool) -> Result<(), String> {
         let wish = wish(&self.file);
         if keep {
             return std::fs::write(wish, "").map_err(|e| e.to_string());
         }
-        if std::fs::read(&wish).is_ok_and(|w| w == b"only") {
-            self.cancel();
-        } else {
-            let _ = std::fs::remove_file(wish);
-        }
+        let _ = std::fs::remove_file(wish);
         Ok(())
     }
 
@@ -146,8 +153,8 @@ pub fn run(file: PathBuf, game: PathBuf) -> ExitCode {
     let write = {
         let (game, progress) = (game.clone(), progress.clone());
         move |end: Option<String>| {
-            let now = json!({ "game": game.to_string_lossy(), "pid": std::process::id(), "done": progress.done.load(Relaxed), "total": progress.total.load(Relaxed), "end": end });
-            let _ = write_atomic(&file, now.to_string().as_bytes());
+            let now = state(&game, std::process::id(), (progress.done.load(Relaxed), progress.total.load(Relaxed)), end);
+            let _ = write_atomic(&file, now.as_bytes());
         }
     };
     let result = std::thread::spawn(move || {
@@ -222,9 +229,6 @@ mod tests {
         assert_eq!(all(&dirs).iter().map(|f| f.keep).collect::<Vec<_>>(), [false, true, false]);
         now[1].clone().set_keep(false).unwrap();
         assert!(all(&dirs).len() == 3 && !all(&dirs)[1].keep);
-        std::fs::write(wish(&now[1].file), "only").unwrap();
-        now[1].clone().set_keep(false).unwrap();
-        assert_eq!(all(&dirs).len(), 2);
         now.into_iter().for_each(Fetch::cancel);
         assert!(child.try_wait().is_err() || child.try_wait().unwrap().is_some(), "it still runs");
         assert!(all(&dirs).is_empty());

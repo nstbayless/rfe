@@ -195,8 +195,7 @@ impl Qt {
         }
         Some(match self.core_of(dirs, game).map(|c| crate::cores::streams(c.id)) {
             None => Err(t!("Can't launch early -- no core installed").into()),
-            Some(None) if disc => Err(t!("Can't launch early -- core does not support vfs (disc streaming)").into()),
-            Some(None) => Err(t!("Can't launch early -- core does not support vfs (cartridge streaming)").into()),
+            Some(None) => Err(t!("Can't launch early -- core does not support VFS").into()),
             Some(_) => Ok(if disc { t!("launch now (disc streaming)") } else { t!("launch now (cartridge streaming)") }),
         })
     }
@@ -360,10 +359,7 @@ impl Qt {
     fn keep(&mut self, dirs: &Dirs, game: &Path) -> Result<Done, String> {
         let warm = Warm::new(dirs, self.cache_limit());
         if self.keeps(dirs, game) {
-            self.settings.set_wanted(game, false)?;
-            if warm.is_kept(game) {
-                warm.keep(game, false)?;
-            }
+            self.switch_keep(dirs, game)?;
             return Ok(Done::Nothing);
         }
         // It stays on, even if that does not work now.
@@ -376,15 +372,32 @@ impl Qt {
         Ok(Done::Nothing)
     }
 
-    /// On a game's page, which shows how far a download is
+    /// Before a game that would be gone then is no longer kept: is the user sure?
+    pub(super) fn agrees_to_lose(&mut self, title: &str) -> bool {
+        self.agrees(title, t!("Keep: off"), t!("This game exceeds the available cache space, so its download will be deleted. Saves are kept."), t!("Delete"))
+    }
+
+    /// Would `switch_keep` delete what there is of this game?
+    pub(super) fn loses(&self, dirs: &Dirs, game: &Path) -> bool {
+        let warm = Warm::new(dirs, self.cache_limit());
+        self.keeps(dirs, game) && (warm.needs_keeping(game) || self.fetching.iter().any(|f| f.game == game && f.total > 0 && warm.is_too_much(&[f.total])))
+    }
+
+    /// On a game's page, which shows how far a download is. Asks first if it would be deleted.
     pub(super) fn switch_keep(&mut self, dirs: &Dirs, game: &Path) -> Result<(), String> {
         let warm = Warm::new(dirs, self.cache_limit());
         let on = !self.keeps(dirs, game);
+        if self.loses(dirs, game) {
+            let name = game.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let title = crate::disk::state().and_then(|(_, games)| games.into_iter().find(|g| g.path == game)).map_or(name, |g| self.title_of(&g));
+            return if self.agrees_to_lose(&title) { self.remove(dirs, game) } else { Ok(()) };
+        }
         // It stays as it was set, even if the server cannot be reached now.
         self.settings.set_wanted(game, on)?;
         self.retried.remove(game);
-        if let Some(fetch) = fetches::all(dirs).into_iter().find(|f| f.game == game && f.end.is_none()) {
-            fetch.set_keep(on)?;
+        let fetching: Vec<_> = fetches::all(dirs).into_iter().filter(|f| f.game == game && f.end.is_none()).collect();
+        if !fetching.is_empty() {
+            fetching.into_iter().try_for_each(|f| f.set_keep(on))?;
         } else if !on {
             if warm.is_kept(game) {
                 warm.keep(game, false)?;

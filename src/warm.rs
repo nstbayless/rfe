@@ -560,6 +560,23 @@ impl Warm {
         self.limits.all > 0 && parts.is_some_and(|p| !self.fits(&Warm::sizes(&p)))
     }
 
+    /// Would the copy of a game that is kept be gone if it were not kept any more? Not if there is only no room
+    /// for it beside others right now.
+    pub fn needs_keeping(&self, game: &Path) -> bool {
+        Address::of(game).is_some_and(|a| self.copy_needs_keeping(&Warm::place_in(&self.kept, &a)))
+    }
+
+    /// The same for one of `copies`
+    pub fn copy_needs_keeping(&self, copy: &Path) -> bool {
+        let sizes = self.complete(copy.into()).map_or(Vec::new(), |parts| Warm::sizes(&parts));
+        !sizes.is_empty() && (self.is_too_much(&sizes) || !self.keeps_at_once() && sizes.iter().sum::<u64>() > self.free())
+    }
+
+    /// Files of these sizes, which are not here yet
+    pub fn is_too_much(&self, sizes: &[u64]) -> bool {
+        !self.fits(sizes)
+    }
+
     /// Deletes a copy, and the folders that are empty then.
     fn delete(&self, path: &Path) -> bool {
         let root = self.root_of(path);
@@ -1298,6 +1315,15 @@ pub mod tests {
             }
         };
         disc(&dirs.kept);
+        put(&dirs.kept, "c.nes", &[3; 400], 1);
+        for one_disk in [true, false] {
+            let warm = |all| Warm { free: Some(LEAVE + 450), ..warm(all, one_disk) };
+            // There being others in the cache makes no difference.
+            assert_eq!(["Set.m3u", "c.nes", "b.nes"].map(|n| warm(1000).needs_keeping(&game(n))), [true, false, false]);
+            assert_eq!(["Set.m3u", "c.nes"].map(|n| warm(5000).needs_keeping(&game(n))), [!one_disk, false]);
+            assert!(warm(0).needs_keeping(&game("c.nes")));
+        }
+        warm(1000, true).forget(&game("c.nes")).unwrap();
         assert!(warm(1000, true).is_too_large(&game("Set.m3u")) && !warm(1000, true).is_too_large(&game("b.nes")));
         warm(1000, true).keep(&game("Set.m3u"), false).unwrap();
         assert!(warm(1000, true).is_here(&game("Set.m3u")));

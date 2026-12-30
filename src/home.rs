@@ -858,7 +858,7 @@ impl Home {
                 }
             }
             Action::Left | Action::Right if self.lines.get(self.line).is_some_and(|l| l.turns) => return Outcome::Line(self.line),
-            Action::Back | Action::Left => {
+            Action::Back => {
                 self.open = false;
                 return Outcome::Closed;
             }
@@ -1668,7 +1668,7 @@ mod tests {
         h.show_lines(vec![Line { name: "Keep".into(), turns: true, ..Default::default() }], None);
         assert_eq!((h.handle(Left), h.handle(Right)), (Outcome::Line(0), Outcome::Line(0)));
         h.show_lines(vec![Line::default()], None);
-        assert_eq!((h.handle(Right), h.is_deeper(), h.handle(Back), h.levels.len()), (Outcome::Nothing, true, Outcome::Closed, 3));
+        assert_eq!((h.handle(Right), h.handle(Left), h.is_deeper(), h.handle(Back), h.levels.len()), (Outcome::Nothing, Outcome::Nothing, true, Outcome::Closed, 3));
         // The next time it is where it was, even if the games come late.
         let mut again = Home::new(boxes(), Warm::new(&dirs(), 0), h.place());
         again.set_games(entries()[..9].to_vec());

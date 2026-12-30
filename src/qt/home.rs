@@ -673,7 +673,21 @@ impl Qt {
                         continue;
                     }
                     if what == What::Keep {
-                        if let (Err(e), Some(home)) = (self.switch_keep(dirs, &entry.path), &mut self.home) {
+                        let asks = self.loses(dirs, &entry.path);
+                        let result = if asks {
+                            self.mode = Mode::Menu;
+                            let result = self.over_home(|qt| qt.switch_keep(dirs, &entry.path));
+                            self.mode = Mode::Home;
+                            self.forget_presses();
+                            if self.closing {
+                                break None;
+                            }
+                            self.home.iter_mut().for_each(|h| h.show_again());
+                            result
+                        } else {
+                            self.switch_keep(dirs, &entry.path)
+                        };
+                        if let (Err(e), Some(home)) = (result, &mut self.home) {
                             home.warn(e);
                         }
                         self.show_game_page(dirs);
@@ -927,7 +941,7 @@ impl Qt {
                 };
                 vec![
                     line(Setting::Cache, t!("Cache size"), size, about),
-                    line(Setting::Reserve, t!("Reserved for small games"), size_text(reserve), t!("Not available to larger games. At most half of the cache")),
+                    line(Setting::Reserve, t!("Small ROM reserve"), size_text(reserve), t!("Not available to larger games. At most half of the cache")),
                     line(Setting::Small, t!("Small game limit"), size_text(small), &share),
                 ]
             }
@@ -1500,8 +1514,15 @@ impl Qt {
                     Shown::Disk
                 }
                 (Shown::Copy(kept, n), answer) => {
-                    if let (Answer::Line(what @ 1..), Some(game)) = (answer, self.usage.games(kept).get(n)) {
-                        problem = disk::remove(&game.copy, what == 2).err().unwrap_or_default();
+                    if let (Answer::Line(what @ 1..), Some(game)) = (answer, self.usage.games(kept).get(n).cloned()) {
+                        let lost = what == 2 && disk::needs_keeping(&game.copy);
+                        let agreed = !lost || self.agrees_to_lose(&game.name);
+                        if self.closing {
+                            return None;
+                        }
+                        if agreed {
+                            problem = disk::remove(&game.copy, what == 2 && !lost).err().unwrap_or_default();
+                        }
                         self.usage.renew();
                     }
                     line = n;

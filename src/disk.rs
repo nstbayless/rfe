@@ -297,6 +297,11 @@ pub fn remove(copy: &Copy, unkeep: bool) -> Result<(), String> {
     if unkeep { warm.unkeep(&copy.file) } else { warm.remove(&copy.file) }
 }
 
+/// Would that copy be gone if it were not kept any more?
+pub fn needs_keeping(copy: &Copy) -> bool {
+    state().is_some_and(|(dirs, _)| Warm::new(&dirs, crate::settings::Settings::new(dirs.settings.clone()).cache_limits()).copy_needs_keeping(&copy.file))
+}
+
 fn in_unit(bytes: u64) -> (f64, usize) {
     match bytes as f64 / 1024.0 {
         k if k < 1000.0 => (k, 0),

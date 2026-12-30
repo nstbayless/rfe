@@ -2177,7 +2177,7 @@ msgstr "Symbols"
 msgid "Space"
 msgstr "Space"
 
-#: src/menu.rs src/qt/home.rs src/qt/saves.rs src/qt.cpp
+#: src/menu.rs src/qt/game_page.rs src/qt/home.rs src/qt/saves.rs src/qt.cpp
 #, fuzzy
 msgid "Delete"
 msgstr "Delete"
@@ -3186,13 +3186,8 @@ msgstr "Can't launch early -- no core installed"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "Can't launch early -- core does not support vfs (disc streaming)"
-msgstr "Can't launch early -- core does not support vfs (disc streaming)"
-
-#: src/qt/game_page.rs
-#, fuzzy
-msgid "Can't launch early -- core does not support vfs (cartridge streaming)"
-msgstr "Can't launch early -- core does not support vfs (cartridge streaming)"
+msgid "Can't launch early -- core does not support VFS"
+msgstr "Can't launch early -- core does not support VFS"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -3238,6 +3233,16 @@ msgstr "{title}: download complete"
 #, fuzzy
 msgid "{title}: download failed: {e}"
 msgstr "{title}: download failed: {e}"
+
+#: src/qt/game_page.rs src/qt/home.rs
+#, fuzzy
+msgid "Keep: off"
+msgstr "Keep: off"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "This game exceeds the available cache space, so its download will be deleted. Saves are kept."
+msgstr "This game exceeds the available cache space, so its download will be deleted. Saves are kept."
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -3920,8 +3925,8 @@ msgstr "Cache size"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Reserved for small games"
-msgstr "Reserved for small games"
+msgid "Small ROM reserve"
+msgstr "Small ROM reserve"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4248,11 +4253,6 @@ msgstr "Local"
 #, fuzzy
 msgid "Keep: on"
 msgstr "Keep: on"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "Keep: off"
-msgstr "Keep: off"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -6141,8 +6141,8 @@ msgstr "Off (one game at a time)"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Reserved for small games:"
-msgstr "Reserved for small games:"
+msgid "Small ROM reserve:"
+msgstr "Small ROM reserve:"
 
 #: src/qt.cpp
 #, fuzzy
