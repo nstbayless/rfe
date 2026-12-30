@@ -1684,7 +1684,9 @@ impl Ui for Qt {
         if let Some(menu) = &mut self.menu {
             menu.set_backdrop(None);
         }
-        if matches!(choice, Choice::Picked(After::Resume | After::Reset)) {
+        // The gamepad setup has a page of its own instead, but there is none in netplay. If the game went on with the menu still
+        // there, the two would be drawn in turn on Android, and buttons would go to the menu.
+        if matches!(choice, Choice::Picked(After::Resume | After::Reset)) || matches!(choice, Choice::Picked(After::Gamepads)) && crate::netplay::play::is_on() {
             unsafe { rfq_menu_close(c(&self.title).as_ptr()) };
         }
         choice

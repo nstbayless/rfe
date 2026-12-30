@@ -289,7 +289,9 @@ impl Qt {
 
     fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let (achieving, several) = (self.achieving, self.several);
-        MAIN.into_iter().filter(move |l| !(!achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console"))
+        // Who has which gamepad is settled before a netplay game begins.
+        let netplay = crate::netplay::play::is_on();
+        MAIN.into_iter().filter(move |l| !(!achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console" || netplay && l.0 == "Gamepads"))
     }
 
     /// `name`: as in `secrets`

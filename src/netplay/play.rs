@@ -783,6 +783,11 @@ struct Now {
 
 thread_local!(static NOW: Cell<Option<Now>> = const { Cell::new(None) });
 
+/// Is it a netplay game whose menu is open?
+pub fn is_on() -> bool {
+    NOW.get().is_some()
+}
+
 /// Does the game go on during `Playing::during`? The core's OpenGL context has to be current for `meanwhile` then.
 pub fn goes_on() -> bool {
     NOW.get().is_some_and(|n| n.ran.is_some())
