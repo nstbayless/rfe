@@ -4,7 +4,6 @@ use super::link::{is_turn, Incoming, Link};
 use super::session::{Machine, HOST};
 use super::wire::{Event, Message, Pad, Reader, PACKET, SLOT_COUNT};
 use crate::core::{state, Carrier, Core, PORTS, TO_ALL};
-use sha1::{Digest, Sha1};
 
 /// RETRO_MEMORY_SYSTEM_RAM
 const SYSTEM_RAM: std::ffi::c_uint = 2;
@@ -29,17 +28,30 @@ pub fn happen(core: &Core, event: &Event) {
     }
 }
 
-fn hash(core: &Core) -> u64 {
-    let short = |data: &[u8]| u64::from_le_bytes(Sha1::digest(data)[..8].try_into().expect("it has 20"));
+/// So much of the RAM is looked at after each step. All of it would take long enough for the frame to be late: a DS has 4 MB,
+/// for which a phone needs some 10 ms.
+const WINDOW: usize = 256 << 10;
+/// The same for cores that do not say where their RAM is: only so often, as that takes a whole state
+const SELDOM: u64 = 60;
+
+/// Which part of so much RAM is looked at after this step. It moves on with each, and begins anew at the end.
+fn window(size: usize, step: u64) -> std::ops::Range<usize> {
+    let at = (step % size.div_ceil(WINDOW).max(1) as u64) as usize * WINDOW;
+    at..(at + WINDOW).min(size)
+}
+
+/// See `Machine::run`.
+pub fn mark(core: &Core, step: u64) -> u64 {
     // Of its RAM: some cores (mGBA) do not write the same state twice after they have been given one, though the
     // game goes on in the same way.
     let (data, size) = core.memory();
     let (data, size) = unsafe { (data(SYSTEM_RAM), size(SYSTEM_RAM)) };
     if !data.is_null() && size > 0 {
-        return short(unsafe { std::slice::from_raw_parts(data.cast(), size) });
+        let ram = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+        return crc32fast::hash(&ram[window(size, step)]) as u64;
     }
     // One that cannot be saved says nothing, on all devices.
-    core.save_state().map_or(0, |state| short(&state))
+    if step.is_multiple_of(SELDOM) { core.save_state().map_or(0, |state| crc32fast::hash(&state) as u64) } else { 0 }
 }
 
 impl Machine for Emulated<'_> {
@@ -51,9 +63,9 @@ impl Machine for Emulated<'_> {
         self.consoles.map_or_else(|| self.core.restore(state), |c| c.load(self.core, state))
     }
 
-    fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool) {
+    fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool, step: u64) -> u64 {
         if let Some(consoles) = self.consoles {
-            return consoles.run(self.core, pads);
+            return consoles.run(self.core, pads, step);
         }
         {
             let mut s = state();
@@ -64,13 +76,7 @@ impl Machine for Emulated<'_> {
         }
         self.core.run();
         state().unseen = false;
-    }
-
-    fn hash(&mut self) -> u64 {
-        match self.consoles {
-            None => hash(self.core),
-            Some(c) => c.each(self.core, hash).unwrap_or_default().into_iter().fold(0, |all, h| all.rotate_left(7) ^ h),
-        }
+        mark(self.core, step)
     }
 
     fn settles(&self) -> bool {
@@ -167,5 +173,24 @@ impl Carrier for std::sync::Arc<std::sync::Mutex<Radio>> {
 
     fn receive(&mut self) -> Vec<(u16, Vec<u8>)> {
         self.lock().unwrap_or_else(|e| e.into_inner()).receive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_of_the_ram_is_looked_at() {
+        for size in [1, 2048, WINDOW, WINDOW + 1, 4 << 20, (24 << 20) + 5] {
+            let steps = size.div_ceil(WINDOW) as u64;
+            let mut seen = 0;
+            for step in 0..steps {
+                let w = window(size, step);
+                assert!(w.start == seen && w.end > w.start && w == window(size, step + steps));
+                seen = w.end;
+            }
+            assert_eq!(seen, size);
+        }
     }
 }

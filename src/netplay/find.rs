@@ -15,7 +15,7 @@ const GONE: Duration = Duration::from_secs(6);
 
 /// To be raised with every change after which different versions would not understand each other, or their games would drift
 /// apart: to what is sent, or to what all devices have to do alike
-pub const PROTOCOL: u64 = 5;
+pub const PROTOCOL: u64 = 6;
 
 /// What a host says about its lobby
 #[derive(Clone, Debug, PartialEq)]

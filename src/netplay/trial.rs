@@ -3,7 +3,7 @@
 //! RFE_TRIAL_HOW is "lockstep" (the usual) or "packets", RFE_TRIAL_TCP=1 is for TCP, RFE_TRIAL_SET="rollback,delay,late,steps,ms"
 //! says how late turns come (ms) and how long a step takes. RFE_TRIAL_KEYS has a file for each device, "a,b": lines with a
 //! step, how many steps it is held, and "buttons N", "touch X Y" or "picture FILE" (PPM).
-use super::device::{Emulated, Radio};
+use super::device::{mark, Emulated, Radio};
 use super::link::{Incoming, Link};
 use super::session::{Session, Tick};
 use super::wire::{Message, Pad};
@@ -305,30 +305,32 @@ fn resets() {
     use super::session::Machine;
     let mut m = Emulated { core: &core, settles: false, consoles: None };
     let pads = [Pad::default(); super::wire::SLOT_COUNT];
-    (0..300).for_each(|_| m.run(&pads, false));
+    (0..300).for_each(|_| _ = m.run(&pads, false, 0));
     let start = m.save().unwrap();
     let mut results = Vec::new();
     for again in [0, 0, 1, 3] {
         m.load(&start).unwrap();
         for step in 0..60 {
-            m.run(&pads, false);
+            m.run(&pads, false, 0);
             if again > 0 && step % 7 == 0 {
                 let state = m.save().unwrap();
-                (0..again).for_each(|_| m.run(&pads, false));
+                (0..again).for_each(|_| _ = m.run(&pads, false, 0));
                 m.load(&state).unwrap();
             }
         }
-        let before = (m.hash(), m.save().unwrap());
+        // All of it, if it is not very large
+        let ram = || (0..64).fold(0, |all, n| super::session::mixed(all, mark(&core, n)));
+        let before = (ram(), m.save().unwrap());
         core.reset();
         let mut all = vec![before];
         for _ in 0..200 {
             if again > 0 {
                 let state = m.save().unwrap();
-                (0..again).for_each(|_| m.run(&pads, false));
+                (0..again).for_each(|_| _ = m.run(&pads, false, 0));
                 m.load(&state).unwrap();
             }
-            m.run(&pads, false);
-            all.push((m.hash(), m.save().unwrap()));
+            m.run(&pads, false, 0);
+            all.push((ram(), m.save().unwrap()));
         }
         results.push((again, all));
     }

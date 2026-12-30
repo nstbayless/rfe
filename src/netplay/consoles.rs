@@ -7,13 +7,14 @@
 //! This device's own console runs in the thread that the game always has, and each of the others in one of its own.
 use super::clock;
 use super::play::Player;
+use super::session::mixed;
 use super::wire::{Event, Pad, SLOT_COUNT};
 use crate::core::{be_console, state, Carrier, Core, Input, TO_ALL};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -57,12 +58,15 @@ struct Stage {
     mail: [AtomicBool; MOST],
     /// How often this one has looked in this round, and found nothing
     looks: [AtomicUsize; MOST],
+    /// Which step this frame is, and what `device::mark` says of each console after it. Each does that in its own thread.
+    step: AtomicU64,
+    marks: [AtomicU64; MOST],
 }
 
 impl Stage {
     fn new(consoles: usize) -> Stage {
         let enough = std::thread::available_parallelism().is_ok_and(|n| n.get() >= PROCESSORS * consoles);
-        Stage { awake: if enough { AWAKE } else { SHORT }, round: Mutex::default(), number: AtomicUsize::new(0), changed: Condvar::new(), mail: Default::default(), looks: Default::default() }
+        Stage { awake: if enough { AWAKE } else { SHORT }, round: Mutex::default(), number: AtomicUsize::new(0), changed: Condvar::new(), mail: Default::default(), looks: Default::default(), step: AtomicU64::new(0), marks: Default::default() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Round> {
@@ -144,6 +148,7 @@ impl Stage {
         core.poll_packets();
         core.run();
         clock::frame();
+        self.marks[me].store(super::device::mark(core, self.step.load(Relaxed)), Relaxed);
     }
 
     /// Until everybody is done with the frame
@@ -317,12 +322,17 @@ impl Consoles {
     }
 
     /// One frame of each. Slot n is for the console of the player with that number: whoever is at it has that slot.
-    pub fn run(&self, core: &Core, pads: &[Pad; SLOT_COUNT]) {
+    /// See `Machine::run`.
+    pub fn run(&self, core: &Core, pads: &[Pad; SLOT_COUNT], step: u64) -> u64 {
+        self.stage.step.store(step, Relaxed);
         self.go(core, |index| of(&pads[(self.owners[index] as usize).min(SLOT_COUNT - 1)]), true);
+        self.stage.marks[..self.owners.len()].iter().fold(0, |all, m| mixed(all, m.load(Relaxed)))
     }
 
     /// One frame of each, with all input for one of them
     pub fn run_one(&self, core: &Core, which: usize, input: &Input, seen: bool) {
+        // It takes as long as in netplay.
+        self.stage.step.fetch_add(1, Relaxed);
         self.go(core, |index| if index == which { input.clone() } else { Input::default() }, seen);
     }
 
@@ -511,12 +521,13 @@ mod tests {
         all.connect(&own, &BTreeMap::new()).unwrap();
         let mut pads = [Pad::default(); SLOT_COUNT];
         let mut go = |frames: u32| {
+            let mut sum = 0;
             for n in 0..frames {
                 // A, now and then
                 (pads[0].buttons, pads[1].buttons) = (((n % 60 < 6) as u16) << 8, ((n % 70 < 6) as u16) << 8);
-                all.run(&own, &pads);
+                sum = mixed(sum, all.run(&own, &pads, n as u64));
             }
-            super::super::session::Machine::hash(&mut super::super::device::Emulated { core: &own, settles: false, consoles: Some(&all) })
+            sum
         };
         go(600);
         let kept = all.save(&own).unwrap();

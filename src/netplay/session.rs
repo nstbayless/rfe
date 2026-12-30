@@ -21,20 +21,27 @@ use std::collections::{BTreeMap, VecDeque};
 
 pub const MOST_ROLLBACK: u64 = 30;
 pub const MOST_DELAY: u64 = 16;
-/// So often the devices compare what has become of their machines.
-pub const COMPARED: u64 = 60;
+/// The devices compare what has become of their machines after so many steps: a sum of the marks of all of these.
+pub const COMPARED: u64 = 20;
+/// So many of these sums are kept for those that are behind.
+const KEPT: usize = 24;
 pub const HOST: u8 = 0;
 /// So many steps after a reset are not guessed.
 const CALM: u64 = 15;
+
+/// One sum of several, which depends on their order
+pub fn mixed(all: u64, one: u64) -> u64 {
+    (all ^ one).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23)
+}
 
 /// What is kept in step
 pub trait Machine {
     fn save(&mut self) -> Result<Vec<u8>, String>;
     fn load(&mut self, state: &[u8]) -> Result<(), String>;
     /// `seen`: false if it only catches up, and picture and sound are not wanted
-    fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool);
-    /// The same on all devices if the machines are the same
-    fn hash(&mut self) -> u64;
+    /// The result is a mark: the same on all devices if the machines are the same after this step. That may be only of a
+    /// part, another one in each step, so that it takes no time.
+    fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool, step: u64) -> u64;
     /// A reset, or an option that was changed. Before the step in which it counts, and again if that is run again
     fn happen(&mut self, event: &Event);
     /// Some cores go on in a slightly different way once they have been given a state, but always in the same. If this is
@@ -167,6 +174,8 @@ pub struct Session {
     events: Vec<Event>,
     /// Ours, and what others said theirs is
     hashes: BTreeMap<u64, u64>,
+    /// See `Machine::run`: of the steps since. If one is run again, it gets another.
+    marks: BTreeMap<u64, u64>,
     heard: Vec<(u8, u64, u64)>,
     /// The machine differs from this client's since a step.
     pub drifted: Option<(u8, u64)>,
@@ -186,7 +195,7 @@ impl Session {
         let peers = all.iter().filter(|c| c.id != me && (me == HOST || c.id == HOST)).map(|c| Peer { id: c.id, has: has.clone(), ahead: 0, sent: has.clone(), heard: false }).collect();
         Session {
             me, epoch, rollback: rollback.min(MOST_ROLLBACK), delay: delay.min(MOST_DELAY), reliable, clients: all, peers, now: after, begun: Some(after), last: None, next: Vec::new(), before: BTreeMap::new(), wrong: None, calm: 0,
-            events: Vec::new(), hashes: BTreeMap::new(), heard: Vec::new(), drifted: None, agreed: 0, again: 0,
+            events: Vec::new(), hashes: BTreeMap::new(), marks: BTreeMap::new(), heard: Vec::new(), drifted: None, agreed: 0, again: 0,
         }
     }
 
@@ -289,7 +298,7 @@ impl Session {
         let paused = self.run(machine, step, true)?;
         self.now = step;
         let tuned = self.changes(step).filter_map(|e| if let Event::Tune(rollback, delay) = e { Some((*rollback, *delay)) } else { None }).last();
-        self.compare(machine)?;
+        self.compare();
         self.forget();
         if let Some(settings) = tuned {
             self.tune(settings)?;
@@ -306,7 +315,8 @@ impl Session {
             self.run(machine, step, false)?;
             self.again += 1;
         }
-        self.compare(machine)
+        self.compare();
+        Ok(())
     }
 
     /// Whether it was paused
@@ -328,9 +338,8 @@ impl Session {
             machine.happen(e);
         }
         let paused = self.clients.iter().any(|c| c.at(step).paused && c.at(step).here);
-        if !paused {
-            machine.run(&pads, seen);
-        }
+        let mark = if paused { 0 } else { machine.run(&pads, seen, step) };
+        self.marks.insert(step, mark);
         Ok(paused)
     }
 
@@ -361,28 +370,24 @@ impl Session {
     }
 
     /// Every now and then: is the machine still what the others' are?
-    fn compare(&mut self, machine: &mut impl Machine) -> Result<(), String> {
-        // Only what is certain; the machine is one step after what was saved before the next.
-        let (confirmed, now) = (self.confirmed().min(self.now), self.now);
-        let due = confirmed / COMPARED * COMPARED;
-        if due > 0 && !self.hashes.contains_key(&due) && self.hashes.last_key_value().is_none_or(|h| *h.0 < due) {
-            let hash = if due == now {
-                Some(machine.hash())
-            } else if let Some(state) = self.before.get(&(due + 1)).map(|b| b.0.clone()) {
-                let present = machine.save()?;
-                machine.load(&state)?;
-                let hash = machine.hash();
-                machine.load(&present)?;
-                Some(hash)
-            } else {
-                None
-            };
-            if let Some(hash) = hash {
+    fn compare(&mut self) {
+        // Only what is certain
+        let confirmed = self.confirmed().min(self.now);
+        while let Some((first, _)) = self.marks.first_key_value() {
+            let due = first.div_ceil(COMPARED) * COMPARED;
+            if due > confirmed {
+                break;
+            }
+            let rest = self.marks.split_off(&(due + 1));
+            let marks = std::mem::replace(&mut self.marks, rest);
+            // The first ones may be missing, on all devices.
+            if marks.len() as u64 == COMPARED {
+                let hash = marks.values().fold(0, |all, m| mixed(all, *m));
                 self.hashes.insert(due, hash);
                 self.events.push(Event::Hash(due, hash));
             }
         }
-        while self.hashes.len() > 8 {
+        while self.hashes.len() > KEPT {
             self.hashes.pop_first();
         }
         let hashes = &self.hashes;
@@ -401,16 +406,12 @@ impl Session {
         });
         self.agreed += agreed;
         self.drifted = self.drifted.or(drifted);
-        Ok(())
     }
 
     /// What nobody needs any more
     fn forget(&mut self) {
         let confirmed = self.confirmed();
-        // The state before `confirmed + 1` may still be wanted for `compare`.
-        let keep = (confirmed.min(self.now) / COMPARED * COMPARED + 1).min(confirmed.saturating_add(1));
-        let compared = self.hashes.last_key_value().is_some_and(|h| h.0 + 1 >= keep);
-        self.before.retain(|step, _| *step > confirmed || (*step == keep && !compared));
+        self.before.retain(|step, _| *step > confirmed);
         let done = self.now.min(confirmed).saturating_sub(self.rollback);
         for c in &mut self.clients {
             // Only the host passes on what is not its own.
@@ -625,7 +626,7 @@ mod tests {
             self.hidden.is_some()
         }
 
-        fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool) {
+        fn run(&mut self, pads: &[Pad; SLOT_COUNT], seen: bool, _step: u64) -> u64 {
             if self.dead > 0 {
                 self.dead -= 1;
                 self.state = self.state.wrapping_add(self.dead);
@@ -643,9 +644,6 @@ mod tests {
             if self.fault == Some(self.steps) {
                 self.state ^= 1;
             }
-        }
-
-        fn hash(&mut self) -> u64 {
             self.state
         }
 
@@ -906,8 +904,8 @@ mod tests {
             let mut net = Net::new(&[1, 2], (rollback, 1), 3, 0, 17);
             net.all[1].1.fault = Some(200);
             net.until(500);
-            assert_eq!(net.all[0].0.drifted, Some((1, 240)), "{rollback}");
-            assert_eq!(net.all[1].0.drifted, Some((0, 240)));
+            assert_eq!(net.all[0].0.drifted, Some((1, 200)), "{rollback}");
+            assert_eq!(net.all[1].0.drifted, Some((0, 200)));
         }
     }
 
