@@ -266,18 +266,25 @@ fn command(big_picture: bool, next: Next) -> std::io::Result<std::process::Comma
 
 /// The main screen, and the games that are chosen there: each is a process of its own, as cores are not made to be
 /// started twice in one. This one stays, so that it can keep what is to outlast a game, such as a connection.
-fn at_home(big_picture: bool, dirs: &cores::Dirs) -> Result<Next, String> {
+fn at_home(mut big_picture: bool, dirs: &cores::Dirs) -> Result<Next, String> {
     let mut problem = std::env::var(PROBLEM).unwrap_or_default();
     let mut back = std::env::var_os(FROM_HOME).is_some();
     netplay::parcel::clean(dirs);
     let mut lobby: Option<netplay::lobby::Lobby> = None;
+    let mut from_window = false;
     loop {
         // While a game runs nothing of it is left: that has the gamepads and the sound for itself.
         let mut qt = qt::Qt::new(dirs, None, big_picture)?;
-        qt.netplay = lobby.take();
+        (qt.netplay, qt.from_window) = (lobby.take(), from_window);
         let chosen = if big_picture { qt.choose_at_home(dirs, &problem, back) } else { qt.choose_in_window(dirs, &problem) };
         let launch;
         (lobby, launch) = qt.take_netplay();
+        if qt.wants_other_mode {
+            big_picture = !big_picture;
+            (from_window, back) = (big_picture, false);
+            problem.clear();
+            continue;
+        }
         let Some(rom) = chosen else { return Ok(Next::Leave) };
         let name = rom.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let next = Next::Play(rom, true, std::mem::take(&mut qt.how));

@@ -1675,6 +1675,11 @@ msgstr "Settings"
 msgid "Netplay"
 msgstr "Netplay"
 
+#: src/home.rs
+#, fuzzy
+msgid "Exit Big Picture"
+msgstr "Exit Big Picture"
+
 #: src/inspect.rs src/warm.rs
 #, fuzzy
 msgid "{address} not found"
@@ -6015,6 +6020,11 @@ msgstr "&View"
 #, fuzzy
 msgid "&Full Screen"
 msgstr "&Full Screen"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "&Big Picture Mode"
+msgstr "&Big Picture Mode"
 
 #: src/qt.cpp
 #, fuzzy

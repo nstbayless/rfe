@@ -387,6 +387,8 @@ pub enum Corner {
     Search,
     Settings,
     Netplay,
+    /// Back to the desktop window, if that is where the user came from
+    Leave,
 }
 
 pub struct Home {
@@ -439,6 +441,8 @@ pub struct Home {
     keys: Keys,
     /// The entry that the cursor is on, while it is in the box
     boxed: Option<usize>,
+    /// `Corner::Leave` is in it.
+    pub leaves: bool,
     /// Where the box is: left, top, width, height
     corner: (f64, f64, f64, f64),
     /// What is going on in netplay, instead of its name, and who takes part, with their colours
@@ -540,7 +544,7 @@ impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
             entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None),
-            pending: None, also: HashMap::new(), fold: 0.0, keys: Keys::default(), boxed: None, corner: Default::default(), netplay: Default::default(), back: None, puts: Vec::new(), toasts: Vec::new(),
+            pending: None, also: HashMap::new(), fold: 0.0, keys: Keys::default(), boxed: None, leaves: false, corner: Default::default(), netplay: Default::default(), back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
         };
@@ -892,7 +896,7 @@ impl Home {
     /// What is in the box now
     fn in_corner(&self) -> Vec<Corner> {
         let search = !self.open && (self.entries.len() >= SEARCHABLE.0 || self.has_folders());
-        search.then_some(Corner::Search).into_iter().chain([Corner::Settings, Corner::Netplay]).collect()
+        search.then_some(Corner::Search).into_iter().chain([Corner::Settings, Corner::Netplay]).chain(self.leaves.then_some(Corner::Leave)).collect()
     }
 
     /// While the cursor is in the box at the top right
@@ -1482,6 +1486,7 @@ impl Home {
                 Corner::Search => (t!("Search"), keys.search.as_ref().filter(|_| self.entries.len() >= SEARCHABLE.1)),
                 Corner::Settings => (t!("Settings"), keys.settings.as_ref()),
                 Corner::Netplay => (self.netplay.0.unwrap_or(t!("Netplay")), keys.netplay.as_ref()),
+                Corner::Leave => (t!("Exit Big Picture"), None),
             };
             let class = if self.boxed.map(|b| b.min(boxed.len() - 1)) == Some(i) { "entry here" } else { "entry" };
             format!(r#"<div class="{class}">{name}{}</div>"#, key.map(menu::glyph).unwrap_or_default())
@@ -1693,6 +1698,9 @@ mod tests {
         let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
         h.set_games(few(3));
         assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Nothing, None));
+        h.leaves = true;
+        assert_eq!((h.handle(Action::Alt), h.handle(Down), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Leave)));
+        h.leaves = false;
         // Only Alt leads to the box.
         assert_eq!((h.handle(Action::Alt), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(0), Outcome::Moved, Outcome::Closed, None));
     }

@@ -36,6 +36,7 @@ struct ZqEvents {
     double reserve, small; /* in MiB; these count if cache does */
     int32_t scan_at_start; /* below 0: not changed */
     bool rescan;
+    bool big_picture; /* instead of this window */
 };
 }
 
@@ -1295,6 +1296,9 @@ private:
         full->setShortcuts({QKeySequence("F11"), QKeySequence("Alt+Return")});
         full->setCheckable(true);
         connect(full, &QAction::toggled, this, [this](bool on) { on ? showFullScreen() : showNormal(); });
+        /* Not in the middle of a game */
+        QAction *big = viewMenu->addAction(QIcon::fromTheme("input-gaming"), T("&Big Picture Mode"), this, [this] { events.big_picture = pages->currentWidget() == library; });
+        connect(viewMenu, &QMenu::aboutToShow, big, [this, big] { big->setEnabled(pages->currentWidget() == library); });
     }
 
     /* What takes how much room. Clicking a part of the bar with games in it lists them. */
@@ -1844,8 +1848,20 @@ extern "C" {
 /* Once more after each game: the window is still there then. */
 void rfq_init(const char *bios_folder, const char *game_folder, bool big_picture)
 {
+    static QByteArray place; /* of the window, while big picture mode takes its place */
+    if (window && window->menu && !big_picture) {
+        delete window;
+        window = new MainWindow;
+        window->biosFolder = QFile::decodeName(bios_folder);
+        window->restoreGeometry(place);
+    }
     if (window) {
         window->lastFolder = QFile::decodeName(game_folder);
+        /* The user has asked for it in the menu. */
+        if (big_picture && !window->menu) {
+            place = window->saveGeometry();
+            window->becomeBigPicture();
+        }
         return;
     }
     static int argc = 1;
@@ -2432,7 +2448,7 @@ void rfq_poll(ZqEvents *out)
     game = std::exchange(gamePath, QByteArray());
     out->game = game.isEmpty() ? nullptr : game.constData();
     events.moved_x = events.moved_y = 0;
-    events.quit = events.retime = events.reset = events.gamepads = false;
+    events.quit = events.retime = events.reset = events.gamepads = events.big_picture = false;
     events.page = NO_PAGE;
     events.captured = 0;
 }

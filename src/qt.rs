@@ -81,6 +81,8 @@ pub(crate) struct ZqEvents {
     /// Below 0: not changed
     pub(crate) scan_at_start: i32,
     pub(crate) rescan: bool,
+    /// Instead of the desktop window
+    pub(crate) big_picture: bool,
 }
 
 extern "C" {
@@ -279,6 +281,10 @@ pub struct Qt {
     wants_server: bool,
     wants_rescan: bool,
     wants_netplay: bool,
+    /// `choose_in_window` ended for the main screen of big picture mode, or `choose_at_home` for the window
+    pub wants_other_mode: bool,
+    /// Big picture mode was entered from the window, so there is a way back.
+    pub from_window: bool,
     /// While this device hosts or has joined
     pub netplay: Option<crate::netplay::lobby::Lobby>,
     /// The game that begins now for everyone
@@ -521,7 +527,7 @@ impl Qt {
             LAST_USED.lock().map(|mut l| if l.is_empty() { *l = last }).unwrap_or_default();
         }
         Ok(Qt {
-            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
@@ -1790,6 +1796,7 @@ impl Ui for Qt {
         }
         self.wants_server |= e.add_server;
         self.wants_netplay |= e.netplay;
+        self.wants_other_mode |= e.big_picture;
         if let Some(what) = game_page::What::of(e.game_action).filter(|_| !e.game.is_null()) {
             self.wants_done = Some((what, OsStr::from_bytes(unsafe { CStr::from_ptr(e.game) }.to_bytes()).into()));
         }

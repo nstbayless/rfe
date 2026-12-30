@@ -391,6 +391,9 @@ impl Qt {
                     self.folders_changed = true;
                 }
             }
+            if self.wants_other_mode {
+                return None;
+            }
             if std::mem::take(&mut self.wants_rescan) {
                 folders.clear();
                 self.folders_changed = true;
@@ -429,6 +432,7 @@ impl Qt {
         let last: HashMap<String, String> = std::fs::read(Self::last_file(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         self.picked.extend(last.values().map(PathBuf::from));
         self.home = Some(Home::new(Boxes::new(dirs, self.settings.boxes()), Warm::new(dirs, 0), place));
+        self.home.iter_mut().for_each(|h| h.leaves = self.from_window);
         if let Some(home) = &mut self.home {
             home.last = last;
             let (dirs, settings) = (dirs.clone(), self.settings.clone());
@@ -752,6 +756,10 @@ impl Qt {
                     if self.home.as_ref().is_some_and(Home::is_on_page) {
                         self.show_game_page(dirs);
                     }
+                }
+                Some(Outcome::Corner(Corner::Leave)) => {
+                    self.wants_other_mode = true;
+                    break None;
                 }
                 Some(Outcome::Corner(Corner::Search)) => {
                     self.mode = Mode::Menu;

@@ -607,7 +607,7 @@ fn no_events() -> ZqEvents {
         keys: 0, mouse_x: 0, mouse_y: 0, moved_x: 0, moved_y: 0, mouse_inside: false, mouse_left: false, mouse_right: false, quit: false, retime: false,
         reset: false, paused: false, gamepads: false, captured: 0, page: 0, open: std::ptr::null(), add_folder: std::ptr::null(),
         remove_folder: std::ptr::null(), add_server: false, netplay: false, cache: -1.0, game_action: 0, game: std::ptr::null(), reserve: -1.0, small: -1.0,
-        scan_at_start: -1, rescan: false,
+        scan_at_start: -1, rescan: false, big_picture: false,
     }
 }
 
