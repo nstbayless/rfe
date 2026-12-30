@@ -10,6 +10,7 @@ mod content;
 mod core;
 mod artwork;
 mod cheats;
+mod chart;
 mod cores;
 #[cfg(any(target_os = "android", test))]
 mod coresig;
@@ -359,12 +360,14 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         let old = (how == AS_IS).then(|| warm::Warm::new(&dirs, 0).as_it_is(&rom)).flatten();
         let mut brought = match old {
             Some(old) => Ok(Some(old)),
-            None if streamed.is_some() => qt.stream(&dirs, &rom),
-            None => qt.bring(&dirs, &rom),
+            None => match &streamed {
+                Some(system) => qt.stream(&dirs, &rom, system),
+                None => qt.bring(&dirs, &rom),
+            },
         };
-        if let Some(system) = qt.how.strip_prefix(STREAM) {
-            streamed = Some(system.into());
-            brought = qt.stream(&dirs, &rom);
+        if let Some(system) = qt.how.strip_prefix(STREAM).map(String::from) {
+            brought = qt.stream(&dirs, &rom, &system);
+            streamed = Some(system);
         }
         rom = match brought {
             Ok(Some(copy)) => copy,

@@ -471,7 +471,7 @@ impl Qt {
     }
 
     /// Gets ready to play a game while it is being downloaded, see `stream`. The rest is as with `bring`.
-    pub fn stream(&mut self, dirs: &Dirs, rom: &Path) -> Result<Option<PathBuf>, String> {
+    pub fn stream(&mut self, dirs: &Dirs, rom: &Path, system: &str) -> Result<Option<PathBuf>, String> {
         let (address, _) = Address::parse(&rom.to_string_lossy())?;
         let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
         let limit = self.cache_limit();
@@ -480,10 +480,10 @@ impl Qt {
             let progress = Arc::new(Progress::default());
             let (d, a, p, t) = (dirs.clone(), address.clone(), progress.clone(), trust.clone());
             let known = crate::library::known_of(dirs, &address.to_path());
-            let (secrets, settings) = (self.secrets.path.clone(), self.settings.clone());
+            let (secrets, settings, system) = (self.secrets.path.clone(), self.settings.clone(), system.to_string());
             let opening = self.wait(&t!("Loading {name}", name), &progress, move || {
                 let to = a.clone();
-                crate::stream::open(&d, limit, &a, &known, &p, Box::new(move || remote::connect(&to, &Secrets { path: secrets.clone() }, &settings, t.as_deref())))
+                crate::stream::open(&d, limit, &system, &a, &known, &p, Box::new(move || remote::connect(&to, &Secrets { path: secrets.clone() }, &settings, t.as_deref())))
             });
             match opening {
                 None => return Ok(None),

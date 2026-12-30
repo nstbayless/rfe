@@ -1,6 +1,7 @@
 //! Games on other computers: addresses such as sftp://me@nas/roms, and reading from there.
 //! SFTP goes through the system's ssh, so that everything in the user's ~/.ssh counts: names of
-//! computers, keys, the agent, jump hosts and known hosts. FTP and FTPS go through libcurl. A folder
+//! computers, keys, the agent, jump hosts and known hosts. FTP goes through `quick`, or like FTPS
+//! through libcurl. A folder
 //! of this computer can be treated like one on a server too: file:///mnt/slow/roms.
 //! Servers are only ever read from: there is nothing here that writes, renames or deletes, and there
 //! must not be.
@@ -250,6 +251,12 @@ fn lost(e: impl std::fmt::Display) -> Failure {
 
 /// A connection. Paths are those of `Address`.
 pub trait Server: Send {
+    /// Does what can be done before the next `read` is known, so that it begins sooner.
+    fn ready(&mut self) {}
+    /// Does it cost little to end a `read` early? Otherwise as much as is asked for comes anyway.
+    fn may_stop(&self) -> bool {
+        true
+    }
     /// Someone waits: rather give up soon and connect again than hope that a transfer goes on.
     fn hurry(&mut self) {}
     /// Without what cannot be a file here
@@ -274,6 +281,7 @@ pub fn connect(address: &Address, secrets: &Secrets, settings: &Settings, trust:
     match address.scheme {
         Scheme::Sftp => Ok(Box::new(Sftp::connect(address, trust)?)),
         Scheme::File => Ok(Box::new(Here)),
+        Scheme::Ftp => Ok(Box::new(Swift::connect(address, &secrets.get(&address.secret()))?)),
         _ => Ok(Box::new(Ftp::connect(address, &secrets.get(&address.secret()), settings.certificate(&address.server()))?)),
     }
 }
@@ -450,6 +458,8 @@ struct Sftp {
     from: std::io::BufReader<Box<dyn Read + Send>>,
     last: u32,
     address: Address,
+    /// The file that was read last, and its handle
+    reading: Option<(String, Vec<u8>)>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -467,8 +477,10 @@ impl Drop for Sftp {
 mod ssh2_channel;
 
 const PART: u32 = 32 << 10;
-/// So many parts are asked for before the first has come: otherwise distance makes it slow.
+/// So many parts are asked for before the first has come: otherwise distance makes it slow. If a lot is read, it
+/// becomes more and more, up to the other.
 const AHEAD: usize = 64;
+const MOST_AHEAD: usize = 512;
 
 mod kind {
     pub const INIT: u8 = 1;
@@ -537,7 +549,7 @@ impl Sftp {
     fn connect(address: &Address, trust: Option<&str>) -> Result<Sftp, Trouble> {
         let channel = ssh2_channel::open(address, trust)?;
         let from = std::io::BufReader::with_capacity(256 << 10, channel.from);
-        let mut sftp = Sftp { _connection: channel.keep, to: channel.to, from, last: 0, address: address.clone() };
+        let mut sftp = Sftp { _connection: channel.keep, to: channel.to, from, last: 0, address: address.clone(), reading: None };
         match sftp.send(kind::INIT, &3u32.to_be_bytes()).and_then(|()| sftp.receive()) {
             Ok((kind::VERSION, _)) => Ok(sftp),
             Ok(_) => Err(Trouble::Other(t!("unexpected response").into())),
@@ -585,7 +597,7 @@ impl Sftp {
             }
         });
         let from: Box<dyn Read + Send> = Box::new(from);
-        let mut sftp = Sftp { child, to: Box::new(to), from: std::io::BufReader::with_capacity(256 << 10, from), last: 0, address: address.clone() };
+        let mut sftp = Sftp { child, to: Box::new(to), from: std::io::BufReader::with_capacity(256 << 10, from), last: 0, address: address.clone(), reading: None };
         let hello = sftp.send(kind::INIT, &3u32.to_be_bytes()).and_then(|()| sftp.receive());
         match hello {
             Ok((kind::VERSION, _)) => Ok(sftp),
@@ -672,6 +684,10 @@ impl Sftp {
 const FOLDERS: usize = 48;
 
 impl Server for Sftp {
+    fn may_stop(&self) -> bool {
+        false
+    }
+
     fn list(&mut self, folder: &str) -> Result<Vec<Item>, Failure> {
         self.list_many(&[folder.to_string()])?.pop().unwrap_or(Ok(Vec::new()))
     }
@@ -753,16 +769,25 @@ impl Server for Sftp {
             want: u32,
             got: Option<Vec<u8>>,
         }
-        let handle = self.open(path)?;
+        // It stays open: the next part is mostly of the same one.
+        let handle = match self.reading.take() {
+            Some((of, handle)) if of == path => handle,
+            other => {
+                if let Some((_, old)) = other {
+                    self.close(&old)?;
+                }
+                self.open(path)?
+            }
+        };
         let ask = |s: &mut Sftp, at: u64, want: u32| -> Result<Slot, Failure> {
             Ok(Slot { id: s.ask(kind::READ, &[&handle, &at.to_be_bytes(), &want.to_be_bytes()])?, at, want, got: None })
         };
         let (mut next, end) = (from, from.saturating_add(len));
         let mut slots: VecDeque<Slot> = VecDeque::new();
-        let (mut waiting, mut done) = (0, false);
+        let (mut waiting, mut done, mut ahead, mut came) = (0, false, AHEAD, 0);
         let mut problem = None;
         loop {
-            while !done && slots.len() < AHEAD && next < end {
+            while !done && slots.len() < ahead && next < end {
                 let want = PART.min((end - next).min(PART as u64) as u32);
                 slots.push_back(ask(self, next, want)?);
                 next += want as u64;
@@ -788,6 +813,10 @@ impl Server for Sftp {
                 let Some(data) = slots.front_mut().and_then(|s| s.got.take()) else { break };
                 let Some(slot) = slots.pop_front() else { break };
                 done = data.is_empty() || !sink(&data);
+                came += 1;
+                if came >= 2 * ahead {
+                    ahead = (ahead * 2).min(MOST_AHEAD);
+                }
                 // Less than what was asked for may come before the end, too.
                 if !done && data.len() < slot.want as usize {
                     slots.push_front(ask(self, slot.at + data.len() as u64, slot.want - data.len() as u32)?);
@@ -795,14 +824,128 @@ impl Server for Sftp {
                 }
             }
         }
-        self.close(&handle)?;
-        problem.map_or(Ok(()), Err)
+        if let Some(problem) = problem {
+            self.close(&handle)?;
+            return Err(problem);
+        }
+        self.reading = Some((path.into(), handle));
+        Ok(())
     }
 }
 
 // --------------------------------------------------------------------------
 // FTP and FTPS
 // --------------------------------------------------------------------------
+
+#[path = "remote_ftp.rs"]
+mod quick;
+use quick::{Bad, Quick};
+
+/// FTP the quick way, or libcurl's if the server does not take that
+struct Swift {
+    quick: Option<Quick>,
+    /// Did the server take a path the way `quick` tells it, for a list and for a file? Then what it refuses is not there.
+    known: [bool; 2],
+    slow: Option<Ftp>,
+    address: Address,
+    password: String,
+}
+
+impl Swift {
+    fn connect(address: &Address, password: &str) -> Result<Swift, Trouble> {
+        let mut new = Swift { quick: None, known: [false; 2], slow: None, address: address.clone(), password: password.into() };
+        match new.log_in() {
+            Ok(quick) => new.quick = Some(quick),
+            Err(Bad::Refused(530, _)) => return Err(Trouble::Password),
+            // It is told by libcurl what is wrong, if that can not do it either.
+            Err(_) => new.slow = Some(Ftp::connect(address, password, None)?),
+        }
+        Ok(new)
+    }
+
+    fn log_in(&self) -> Result<Quick, Bad> {
+        let user = if self.address.user.is_empty() { "anonymous" } else { &self.address.user };
+        let password = if self.address.user.is_empty() && self.password.is_empty() { "anonymous" } else { &self.password };
+        Quick::connect(&self.address.host, self.address.port.unwrap_or(21), user, password)
+    }
+
+    /// Does it the quick way. None: that is not for this server.
+    fn quickly<T>(&mut self, file: bool, path: &str, mut what: impl FnMut(&mut Quick, &str) -> Result<T, Bad>) -> Option<Result<T, Failure>> {
+        let quick = self.quick.as_mut()?;
+        let place = self.address.from_home(path).map_or_else(|| path.to_string(), |rest| quick.from_home(&rest));
+        let mut result = what(quick, &place);
+        if matches!(result, Err(Bad::Refused(425 | 426, _))) {
+            // The way for data that was opened before is no longer there.
+            result = what(quick, &place);
+        }
+        match result {
+            Ok(done) => {
+                self.known[file as usize] = true;
+                Some(Ok(done))
+            }
+            Err(Bad::Refused(_, text)) if self.known[file as usize] => Some(Err(Failure { lost: false, text: format!("{path}: {text}") })),
+            Err(Bad::Refused(..)) => {
+                self.quick = None;
+                None
+            }
+            Err(Bad::Lost(text)) => Some(Err(Failure { lost: true, text: format!("{path}: {text}") })),
+        }
+    }
+
+    fn slowly(&mut self) -> Result<&mut Ftp, Failure> {
+        if self.slow.is_none() {
+            self.slow = Some(Ftp::connect(&self.address, &self.password, None).map_err(|t| Failure { lost: true, text: t.explain(&self.address) })?);
+        }
+        self.slow.as_mut().ok_or_else(|| lost(t!("no response")))
+    }
+}
+
+impl Server for Swift {
+    fn ready(&mut self) {
+        // What is wrong shows with the next command.
+        let _ = self.quick.as_mut().map(Quick::ready);
+    }
+
+    /// libcurl has to log in again then.
+    fn may_stop(&self) -> bool {
+        self.quick.is_some()
+    }
+
+    fn hurry(&mut self) {
+        self.quick.as_mut().map(|q| q.set_patience(Duration::from_secs(8)));
+        self.slow.as_mut().map(Server::hurry);
+    }
+
+    fn list(&mut self, folder: &str) -> Result<Vec<Item>, Failure> {
+        let listed = self.quickly(false, folder, |q, folder| q.list(folder).map(|text| (text, q.exact)));
+        match listed {
+            Some(listed) => listed.map(|(text, exact)| items(&text, exact)),
+            None => self.slowly()?.list(folder),
+        }
+    }
+
+    fn read(&mut self, path: &str, from: u64, len: u64, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), Failure> {
+        if len == 0 {
+            return Ok(());
+        }
+        let mut left = len;
+        let read = self.quickly(true, path, |q, path| q.read(path, from, &mut |b| {
+            let b = &b[..b.len().min(left.min(usize::MAX as u64) as usize)];
+            left -= b.len() as u64;
+            sink(b) && left > 0
+        }));
+        match read {
+            Some(read) => read,
+            None => self.slowly()?.read(path, from, len, sink),
+        }
+    }
+}
+
+/// What a listing says
+fn items(text: &[u8], exact: bool) -> Vec<Item> {
+    let lines = text.split(|b| *b == b'\n').filter_map(|l| std::str::from_utf8(l).ok()).map(|l| l.trim_end_matches('\r'));
+    lines.filter_map(if exact { exact_line } else { list_line }).filter(|i| is_name(&i.name)).collect()
+}
 
 struct Ftp {
     easy: Easy,
@@ -996,6 +1139,10 @@ fn describe(e: &curl::Error) -> String {
 }
 
 impl Server for Ftp {
+    fn may_stop(&self) -> bool {
+        false
+    }
+
     fn hurry(&mut self) {
         let _ = self.easy.low_speed_time(Duration::from_secs(6));
     }
@@ -1003,8 +1150,7 @@ impl Server for Ftp {
     fn list(&mut self, folder: &str) -> Result<Vec<Item>, Failure> {
         let exact = self.exact.unwrap_or(true);
         let text = self.fetch_list(folder, exact).map_err(|e| Failure { lost: is_lost(&e), text: format!("{folder}: {}", describe(&e)) })?;
-        let lines = text.split(|b| *b == b'\n').filter_map(|l| std::str::from_utf8(l).ok()).map(|l| l.trim_end_matches('\r'));
-        Ok(lines.filter_map(if exact { exact_line } else { list_line }).filter(|i| is_name(&i.name)).collect())
+        Ok(items(&text, exact))
     }
 
     fn read(&mut self, path: &str, from: u64, len: u64, sink: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), Failure> {
