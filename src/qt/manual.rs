@@ -2,6 +2,7 @@
 use super::*;
 use crate::booklet::{Booklet, Layout, Way};
 use crate::cores::Progress;
+use super::servers::Later;
 use crate::home::Line;
 use crate::manuals::{self, Manual, Offer, Wanted};
 use crate::remote::{Address, Server};
@@ -39,17 +40,24 @@ impl Qt {
         let mut server: Option<Box<dyn Server>> = None;
         let mut far = Vec::new();
         let is_far = Address::of(rom).is_some();
-        if is_far && manuals::all(dirs, rom, &[]).is_empty() {
-            far = self.far_manuals(rom).unwrap_or_else(|e| {
-                problem = e;
-                Vec::new()
-            });
-        }
+        let mut coming = if manuals::all(dirs, rom, &[]).is_empty() { self.look_there(rom, manuals::there) } else { Later::none() };
         let mut said = String::new();
         let mut at = 0;
         loop {
             if self.closing {
                 return Ok(());
+            }
+            match coming.take() {
+                Some(Ok(found)) => {
+                    let before = manuals::all(dirs, rom, &far).len();
+                    far = found;
+                    // The hand stays where the user has moved it.
+                    if at > 0 {
+                        at += manuals::all(dirs, rom, &far).len().saturating_sub(before);
+                    }
+                }
+                Some(Err(e)) => problem = e,
+                None => {}
             }
             let all = manuals::all(dirs, rom, &far);
             let key = self.secrets.get(SCREENSCRAPER);
@@ -68,10 +76,18 @@ impl Qt {
             }
             let text = match std::mem::take(&mut said) {
                 said if !said.is_empty() => said,
+                _ if coming.is_coming() => t!("Looking for manuals on {server}...", server = name),
                 _ if all.is_empty() => t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display()),
                 _ => String::new(),
             };
-            let Some((n, _)) = self.pick_at(&title, &text, &std::mem::take(&mut problem), &lines, at, false) else { return Ok(()) };
+            let n = match self.pick_until(&title, &text, &std::mem::take(&mut problem), &lines, at, false, &|| coming.is_here()) {
+                Ok(Some((n, _))) => n,
+                Ok(None) => return Ok(()),
+                Err(()) => {
+                    at = self.pointed();
+                    continue;
+                }
+            };
             at = n;
             let result = match (all.get(n), n.checked_sub(all.len()).and_then(|i| more.get(i))) {
                 (Some(manual), _) => match self.open_manual(dirs, rom, manual, &mut server) {
@@ -79,7 +95,7 @@ impl Qt {
                     result => result,
                 },
                 (_, Some(Look::Server)) => self.far_manuals(rom).map(|found| {
-                    far = found;
+                    (far, coming) = (found, Later::none());
                     let new = manuals::all(dirs, rom, &far).iter().filter(|m| !all.iter().any(|a| a.id == m.id)).count();
                     said = if new == 0 { t!("No other manuals on {server}", server = name) } else { tn!("{n} manual found", "{n} manuals found", new as u64) };
                     at = if new == 0 { n } else { 0 };

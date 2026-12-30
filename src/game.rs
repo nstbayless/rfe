@@ -1,14 +1,14 @@
 //! Playing: loads a game into a core and runs it until the window is closed.
-use crate::achievements::{Account, Overlay, Popup, Session};
+use crate::achievements::{Account, Lockstep, Overlay, Popup, Session, Speed};
 use crate::audio::Audio;
 use crate::content;
 use crate::core::{state, Core};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
 use crate::menu::Sounds;
 use crate::netplay::consoles::{self, Consoles};
-use crate::netplay::play::{self, Playing, Start};
+use crate::netplay::play::{self, Playing, Start, Tuning};
 use crate::netplay::seats;
-use crate::pacing::Pacer;
+use crate::pacing::{CatchUp, Pacer};
 use crate::saves;
 use crate::secrets::Secrets;
 use crate::settings::{game_key, Settings};
@@ -19,7 +19,7 @@ use crate::stress::Stress;
 use crate::ui::{After, Choice, Game, Ui};
 use crate::video::Picture;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub enum Outcome {
     Quit,
@@ -60,7 +60,9 @@ impl SaveFile {
         if ram.is_empty() || ram == self.written {
             return;
         }
-        match write_atomic(&self.path, ram) {
+        // The stress test's have a folder of their own.
+        let folder = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string());
+        match folder.and_then(|()| write_atomic(&self.path, ram).map_err(|e| e.to_string())) {
             Ok(()) => self.written = ram.to_vec(),
             Err(e) => eprintln!("could not save to {}: {e}", self.path.display()),
         }
@@ -111,6 +113,43 @@ impl Counter {
     /// The time until the next frame does not count.
     fn pause(&mut self) {
         (self.since, self.frames) = (None, 0);
+    }
+}
+
+/// Where the time goes in netplay and stress tests, for the log
+#[derive(Default)]
+struct Costs {
+    since: Option<Instant>,
+    /// Since when the others are waited for
+    waits: Option<Instant>,
+    waited: Duration,
+    /// How long each frame took by itself, in ms
+    frames: Vec<f64>,
+    left_out: u32,
+}
+
+impl Costs {
+    const EVERY: Duration = Duration::from_secs(10);
+
+    fn waited(&mut self, now: Instant) {
+        self.waits.get_or_insert(now);
+    }
+
+    /// One was run, and took from `begun` to `done`. Now and then: what there is to say
+    fn frame(&mut self, begun: Instant, done: Instant, left_out: bool) -> Option<String> {
+        let since = *self.since.get_or_insert(begun);
+        self.waited += self.waits.take().map_or(Duration::ZERO, |w| begun - w);
+        self.frames.push((done - begun).as_secs_f64() * 1000.0);
+        self.left_out += left_out as u32;
+        let passed = done - since;
+        if passed < Costs::EVERY {
+            return None;
+        }
+        let mut all = std::mem::take(self);
+        all.frames.sort_by(f64::total_cmp);
+        let at = |share: f64| all.frames[((all.frames.len() - 1) as f64 * share) as usize];
+        Some(format!("{:.1} frames a second, half take under {:.1} ms, 95% under {:.1}, the longest {:.1}; {} pictures left out; waited {:.0} ms for the others",
+            all.frames.len() as f64 / passed.as_secs_f64(), at(0.5), at(0.95), at(1.0), all.left_out, all.waited.as_secs_f64() * 1000.0))
     }
 }
 
@@ -182,6 +221,17 @@ impl Game for Running<'_> {
                 Ok(())
             }
             None => self.settings.set_shows_fps(on),
+        }
+    }
+
+    fn tuning(&self) -> Option<Tuning> {
+        self.stress.as_ref().map(|s| s.tuning()).or_else(play::tuning)
+    }
+
+    fn tune(&mut self, rollback: u64, delay: u64) {
+        match &mut self.stress {
+            Some(stress) => stress.tune(rollback, delay),
+            None => play::tune(rollback, delay),
         }
     }
 
@@ -418,7 +468,9 @@ fn play_loaded(
     }
     let stem = rom.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let slot = saves::slot_to_play(dirs, system, rom, patched);
-    let mut save = SaveFile::load(core, saves::file(dirs, rom, patched, slot))?;
+    let usual = saves::file(dirs, rom, patched, slot);
+    let file = if let With::Nobody(Some(test)) = &with { test.save_file(core, &usual, 0) } else { usual.clone() };
+    let mut save = SaveFile::load(core, file)?;
     let states = saves::states(dirs, rom, patched, info.id);
     let settings = Settings::new(dirs.settings.clone());
     let paddles = if system == "a2600" { paddles_of(core) } else { Vec::new() };
@@ -428,7 +480,7 @@ fn play_loaded(
         let s = state();
         let taps = multitap::taps(info.id, system, &s.controllers, &s.option_list, listed);
         let tap = multitap::usual(&taps, listed, last.as_deref());
-        Setup::new(system, &stem, &s.descriptors, &s.controllers).with_paddles(&paddles).with_taps(taps, tap, &s.controllers)
+        Setup::new(system, &stem, &s.descriptors, &s.controllers).with_core(info.id).with_paddles(&paddles).with_taps(taps, tap, &s.controllers)
     };
     let mut wiring = Wiring::default();
     let is_guest = matches!(&with, With::Others(start, _) | With::Settled(seats::Settled { start, .. }, ..) if !start.is_host());
@@ -469,7 +521,7 @@ fn play_loaded(
         }
         With::Nobody(test) => {
             stress = test;
-            stress.iter_mut().try_for_each(|s| s.begin(core))?;
+            stress.iter_mut().try_for_each(|s| s.begin(core, &usual))?;
             let left = set_up_pads(ui, core, &setup, &mut wiring, &settings);
             stress.iter_mut().try_for_each(|s| s.plug_in(&wiring.last))?;
             (None, left)
@@ -507,6 +559,7 @@ fn play_loaded(
     // Since the last report, in milliseconds: the longest a frame stayed, and how many were late.
     let (mut longest, mut late) = (0f64, 0);
     let mut samples = Vec::new();
+    let (mut catch_up, mut costs) = (CatchUp::default(), Costs::default());
     let mut was_paused = false;
     let secrets = Secrets { path: dirs.secrets.clone() };
     let mut achievements: Option<Session> = None;
@@ -517,6 +570,8 @@ fn play_loaded(
     let mut changes = None;
     let mut test_fps = stress.is_some().then_some(true);
     let (mut shows_fps, mut counter) = (false, Counter::default());
+    // How many frames netplay had run again until the last one
+    let mut again = 0;
     let cheats = if crate::cheats::does_cheats(info.id) { crate::cheats::active(&settings, system, rom) } else { Vec::new() };
     let mut cheating = false;
     // It cannot be opened yet, in hardcore mode.
@@ -573,6 +628,7 @@ fn play_loaded(
         }
         if let Some(place) = events.menu {
             save.store(core);
+            stress.iter_mut().for_each(Stress::store);
             let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), test_fps: &mut test_fps, settings: &settings };
             let choice = match &mut netplay {
                 Some(n) => {
@@ -614,6 +670,7 @@ fn play_loaded(
         }
         if events.gamepads && netplay.is_none() {
             save.store(core);
+            stress.iter_mut().for_each(Stress::store);
             ui.screen().enter_core()?;
             if let Some(outcome) = set_up_pads(ui, core, &setup, &mut wiring, &settings) {
                 break outcome;
@@ -628,6 +685,7 @@ fn play_loaded(
         if events.paused {
             if !was_paused {
                 save.store(core);
+                stress.iter_mut().for_each(Stress::store);
                 was_paused = true;
             }
             if let Some(session) = &mut achievements {
@@ -645,6 +703,8 @@ fn play_loaded(
             state().audio.clear();
             (pacer, frame_started, report) = (None, None, (Instant::now(), frames));
             counter.pause();
+            catch_up.rest();
+            costs = Costs::default();
         }
         let video = ui.screen();
         if events.reset {
@@ -739,9 +799,17 @@ fn play_loaded(
                 while let Some(news) = n.news() {
                     notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: news, ..Default::default() });
                 }
+                if frame == play::Frame::Ahead {
+                    // That is not to be caught up on.
+                    frame_started = None;
+                    catch_up.wait_longer(pacer.speed());
+                    std::thread::sleep(pacer.skip());
+                    continue;
+                }
                 if frame == play::Frame::Waiting {
                     // Little by little: it goes on as soon as it can.
                     frame_started = None;
+                    costs.waited(now);
                     if !n.is_stuck() {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
@@ -766,7 +834,16 @@ fn play_loaded(
             }
         }
         counter.frame(Instant::now(), state().av.timing.fps);
-        let fps = counter.text.clone().filter(|_| test_fps.unwrap_or(shows_fps));
+        let lockstep = match (&stress, &netplay) {
+            (Some(stress), _) => Some(stress.lockstep()),
+            (_, Some(n)) => n.lockstep().map(|(delay, all)| {
+                let before = std::mem::replace(&mut again, all.unwrap_or(0));
+                (delay, all.map(|all| all.checked_sub(before).unwrap_or(all)))
+            }),
+            _ => None,
+        };
+        let lockstep = lockstep.map(|(delay, again)| Lockstep { delay, again });
+        let fps = counter.text.clone().filter(|_| test_fps.unwrap_or(shows_fps)).map(|text| Speed { text, lockstep });
         match &mut achievements {
             Some(session) => session.show_fps(fps),
             None if fps.is_some() => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).fps(fps),
@@ -788,15 +865,32 @@ fn play_loaded(
         std::mem::swap(&mut state().audio, &mut samples);
         let waited = audio.write(&samples);
         samples.clear();
+        let done = Instant::now();
+        // Not in a stress test, which is to show how fast the device is.
+        let leaves_out = match &netplay {
+            Some(n) if n.is_paused() => {
+                catch_up.rest();
+                false
+            }
+            Some(n) => catch_up.leaves_out(done, pacer.speed(), n.may_catch_up()),
+            None => false,
+        };
+        if netplay.is_some() || stress.is_some() {
+            if let Some(costs) = costs.frame(now, done, leaves_out) {
+                eprintln!("rfe: {}: {costs}", if stress.is_some() { "stress test" } else { "netplay" });
+            }
+        }
         {
             let mut s = state();
-            let fresh = std::mem::take(&mut s.frame.fresh);
-            video.show(&Picture::of(&s, &s.frame, fresh), false)?;
+            if !leaves_out {
+                let fresh = std::mem::take(&mut s.frame.fresh);
+                video.show(&Picture::of(&s, &s.frame, fresh), false)?;
+            }
             if s.shutdown {
                 break Outcome::Quit;
             }
         }
-        if pacer.frame_done(waited) {
+        if !leaves_out && pacer.frame_done(waited) {
             video.set_swap_interval(0);
             audio.set_input_rate(pacer.input_rate());
             if verbose {
@@ -813,6 +907,7 @@ fn play_loaded(
         }
         if frames.is_multiple_of(600) {
             save.store(core); // in case of a crash later
+            stress.iter_mut().for_each(Stress::store);
         }
         if verbose && frames - report.1 == 300 {
             eprintln!(
@@ -825,6 +920,7 @@ fn play_loaded(
     };
     netplay.iter_mut().for_each(|n| n.stop(core));
     save.store(core);
+    stress.iter_mut().for_each(Stress::store);
     achievements.into_iter().for_each(Session::finish);
     if let Some(destroy) = hw.and_then(|h| h.context_destroy) {
         ui.screen().enter_core()?;
@@ -836,7 +932,6 @@ fn play_loaded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn counting_frames() {

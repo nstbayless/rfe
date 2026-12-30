@@ -7,7 +7,7 @@
     "random: its memory is different each time when it is turned on, so all begin with the host's state.",
     "packets: it can talk to the same core on other devices by itself, one console for each, and what that is called.",
     "options: what a core has to be set to for that.",
-    "for each: every device can also run one console for each player, connected by those packets. What a core has to be set to besides"
+    "for each: every device can also run one console for each client, connected by those packets. What a core has to be set to besides"
   ],
   "systems": {
     "nes": { "rollback": 5 },

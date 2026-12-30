@@ -661,7 +661,15 @@ private:
         menu.setToolTipsVisible(true);
         menu.setDefaultAction(menu.addAction(QIcon::fromTheme("media-playback-start"), (old ? T("&Update && Launch") : T("&Launch")) + star, this, [path] { openPath = path; }));
         auto add = [&](const char *icon, const QString &name, int action) {
-            return menu.addAction(QIcon::fromTheme(icon), name, this, [path, action] {
+            return menu.addAction(QIcon::fromTheme(icon), name, this, [this, path, action, title = i.data().toString()] {
+                if (action == DO_REMOVE) {
+                    QMessageBox ask(QMessageBox::Question, title, T("Delete the downloaded game. Saves are kept."), QMessageBox::Cancel, this);
+                    QPushButton *yes = ask.addButton(T("Remove"), QMessageBox::AcceptRole);
+                    ask.setDefaultButton(QMessageBox::Cancel);
+                    ask.exec();
+                    if (ask.clickedButton() != yes)
+                        return;
+                }
                 gamePath = path;
                 gameAction = action;
             });
@@ -2334,6 +2342,9 @@ void rfq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
 int rfq_menu_held() { return heldArrow; }
 
 bool rfq_menu_alt() { return QGuiApplication::keyboardModifiers() & Qt::AltModifier; }
+
+/* Is there a page to type on, or not any more? True: keys come from a real keyboard. */
+bool rfq_menu_types(bool) { return true; }
 
 bool rfq_menu_input(int *what, int *x, int *y)
 {

@@ -4,7 +4,7 @@ use super::consoles::Consoles;
 use super::device::{Emulated, Radio};
 use super::rules::abilities;
 use super::link::{is_turn, Incoming, Link};
-use super::session::{Machine, Session, Tick, HOST};
+use super::session::{Machine, Session, Tick, HOST, MOST_DELAY};
 use super::wire::{Event, Message, Pad, Reader};
 use crate::core::{state, Core, Input};
 use serde_json::{json, Value};
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 pub const START: &str = "RFE_NETPLAY";
 
-/// From the host, in pieces: the machine as it is there, for all to go on with. Epoch (4), step (8), whether it is the
-/// last piece (1), data. All of the data is packed with zlib.
+/// From the host, in pieces: the machine as it is there, for all to go on with. Epoch (4), step (8), rollback (1), delay
+/// (1), whether it is the last piece (1), data. All of the data is packed with zlib.
 const STATE: u8 = 0x12;
 /// While the core talks to the others by itself: this device waits (1) or goes on (0).
 const HOLD: u8 = 0x13;
@@ -28,8 +28,8 @@ pub const LEAVE: u8 = 0x14;
 const PIECE: usize = 60_000;
 /// It is said whose turns are missing when it takes longer than this.
 const LONG: Duration = Duration::from_millis(1500);
-/// If this device is ahead of the others it leaves out a frame, at most once in so many.
-const CATCH_UP: u32 = 30;
+/// If this device was ahead of the others during most of so many steps, it rests for one.
+const WATCHED: usize = 31;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
@@ -47,7 +47,7 @@ pub struct Start {
     pub players: Vec<Player>,
     /// The core talks to the others by itself: "DS Wireless Emulation".
     pub packets: bool,
-    /// Each player has a console, and every device runs all of them: see `consoles`.
+    /// Each client has a console, and every device runs all of them: see `consoles`.
     pub each: bool,
     /// For that: the host's time, see `clock`, and a folder for this game
     pub time: i64,
@@ -168,6 +168,20 @@ enum How {
     Apart { radio: Arc<Mutex<Radio>>, holding: BTreeSet<u8> },
 }
 
+/// See `Playing::tuning`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    pub rollback: u64,
+    pub delay: u64,
+    /// So many are possible.
+    pub most: u64,
+    pub most_delay: u64,
+    /// Each client has a console, so nothing is rolled back.
+    pub each: bool,
+    /// This device may change them.
+    pub own: bool,
+}
+
 /// What a frame came to
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Frame {
@@ -176,6 +190,8 @@ pub enum Frame {
     Waiting,
     /// Somebody paused the game.
     Paused,
+    /// This device is to do nothing for the time of a frame: it is ahead of the others.
+    Ahead,
 }
 
 pub struct Playing {
@@ -192,8 +208,8 @@ pub struct Playing {
     /// This device wants it so.
     pausing: bool,
     reset: bool,
-    frames: u32,
-    skipped: u32,
+    /// `Session::lead` after each of the last steps
+    leads: Vec<f64>,
     drifts: u32,
     /// The state that comes from the host, as far as it is there
     coming: Vec<u8>,
@@ -219,6 +235,14 @@ fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
     let mut state = Vec::new();
     flate2::read::ZlibDecoder::new(packed).take(MOST_STATE).read_to_end(&mut state).map_err(|e| format!("bad state: {e}"))?;
     Ok(state)
+}
+
+/// What the session before did not get to
+fn say_again(session: &mut Session, pending: Vec<Event>, pausing: bool) {
+    pending.into_iter().filter(|e| !matches!(e, Event::Pause(_))).for_each(|e| session.say(e));
+    if pausing {
+        session.say(Event::Pause(true));
+    }
 }
 
 fn lock(radio: &Arc<Mutex<Radio>>) -> MutexGuard<'_, Radio> {
@@ -255,7 +279,7 @@ impl Playing {
             let radio = Arc::new(Mutex::new(Radio { early, ..Radio::new(link, start.me, others.clone()) }));
             let ids: Vec<u16> = others.iter().map(|o| *o as u16).collect();
             if !core.start_packets(start.me as u16, &ids, Box::new(radio.clone())) {
-                return Err(t!("{core} does not take that many players.", core = core.name));
+                return Err(t!("{core} does not take that many clients.", core = core.name));
             }
             How::Apart { radio, holding: BTreeSet::new() }
         } else {
@@ -271,7 +295,7 @@ impl Playing {
             How::Together { link, session: Box::new(session) }
         };
         Ok(Playing {
-            start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, frames: 0, skipped: 0, drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
+            start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, leads: Vec::new(), drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
         })
     }
 
@@ -333,13 +357,43 @@ impl Playing {
         self.reset = true;
     }
 
+    /// Rollback and delay, as they are or are about to be, and the most rollback that is possible. None: there is nothing
+    /// that keeps the devices in step.
+    pub fn tuning(&self) -> Option<Tuning> {
+        // Without the host each goes on by itself, with neither.
+        let How::Together { session, .. } = &self.how else { return None };
+        if self.alone && !self.start.is_host() {
+            return None;
+        }
+        let (rollback, delay) = session.pending().into_iter().filter_map(|e| if let Event::Tune(rollback, delay) = e { Some((rollback, delay)) } else { None }).last().unwrap_or(session.tuning());
+        let most = if self.start.each { 0 } else { abilities(&self.start.core).most_rollback };
+        Some(Tuning { rollback, delay, most, most_delay: MOST_DELAY, each: self.start.each, own: self.start.is_host() })
+    }
+
+    /// The delay, and how many frames were run again so far, if there is rollback. None: not in lockstep
+    pub fn lockstep(&self) -> Option<(u64, Option<u64>)> {
+        let How::Together { session, .. } = &self.how else { return None };
+        let (rollback, delay) = session.tuning();
+        (!self.alone).then_some((delay, (rollback > 0).then_some(session.again)))
+    }
+
+    /// For everybody. Only the host may.
+    pub fn tune(&mut self, rollback: u64, delay: u64) {
+        let Some(now) = self.tuning().filter(|n| n.own) else { return };
+        if let How::Together { session, .. } = &mut self.how {
+            if (now.rollback, now.delay) != (rollback, delay) {
+                session.say(Event::Tune(rollback.min(now.most), delay.min(MOST_DELAY)));
+            }
+        }
+    }
+
     /// Runs one frame, if it is time for it.
     pub fn frame(&mut self, core: &Core, input: Input) -> Result<Frame, String> {
         self.ticked = Instant::now();
         let reset = std::mem::take(&mut self.reset) && (self.alone || self.start.is_host());
         let frame = if matches!(self.how, How::Together { .. }) { self.together(core, input, reset)? } else { self.apart(core, input, reset) };
         // It may also have to wait between two steps of a pause.
-        if frame != Frame::Waiting {
+        if !matches!(frame, Frame::Waiting | Frame::Ahead) {
             self.paused = frame == Frame::Paused;
         }
         Ok(frame)
@@ -351,11 +405,14 @@ impl Playing {
         if reset {
             session.say(Event::Reset);
         }
-        self.frames += 1;
-        // Not while one waits for the other: that sets it right by itself.
-        if session.lead() > 1.5 && self.frames - self.skipped > CATCH_UP {
-            self.skipped = self.frames;
-            return Ok(Frame::Waiting);
+        // Otherwise it would always wait for turns that have only just been sent, however long the delay is, and guess more than
+        // it has to. A single value says little: what comes over a wireless network may be late now and then.
+        if self.leads.len() >= WATCHED {
+            let mut leads = std::mem::take(&mut self.leads);
+            leads.sort_by(f64::total_cmp);
+            if leads[WATCHED / 2] > 1.5 {
+                return Ok(Frame::Ahead);
+            }
         }
         let own = session.slots();
         let (sets_up, each) = (self.start.sets_up, self.start.each);
@@ -369,6 +426,8 @@ impl Playing {
         for (to, m) in session.send() {
             link.send(to, &m);
         }
+        // The host may have changed them.
+        (self.start.rollback, self.start.delay) = session.tuning();
         let missing: &[u8] = if let Tick::Waiting(missing) = &tick { missing } else { &[] };
         if tick == Tick::Paused || self.alone || self.since.is_some_and(|s| s.elapsed() > LONG) {
             self.speed.rest(Instant::now());
@@ -390,6 +449,7 @@ impl Playing {
                 if std::mem::take(&mut self.patient) {
                     link.wait_for(None);
                 }
+                self.leads.push(session.lead());
                 if other != Tick::Paused {
                     return Ok(Frame::Ran);
                 }
@@ -484,7 +544,8 @@ impl Playing {
             return Ok(());
         }
         let Some((id, step)) = session.drifted.take() else { return Ok(()) };
-        let next = (session.epoch.wrapping_add(1), session.now());
+        // Not one that the others may be in already, see `Session::tune`
+        let next = ((session.epoch | 0xff).wrapping_add(1), session.now());
         // At first that is as it should be, see `Abilities::random`.
         if next.1 > 0 {
             eprintln!("rfe: netplay: client {id} differs since step {step}");
@@ -507,23 +568,22 @@ impl Playing {
         let pieces = state.chunks(PIECE).count();
         for (id, _) in seats.iter().filter(|s| s.0 != HOST) {
             for (i, piece) in state.chunks(PIECE).enumerate() {
-                let head = [&next.0.to_le_bytes()[..], &next.1.to_le_bytes(), &[(i + 1 == pieces) as u8]].concat();
+                let head = [&next.0.to_le_bytes()[..], &next.1.to_le_bytes(), &[self.start.rollback as u8, self.start.delay as u8, (i + 1 == pieces) as u8]].concat();
                 link.send_sure(*id, STATE, [&head[..], piece].concat());
             }
         }
+        let pending = session.pending();
         **session = Session::new(HOST, &seats, (self.start.rollback, self.start.delay), link.is_stream(), next);
-        if self.pausing {
-            session.say(Event::Pause(true));
-        }
+        say_again(session, pending, self.pausing);
         if next.1 > 0 && (self.drifts == 1 || self.drifts == 5) {
-            self.news.push_back(t!("The emulators had drifted apart. All go on with the host's state.").into());
+            self.news.push_back(t!("Resync").into());
         }
         Ok(())
     }
 
     fn take_state(&mut self, core: &Core, data: &[u8]) -> Result<(), String> {
         let mut r = Reader(data);
-        let (Some(epoch), Some(step), Some(last)) = (r.u32(), r.u64(), r.u8()) else { return Err("bad state".into()) };
+        let (Some(epoch), Some(step), Some(rollback), Some(delay), Some(last)) = (r.u32(), r.u64(), r.u8(), r.u8(), r.u8()) else { return Err("bad state".into()) };
         self.coming.extend_from_slice(r.0);
         if last == 0 {
             return Ok(());
@@ -531,13 +591,14 @@ impl Playing {
         let state = unpack(&std::mem::take(&mut self.coming))?;
         let How::Together { link, session } = &mut self.how else { return Ok(()) };
         Emulated { core, settles: false, consoles: self.consoles.as_ref() }.load(&state)?;
+        let pending = session.pending();
+        (self.start.rollback, self.start.delay) = (rollback as u64, delay as u64);
+        crate::core::state().rolls_back = rollback > 0;
         **session = Session::new(self.start.me, &session.seats(), (self.start.rollback, self.start.delay), link.is_stream(), (epoch, step));
-        if self.pausing {
-            session.say(Event::Pause(true));
-        }
+        say_again(session, pending, self.pausing);
         self.drifts += (step > 0) as u32;
         if step > 0 && self.drifts == 1 {
-            self.news.push_back(t!("The emulators had drifted apart. All go on with the host's state.").into());
+            self.news.push_back(t!("Resync").into());
         }
         Ok(())
     }
@@ -605,6 +666,14 @@ impl Playing {
         self.left(&left);
     }
 
+    /// Could it run a step more than usual, to make up for one that took too long? Not if it would only wait for the others then.
+    pub fn may_catch_up(&self) -> bool {
+        match &self.how {
+            How::Together { session, .. } => session.ready() >= 2 && (self.alone || session.lead() < 1.0),
+            How::Apart { .. } => false,
+        }
+    }
+
     /// Goes on with what does not wait while `what` has the thread, such as the pause menu. It has to call `meanwhile` often.
     /// `ran`: called after each frame, if the game goes on
     pub fn during<T>(&mut self, core: &Core, ran: Option<&mut dyn FnMut()>, what: impl FnOnce() -> T) -> T {
@@ -640,7 +709,7 @@ impl Playing {
             // What was changed in the menu is for all, in the same step.
             self.share_options(&before);
             let frame = self.frame(core, Input::default());
-            self.going = Some((if matches!(frame, Ok(Frame::Ran)) { due + step } else { due }, options()));
+            self.going = Some((if matches!(frame, Ok(Frame::Ran | Frame::Ahead)) { due + step } else { due }, options()));
             if frame? != Frame::Ran {
                 break;
             }
@@ -714,6 +783,26 @@ thread_local!(static NOW: Cell<Option<Now>> = const { Cell::new(None) });
 /// Does the game go on during `Playing::during`? The core's OpenGL context has to be current for `meanwhile` then.
 pub fn goes_on() -> bool {
     NOW.get().is_some_and(|n| n.ran.is_some())
+}
+
+/// The game whose menu is open. None: there is none, or it is no netplay
+fn with_playing<T>(what: impl FnOnce(&mut Playing) -> T) -> Option<T> {
+    // Taken out, so that it is not used twice at a time.
+    let now = NOW.take()?;
+    // SAFETY: as in `meanwhile`
+    let result = what(unsafe { &mut *now.playing });
+    NOW.set(Some(now));
+    Some(result)
+}
+
+/// See `Playing::tuning`. For the pause menu
+pub fn tuning() -> Option<Tuning> {
+    with_playing(|p| p.tuning())?
+}
+
+/// See `Playing::tune`. For the pause menu
+pub fn tune(rollback: u64, delay: u64) {
+    with_playing(|p| p.tune(rollback, delay));
 }
 
 /// See `Playing::during`. If the game is paused its steps pass. Otherwise it goes on, or it stands still, but the others

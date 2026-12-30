@@ -2044,6 +2044,11 @@ msgstr "ScreenScraper: checksum mismatch"
 
 #: src/mappings.rs
 #, fuzzy
+msgid "MelonDS Default"
+msgstr "MelonDS Default"
+
+#: src/mappings.rs
+#, fuzzy
 msgid "custom"
 msgstr "custom"
 
@@ -2176,6 +2181,11 @@ msgstr "shift"
 #, fuzzy
 msgid "delete"
 msgstr "delete"
+
+#: src/menu.rs
+#, fuzzy
+msgid "keyboard"
+msgstr "keyboard"
 
 #: src/menu.rs src/qt.rs
 #, fuzzy
@@ -2344,8 +2354,8 @@ msgstr "{core} does not support wireless play."
 
 #: src/netplay/consoles.rs src/netplay/play.rs
 #, fuzzy
-msgid "{core} does not take that many players."
-msgstr "{core} does not take that many players."
+msgid "{core} does not take that many clients."
+msgstr "{core} does not take that many clients."
 
 #: src/netplay/find.rs
 #, fuzzy
@@ -2387,7 +2397,7 @@ msgstr "Receiving files: {part}%"
 msgid "Emulator core missing"
 msgstr "Emulator core missing"
 
-#: src/netplay/lobby.rs src/qt/netplay.rs src/qt.cpp
+#: src/netplay/lobby.rs src/qt.cpp
 #, fuzzy
 msgid "Ready"
 msgstr "Ready"
@@ -2554,8 +2564,8 @@ msgstr "The emulators have drifted apart: {e}"
 
 #: src/netplay/play.rs
 #, fuzzy
-msgid "The emulators had drifted apart. All go on with the host's state."
-msgstr "The emulators had drifted apart. All go on with the host's state."
+msgid "Resync"
+msgstr "Resync"
 
 #: src/partial.rs
 #, fuzzy
@@ -2764,7 +2774,7 @@ msgstr "Signed in as {user}"
 msgid "Sign in to RetroAchievements"
 msgstr "Sign in to RetroAchievements"
 
-#: src/qt/achievements.rs src/qt/home.rs src/qt/servers.rs
+#: src/qt/achievements.rs src/qt/home.rs src/qt/netplay.rs src/qt/servers.rs
 #, fuzzy
 msgid "Username"
 msgstr "Username"
@@ -3014,7 +3024,7 @@ msgstr "* Downloads now"
 msgid "Keep"
 msgstr "Keep"
 
-#: src/qt/game_page.rs src/qt.cpp
+#: src/qt/game_page.rs src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Delete the downloaded game. Saves are kept."
 msgstr "Delete the downloaded game. Saves are kept."
@@ -3249,6 +3259,11 @@ msgstr "unknown"
 msgid "{crc} (matches after conversion)"
 msgstr "{crc} (matches after conversion)"
 
+#: src/qt/hacks.rs src/qt/saves.rs
+#, fuzzy
+msgid "Reading ROM..."
+msgstr "Reading ROM..."
+
 #: src/qt/hacks.rs
 #, fuzzy
 msgid "not downloaded"
@@ -3306,6 +3321,11 @@ msgstr "Toggle Hacks"
 
 #: src/qt/hacks.rs
 #, fuzzy
+msgid "Looking for hacks on {server}..."
+msgstr "Looking for hacks on {server}..."
+
+#: src/qt/hacks.rs
+#, fuzzy
 msgid "No hack directory"
 msgstr "No hack directory"
 
@@ -3341,13 +3361,13 @@ msgstr "Create Hack Directory"
 
 #: src/qt/hacks.rs
 #, fuzzy
+msgid "Connect to {server}..."
+msgstr "Connect to {server}..."
+
+#: src/qt/hacks.rs
+#, fuzzy
 msgid "Downloaded {n} patches. Enable the one to use."
 msgstr "Downloaded {n} patches. Enable the one to use."
-
-#: src/qt/hacks.rs src/qt/saves.rs
-#, fuzzy
-msgid "Reading ROM..."
-msgstr "Reading ROM..."
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -3430,8 +3450,8 @@ msgstr "Downloaded and enabled: {name}"
 
 #: src/qt/hacks.rs
 #, fuzzy
-msgid "Downloading cheat database"
-msgstr "Downloading cheat database"
+msgid "Downloading cheat database..."
+msgstr "Downloading cheat database..."
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -3823,17 +3843,17 @@ msgstr "Not available to larger games. At most half of the cache"
 msgid "Small game limit"
 msgstr "Small game limit"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Shown to other players, and in games that ask for a name"
 msgstr "Shown to other players, and in games that ask for a name"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Colour"
 msgstr "Colour"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Shown to other players. Select to restore the default."
 msgstr "Shown to other players. Select to restore the default."
@@ -4295,6 +4315,11 @@ msgstr "Search ScreenScraper..."
 
 #: src/qt/manual.rs
 #, fuzzy
+msgid "Looking for manuals on {server}..."
+msgstr "Looking for manuals on {server}..."
+
+#: src/qt/manual.rs
+#, fuzzy
 msgid ""
 "No manual found.\n"
 "Directory: {folder}"
@@ -4371,6 +4396,16 @@ msgstr "Join another device"
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Username and Colour..."
+msgstr "Username and Colour..."
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Shown to other players"
+msgstr "Shown to other players"
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Stress-test..."
 msgstr "Stress-test..."
 
@@ -4386,6 +4421,11 @@ msgstr "Username: {name}"
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Username and Colour"
+msgstr "Username and Colour"
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "End Stress Test"
 msgstr "End Stress Test"
 
@@ -4396,18 +4436,13 @@ msgstr "Begin Stress Test"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Netplay is unavailable during the test"
-msgstr "Netplay is unavailable during the test"
-
-#: src/qt/netplay.rs
-#, fuzzy
 msgid "Consoles"
 msgstr "Consoles"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Emulated at the same time. Only one has input, picture and sound: choose it in the suspend menu"
-msgstr "Emulated at the same time. Only one has input, picture and sound: choose it in the suspend menu"
+msgid "Emulate multiple consoles simultaneously, as in netplay lockstep"
+msgstr "Emulate multiple consoles simultaneously, as in netplay lockstep"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4416,8 +4451,8 @@ msgstr "Perpetual rollback"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Input counts for this many frames ago, and all frames since are emulated again"
-msgstr "Input counts for this many frames ago, and all frames since are emulated again"
+msgid "Every frame, send inputs into the past and resimulate"
+msgstr "Every frame, send inputs into the past and resimulate"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4426,18 +4461,23 @@ msgstr "Perpetual delay"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Input arrives this much later. No extra work for the device"
-msgstr "Input arrives this much later. No extra work for the device"
+msgid "Delay inputs like in Netplay. Should not tax CPU at all."
+msgstr "Delay inputs like in Netplay. Should not tax CPU at all."
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Emulates the load of netplay, without other players"
-msgstr "Emulates the load of netplay, without other players"
+msgid "Emulates the load of netplay, without other clients"
+msgstr "Emulates the load of netplay, without other clients"
 
 #: src/qt/netplay.rs src/stress.rs
 #, fuzzy
 msgid "Stress test"
 msgstr "Stress test"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "Select a game for the stress test."
+msgstr "Select a game for the stress test."
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4536,10 +4576,10 @@ msgstr "no game selected"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "{n} player"
-msgid_plural "{n} players"
-msgstr[0] "{n} player"
-msgstr[1] "{n} players"
+msgid "{n} client"
+msgid_plural "{n} clients"
+msgstr[0] "{n} client"
+msgstr[1] "{n} clients"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4588,53 +4628,13 @@ msgstr "Try the download while connected"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Wi-Fi Direct may obstruct this download. Disconnect from server?"
-msgstr "Wi-Fi Direct may obstruct this download. Disconnect from server?"
+msgid "Wi-Fi Direct may obstruct this download. Disconnect from netplay?"
+msgstr "Wi-Fi Direct may obstruct this download. Disconnect from netplay?"
 
 #: src/qt/netplay.rs
 #, fuzzy
 msgid "Disconnecting..."
 msgstr "Disconnecting..."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "With this protocol each device has a console of its own."
-msgstr "With this protocol each device has a console of its own."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "Saved data: {player}"
-msgstr "Saved data: {player}"
-
-#: src/qt/netplay.rs src/qt.rs
-#, fuzzy
-msgid "Console {n}"
-msgstr "Console {n}"
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "Selecting a console"
-msgstr "Selecting a console"
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "For all gamepads of this device. Press back twice to leave."
-msgstr "For all gamepads of this device. Press back twice to leave."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "For all gamepads of this device. Hold back to leave."
-msgstr "For all gamepads of this device. Hold back to leave."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "For all gamepads of this device"
-msgstr "For all gamepads of this device"
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "Select a Console"
-msgstr "Select a Console"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4728,8 +4728,8 @@ msgstr "Stop Hosting"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Disconnects all players"
-msgstr "Disconnects all players"
+msgid "Disconnects all clients"
+msgstr "Disconnects all clients"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4758,8 +4758,8 @@ msgstr "Every device runs the same console"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Per player"
-msgstr "Per player"
+msgid "Per client"
+msgstr "Per client"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4776,22 +4776,22 @@ msgstr "Number of emulated consoles"
 msgid "Lockstep only"
 msgstr "Lockstep only"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Only with one console"
 msgstr "Only with one console"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Hides delay by predicting input. Needs a fast device."
 msgstr "Hides delay by predicting input. Needs a fast device."
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Not supported by this core"
 msgstr "Not supported by this core"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Rollback frames"
 msgstr "Rollback frames"
@@ -4801,15 +4801,15 @@ msgstr "Rollback frames"
 msgid "Auto ({n})"
 msgstr "Auto ({n})"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Delay frames"
 msgstr "Delay frames"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
-msgid "Input delay for all players"
-msgstr "Input delay for all players"
+msgid "Input delay for all clients"
+msgstr "Input delay for all clients"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4818,8 +4818,8 @@ msgstr "Proceed"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Start for all players"
-msgstr "Start for all players"
+msgid "Start for all clients"
+msgstr "Start for all clients"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4838,8 +4838,8 @@ msgstr "Kick..."
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Remove a player"
-msgstr "Remove a player"
+msgid "Remove a client"
+msgstr "Remove a client"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -4875,6 +4875,16 @@ msgstr "{n} ms"
 #, fuzzy
 msgid "Hosting"
 msgstr "Hosting"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "hold to disconnect"
+msgstr "hold to disconnect"
+
+#: src/qt/netplay.rs
+#, fuzzy
+msgid "press twice to disconnect"
+msgstr "press twice to disconnect"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -5034,6 +5044,31 @@ msgstr "During this stress test. Not saved"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "Netplay Lockstep..."
+msgstr "Netplay Lockstep..."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Rollback and delay"
+msgstr "Rollback and delay"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Netplay Lockstep"
+msgstr "Netplay Lockstep"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "For all clients, until this game ends."
+msgstr "For all clients, until this game ends."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Only the host can change this"
+msgstr "Only the host can change this"
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Reset the game?"
 msgstr "Reset the game?"
 
@@ -5049,8 +5084,8 @@ msgstr "Unsaved progress will be lost."
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "All other players left."
-msgstr "All other players left."
+msgid "All other clients left."
+msgstr "All other clients left."
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -6198,16 +6233,6 @@ msgstr "Press any button to join. {back}: back to the game."
 #, fuzzy
 msgid "Press any button to join. Hold {back}: back to the game."
 msgstr "Press any button to join. Hold {back}: back to the game."
-
-#: src/qt.rs
-#, fuzzy
-msgid "Press any button to join. Press {back} twice to select a console."
-msgstr "Press any button to join. Press {back} twice to select a console."
-
-#: src/qt.rs
-#, fuzzy
-msgid "Press any button to join. Hold {back} to select a console."
-msgstr "Press any button to join. Hold {back} to select a console."
 
 #: src/qt.rs
 #, fuzzy

@@ -312,16 +312,21 @@ fn call_activity(method: &str, arrays: &[&[String]]) -> Result<(), String> {
 
 /// Whether the activity would have buttons on the screen, unless there is a gamepad
 fn wants_touchpad() -> bool {
+    is_so("wantsTouchpad")
+}
+
+/// Asks the activity, in the window's thread.
+fn is_so(method: &str) -> bool {
     use jni::objects::JObject;
     let Ok(mut env) = (unsafe { jni::JNIEnv::from_raw(sys::SDL_GetAndroidJNIEnv().cast()) }) else { return false };
     let activity = unsafe { JObject::from_raw(sys::SDL_GetAndroidActivity().cast()) };
-    let wants = env.call_method(&activity, "wantsTouchpad", "()Z", &[]).and_then(|v| v.z());
+    let answer = env.call_method(&activity, method, "()Z", &[]).and_then(|v| v.z());
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
     }
     let _ = env.delete_local_ref(activity);
-    wants.unwrap_or(false)
+    answer.unwrap_or(false)
 }
 
 /// Asks Near.java, from any thread.
@@ -558,6 +563,8 @@ struct Window {
     view: Option<(sys::SDL_GLContext, Option<sys::SDL_GLContext>)>,
     input: VecDeque<(MenuInput, c_int, c_int)>,
     held: c_int,
+    /// The menu shows a page to type on. True in it: there is a real keyboard for that.
+    types: Option<bool>,
     events: ZqEvents,
     /// A menu is shown (and gets what is touched or pressed), not the game.
     in_menu: bool,
@@ -885,7 +892,8 @@ impl Window {
             }
             return;
         }
-        if repeat {
+        // What is typed is repeated without this.
+        if repeat && (self.types.is_none() || key != sys::SDLK_BACKSPACE) {
             return;
         }
         if !self.in_menu {
@@ -996,6 +1004,46 @@ impl Window {
         }
     }
 
+    /// SDL says what a real keyboard types only while a text is being written. That Android's own keyboard comes with it
+    /// is up to a hint: `board`.
+    fn write(&self, board: bool) {
+        unsafe {
+            sys::SDL_SetHint(sys::SDL_HINT_ENABLE_SCREEN_KEYBOARD, if board { c"1".as_ptr() } else { c"0".as_ptr() });
+            // Names, addresses and passwords: nothing is to be corrected or remembered.
+            let props = sys::SDL_CreateProperties();
+            sys::SDL_SetNumberProperty(props, sys::SDL_PROP_TEXTINPUT_TYPE_NUMBER, sys::SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_VISIBLE.0 as _);
+            sys::SDL_SetNumberProperty(props, sys::SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, sys::SDL_CAPITALIZE_NONE.0 as _);
+            sys::SDL_SetBooleanProperty(props, sys::SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+            sys::SDL_SetBooleanProperty(props, sys::SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, false);
+            if !sys::SDL_StartTextInputWithProperties(self.window, props) {
+                eprintln!("rfe: {}", sdl_error());
+            }
+            sys::SDL_DestroyProperties(props);
+        }
+    }
+
+    /// Also hides Android's keyboard.
+    fn stop_writing(&self) {
+        unsafe {
+            sys::SDL_SetHint(sys::SDL_HINT_ENABLE_SCREEN_KEYBOARD, c"1".as_ptr());
+            sys::SDL_StopTextInput(self.window);
+        }
+    }
+
+    fn set_types(&mut self, types: bool) -> bool {
+        if types != self.types.is_some() {
+            self.types = types.then(|| is_so("hasKeyboard"));
+            if !types {
+                self.stop_writing();
+            }
+        }
+        // Android's Back, which hides its keyboard, ends it too.
+        if types && !unsafe { sys::SDL_TextInputActive(self.window) } {
+            self.write(false);
+        }
+        self.types == Some(true) || types && unsafe { sys::SDL_ScreenKeyboardShown(self.window) }
+    }
+
     /// Takes what SDL has for the window, and leaves gamepads to sdl.rs.
     fn pump(&mut self) {
         unsafe { sys::SDL_PumpEvents() };
@@ -1070,7 +1118,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
+        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, types: None, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),
@@ -1105,6 +1153,15 @@ pub fn touchpad_in_game(face: &Face) -> Option<((i32, i32, u32, u32), Vec<Layer>
         w.lay_out_touchpad();
         let touch = w.touch.as_mut()?;
         Some((touch.pad.pad.room, touch.pad.layers()))
+    })
+}
+
+/// Is it a phone or a handheld? By Android's measure: a television has 540 of these, and a tablet at least 600.
+pub fn is_small() -> bool {
+    with(|w| {
+        let (wide, high) = w.pixels();
+        let dense = unsafe { sys::SDL_GetWindowDisplayScale(w.window) };
+        dense > 0.0 && (wide.min(high) as f32 / dense) < 500.0
     })
 }
 
@@ -1153,6 +1210,17 @@ pub extern "C" fn rfq_menu_alt() -> bool {
     false
 }
 
+/// Is there a page to type on, or not any more? True: keys come from a real keyboard, or from Android's on the screen.
+#[no_mangle]
+pub extern "C" fn rfq_menu_types(types: bool) -> bool {
+    with(|w| w.set_types(types))
+}
+
+/// Android's keyboard on the screen comes, or goes.
+pub fn toggle_board() {
+    with(|w| if unsafe { sys::SDL_ScreenKeyboardShown(w.window) } { w.stop_writing() } else { w.write(true) });
+}
+
 #[no_mangle]
 pub extern "C" fn rfq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool {
     with(|w| {
@@ -1166,6 +1234,7 @@ pub extern "C" fn rfq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int)
 pub extern "C" fn rfq_menu_close(_title: *const c_char) {
     with(|w| {
         w.release_keys();
+        w.set_types(false);
         w.in_menu = false;
         w.input.clear();
         w.held = -1;

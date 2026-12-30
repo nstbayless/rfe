@@ -1,5 +1,5 @@
-//! One console for each player, and all of them on every device: what is sent is still only what the players press. The
-//! consoles talk to each other as the core has them do ("DS Wireless Emulation"), but within this process.
+//! One console for each client (which may have several players), and all of them on every device: what is sent is still
+//! only what the players press. The consoles talk to each other as the core has them do ("DS Wireless Emulation"), but within this process.
 //! That has to go the same way on every device, however fast each console's thread is there. So a frame is done in rounds: in
 //! a round all consoles run at once and hear nothing new, until each of them waits for a packet or is done with the frame.
 //! Then everybody gets what was sent to them, always in the same order, and the next round begins. With the clock of `clock`
@@ -36,14 +36,19 @@ struct Round {
 }
 
 /// So long a console looks whether the next round has begun before it sleeps: to be woken may take longer than most rounds,
-/// on a phone above all.
-const AWAKE: Duration = Duration::from_micros(50);
+/// on a phone above all. And a processor whose threads sleep that often looks idle, so that it is not made faster.
+const AWAKE: Duration = Duration::from_millis(3);
+/// The same if there are not enough processors for all: then the others need this one.
+const SHORT: Duration = Duration::from_micros(50);
+/// Each console may have a second thread, for drawing.
+const PROCESSORS: usize = 2;
+
 /// A console that only looks for packets now and then goes on at once if there are none. After so many times it waits for the
 /// others all the same, so that it hears of them within the frame.
 const LOOKS: usize = 32;
 
-#[derive(Default)]
 struct Stage {
+    awake: Duration,
     round: Mutex<Round>,
     /// Counts the rounds. The mutex is held when it changes.
     number: AtomicUsize,
@@ -55,6 +60,11 @@ struct Stage {
 }
 
 impl Stage {
+    fn new(consoles: usize) -> Stage {
+        let enough = std::thread::available_parallelism().is_ok_and(|n| n.get() >= PROCESSORS * consoles);
+        Stage { awake: if enough { AWAKE } else { SHORT }, round: Mutex::default(), number: AtomicUsize::new(0), changed: Condvar::new(), mail: Default::default(), looks: Default::default() }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Round> {
         self.round.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -85,7 +95,7 @@ impl Stage {
         let now = self.number.load(Relaxed);
         drop(round);
         let start = Instant::now();
-        while self.number.load(Acquire) == now && start.elapsed() < AWAKE {
+        while self.number.load(Acquire) == now && start.elapsed() < self.awake {
             std::hint::spin_loop();
         }
         self.changed.wait_while(self.lock(), |_| self.number.load(Relaxed) == now).unwrap_or_else(|e| e.into_inner())
@@ -217,7 +227,7 @@ impl Consoles {
     /// Opens those of the others, with the game.
     pub fn open(players: &[Player], me: u8, with: &With) -> Result<Consoles, String> {
         let own = players.iter().position(|p| p.id == me).ok_or("not one of the players")?;
-        let mut all = Consoles { stage: Arc::default(), owners: players.iter().map(|p| p.id).collect(), own, others: Vec::new() };
+        let mut all = Consoles { stage: Arc::new(Stage::new(players.len())), owners: players.iter().map(|p| p.id).collect(), own, others: Vec::new() };
         if players.len() > MOST {
             return Err(t!("At most {n} consoles", n = MOST));
         }
@@ -300,7 +310,7 @@ impl Consoles {
                 }
             };
             if !there {
-                return Err(t!("{core} does not take that many players.", core = core.name));
+                return Err(t!("{core} does not take that many clients.", core = core.name));
             }
         }
         Ok(())
@@ -446,7 +456,7 @@ mod tests {
     #[test]
     fn the_same_at_any_speed() {
         let play = |slow: usize| {
-            let stage = Arc::new(Stage::default());
+            let stage = Arc::new(Stage::new(2));
             let said = Mutex::new(BTreeMap::new());
             stage.lock().busy[..3].fill(true);
             std::thread::scope(|s| {

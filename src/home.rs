@@ -73,6 +73,8 @@ const PART: f64 = 0.035;
 const SCAN: f64 = 0.016;
 /// How long a warning stays
 const TOAST: Duration = Duration::from_secs(8);
+/// What only says what to do next is gone sooner.
+const HINT: Duration = Duration::from_secs(5);
 
 /// How fast things get where they should be: this part of the way is left after a second
 const LEFT: f64 = 1e-6;
@@ -442,7 +444,8 @@ pub struct Home {
     status: String,
     scan: Option<f64>,
     message: String,
-    toasts: Vec<(String, Instant)>,
+    /// How long each stays, from when it came
+    toasts: Vec<(String, Instant, Duration)>,
     painter: Painter,
     /// With when it first came, and what it was made from
     sprites: HashMap<Key, (Sprite, Instant, String)>,
@@ -689,7 +692,16 @@ impl Home {
 
     /// Something went wrong that the player should know.
     pub fn warn(&mut self, text: String) {
-        self.toasts.push((text, Instant::now()));
+        self.toast(text, TOAST);
+    }
+
+    /// What to do next
+    pub fn hint(&mut self, text: String) {
+        self.toast(text, HINT);
+    }
+
+    fn toast(&mut self, text: String, stays: Duration) {
+        self.toasts.push((text, Instant::now(), stays));
         self.stale = true;
     }
 
@@ -906,7 +918,7 @@ impl Home {
         let (left, top, width, height) = self.corner;
         let (x, y) = (x as f64 - left, y as f64 - top);
         let unit = menu::unit(self.size);
-        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((y / unit - ENTRIES_AROUND) / ENTRY.1).max(0.0) as usize)
+        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((y / unit / menu::closer(self.size) - ENTRIES_AROUND) / ENTRY.1).max(0.0) as usize)
     }
 
     fn act(&mut self, action: Action) -> Outcome {
@@ -1159,8 +1171,15 @@ impl Home {
 
     /// `size` in parts of `menu::unit`
     fn ask_for_words(&mut self, key: Key, html: String, size: (f64, f64)) {
+        self.ask_for_larger(key, html, size, menu::closer(self.size));
+    }
+
+    /// `by`: how much larger the words are than usual
+    fn ask_for_larger(&mut self, key: Key, html: String, size: (f64, f64), by: f64) {
         let pixels = |part: f64| (part * menu::unit(self.size)).round().max(1.0) as u32;
-        let what = What::Words { html, size: (pixels(size.0), pixels(size.1)), scale: menu::scale(self.size) };
+        // What is in the middle of an even width begins at a whole pixel: see `menu::sharp`.
+        let wide = if menu::is_small() { pixels(size.0).next_multiple_of(2) } else { pixels(size.0) };
+        let what = What::Words { html, size: (wide, pixels(size.1)), scale: menu::scale(self.size) * by as f32 };
         self.ask(key, what);
     }
 
@@ -1190,7 +1209,7 @@ impl Home {
         let side = (TILE * menu::unit(self.size)).round().max(1.0) as u32;
         let html = format!(r#"<div class="caption"><div class="name">{}</div><div class="detail">{detail}</div></div>"#, menu::escape(&name));
         self.ask(Key::Tile(id.clone()), What::Tile { picture: Picture { boxes, shape, title: name }, window: !matches!(kind, Kind::Game(_)), blur, side });
-        self.ask_for_words(Key::Caption(id), html, (STEP + 2.0 * GAP, CAPTION));
+        self.ask_for_words(Key::Caption(id), html, (STEP + 2.0 * GAP, CAPTION * menu::closer(self.size)));
     }
 
     /// Is it still fading in?
@@ -1242,7 +1261,7 @@ impl Home {
         }
         self.stale |= self.boxes.news();
         let toasts = self.toasts.len();
-        self.toasts.retain(|t| t.1.elapsed() < TOAST);
+        self.toasts.retain(|t| t.1.elapsed() < t.2);
         self.stale |= self.toasts.len() != toasts;
         if !self.stale || self.drawn.is_some_and(|d| d.elapsed() < FRAME) {
             return None;
@@ -1266,12 +1285,13 @@ impl Home {
         let high = self.size.1 as f64 / height;
         let upright = menu::is_upright(self.size);
         // The prompts and what is said beside them, which are below each other there
-        let foot = if upright { 0.1 } else { 0.06 };
+        let close = menu::closer(self.size);
+        let foot = if upright { 0.1 } else { 0.06 } * close;
         let inset = menu::top_inset(self.size) / height;
         // What an upright window has more goes above and below the row, but the row above is not to be behind the corner's window.
         let centre = if upright { ((high - 1.0) / 2.0).max((inset + 0.345).min(high - 0.93)) } else { 0.0 };
         let boxed = self.in_corner();
-        let box_size = (ENTRY.0 + if self.keys.enter.is_none() { 0.02 } else { BEFORE }, boxed.len() as f64 * ENTRY.1 + 2.0 * ENTRIES_AROUND);
+        let box_size = ((ENTRY.0 + if self.keys.enter.is_none() { 0.02 } else { BEFORE }) * close, (boxed.len() as f64 * ENTRY.1 + 2.0 * ENTRIES_AROUND) * close);
         self.puts.clear();
         self.tiles.clear();
         let mut fading = false;
@@ -1281,7 +1301,8 @@ impl Home {
             // On its right is the box, if the window is not upright.
             let room = if upright { wide } else { wide - 2.0 * (box_size.0 + 0.03) };
             let size = ((room * 800.0 - 80.0) / (heading.chars().count().max(1) as f64 * 0.6)).clamp(18.0, 44.0);
-            self.ask_for_words(Key::Head, format!(r#"<div class="heading" style="font-size: {size:.1}px">{}</div>"#, menu::escape(&heading)), (wide, 0.08));
+            let size = menu::sharp(size as f32, menu::scale(self.size));
+            self.ask_for_larger(Key::Head, format!(r#"<div class="heading" style="font-size: {size:.1}px">{}</div>"#, menu::escape(&heading)), (wide, 0.08), 1.0);
         } else if !self.message.is_empty() {
             self.ask_for_words(Key::Message, format!(r#"<div class="message"><div class="mako-window">{}</div></div>"#, self.message), (wide, 0.5));
             fading |= self.put(Key::Message, 0.0, (centre + 0.27) * height, 1.0);
@@ -1295,8 +1316,10 @@ impl Home {
         self.ask(Key::Blank, What::Blank { side: (TILE * height).round().max(1.0) as u32 });
         // Tiles beyond the edges, and those that are seen but not drawn yet
         let (mut ahead, mut missing): (Vec<(f64, usize, bool)>, Vec<Key>) = Default::default();
+        // The lines of its page: beside the picture there is no room for larger ones.
+        let large = if upright && high > 1.75 { close.min(1.25) } else { 1.0 };
         // Upright, a chosen game's picture goes up instead of aside, and the lines are below it.
-        let page = PAGE_UPRIGHT.max(inset + 0.18 + (high - 1.0 - UPRIGHT_NEEDS) / 2.0);
+        let page = PAGE_UPRIGHT.max(inset + 0.18 + (high - 1.0 - UPRIGHT_NEEDS - if large > 1.0 { 0.2 } else { 0.0 }) / 2.0);
         let lift = if upright { (centre + MIDDLE - TILE / 2.0 - page) * slide } else { 0.0 };
         for (n, (depth, item, selected, cursor, scroll, rise)) in shown.into_iter().enumerate() {
             let above = self.above(depth);
@@ -1304,7 +1327,7 @@ impl Home {
             // Below the screen, with all that is around a picture
             let below = high + TILE * artwork::AROUND + CLOUD_SIZE * 0.25;
             let top = below + (middle - below) * rise.at() - above * ROWS;
-            if top + TILE + CAPTION < 0.0 {
+            if top + TILE + CAPTION * close < 0.0 {
                 continue;
             }
             // How much this is the row above
@@ -1398,9 +1421,9 @@ impl Home {
         if slide > 0.0 {
             let width = if upright { wide - 0.12 } else { wide - LINES - PAGE };
             let (first, count) = (self.first_line(), self.lines.len().min(SEEN) as f64);
-            let tall = count * LINE + 2.0 * AROUND;
+            let tall = (count * LINE + 2.0 * AROUND) * large;
             let (top, left) = if upright {
-                (page + TILE + BELOW + CAPTION + (1.0 - slide) * 0.12, 0.06)
+                (page + TILE + BELOW + CAPTION * close + (1.0 - slide) * 0.12, 0.06)
             } else {
                 (MIDDLE - tall / 2.0, LINES + (1.0 - slide) * 0.12)
             };
@@ -1408,12 +1431,12 @@ impl Home {
             for (i, line) in self.lines.iter().skip(first).take(SEEN).enumerate() {
                 let selected = if first + i == self.line { " data-highlighted" } else { "" };
                 html += &format!(r#"<div class="mako-list-item"{selected}><span>{}</span>{}<span class="value">{}</span></div>"#, menu::escape(&line.name), if line.count > 0 { menu::count(line.count) } else { String::new() }, if line.turns { format!("&lt; {} &gt;", menu::escape(&line.value)) } else { menu::escape(&line.value) });
-                self.places.push((left * height, (top + AROUND + i as f64 * LINE) * height, width * height, LINE * height));
+                self.places.push((left * height, (top + (AROUND + i as f64 * LINE) * large) * height, width * height, LINE * large * height));
             }
             let note = self.lines.get(self.line).map_or(String::new(), |l| menu::escape(&l.note));
-            self.ask_for_words(Key::Lines, html + "</div></div></div>", (width, tall));
+            self.ask_for_larger(Key::Lines, html + "</div></div></div>", (width, tall), large);
             fading |= self.put(Key::Lines, left * height, top * height, slide);
-            self.ask_for_words(Key::Note, if note.is_empty() { String::new() } else { format!(r#"<div class="note"><div class="mako-window">{note}</div></div>"#) }, (width, NOTE));
+            self.ask_for_words(Key::Note, if note.is_empty() { String::new() } else { format!(r#"<div class="note"><div class="mako-window">{note}</div></div>"#) }, (width, NOTE * close));
             let mut below = top + tall + 0.012;
             if let Some(part) = self.bars[0] {
                 self.ask_for_words(Key::Part, format!(r#"<div class="part"><div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div></div>"#, part * 100.0), (width, PART));
@@ -1425,8 +1448,8 @@ impl Home {
                 Some(line) if !line.path.is_empty() => menu::escape(&line.path),
                 _ => self.selected().map_or(String::new(), |e| menu::escape(&e.path.to_string_lossy())),
             };
-            self.ask_for_words(Key::Path, format!(r#"<div class="path{}"><div>{path}</div></div>"#, if upright { " upright" } else { "" }), (wide, 0.075));
-            fading |= self.put(Key::Path, 0.0, (high - foot - 0.09) * height, slide);
+            self.ask_for_words(Key::Path, format!(r#"<div class="path{}"><div>{path}</div></div>"#, if upright { " upright" } else { "" }), (wide, 0.075 * close));
+            fading |= self.put(Key::Path, 0.0, (high - foot - 0.015 - 0.075 * close) * height, slide);
         }
         if let Some(part) = self.bars[1] {
             self.ask_for_words(Key::Scan, format!(r#"<div class="scan"><div class="mako-gauge-fill--limit" style="width: {:.1}%"></div></div>"#, part * 100.0), (wide, SCAN));
@@ -1463,10 +1486,10 @@ impl Home {
             self.ask_for_words(Key::Players, format!(r#"<div class="players">{html}</div>"#), ((wide - box_size.0 - 0.1).max(0.3), 0.14));
             fading |= self.put(Key::Players, 0.03 * height, (inset + 0.03) * height, 1.0);
         }
-        if let Some((text, _)) = self.toasts.first() {
+        if let Some((text, ..)) = self.toasts.first() {
             let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
-            self.ask_for_words(Key::Toast, html, (0.8, 0.16));
-            fading |= self.put(Key::Toast, 0.03 * height, (high - 0.28) * height, 1.0);
+            self.ask_for_words(Key::Toast, html, ((0.8 * close).min(wide - 0.06), 0.16 * close));
+            fading |= self.put(Key::Toast, 0.03 * height, (high - foot - 0.06 - 0.16 * close + if upright { 0.04 * close } else { 0.0 }) * height, 1.0);
         }
         self.prepare(wide);
         self.compose();

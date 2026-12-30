@@ -36,6 +36,15 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 /* The middle of the letters is lower than that of the line. */
 .prompt > .glyph { display: inline-block; position: relative; top: .1em; }
 .prompts.narrow { font-size: 13px; }
+/* On a small screen, where sizes in pixels are made such that the font is sharp: see menu.rs */
+.near main .group, .near #aside-text, .near footer .not-now { font-size: 26px; }
+.near .type, .near .prompts:not(.narrow) { font-size: 20px; }
+.near .help { font-size: 27px; }
+.near .choice { font-size: 26px; }
+.near .host, .near .options .value { font-size: 24px; }
+.near .heading { letter-spacing: 5px; }
+/* A thinner line may be rounded to none there. */
+.near .framed { border-width: 2px; }
 .narrow .prompt { margin: 0 1px; }
 .narrow .words, .narrow .head.small { font-size: 13px; }
 .mapping.narrow { padding: 0 8px; }
@@ -91,7 +100,10 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 .help { top: 95.5%; left: 0; width: 100%; font-size: 15px; color: #777; }
 .hold { display: inline-flex; position: relative; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; vertical-align: middle; top: -2px; }
 .hold > .hole { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #111; }
-.hold > .glyph { position: relative; }
+.hold > .glyph, .hold > .framed { position: relative; }
+footer .hold { width: 40px; height: 40px; top: 0; }
+footer .hold > .hole { top: 4px; left: 4px; width: 32px; height: 32px; }
+footer .hold > .glyph { font-size: 1.05em; }
 /* The pause menu's shader pages, beside the game */
 main.beside { max-width: 620px; margin: 0; padding: 28px; }
 main .mako-list-item .value.turns { white-space: nowrap; }
@@ -141,6 +153,7 @@ footer .framed { font-size: .85em; }
 /* What is done with a list, above it: up to the edges of the window */
 main .mako-list.actions { margin: -8px -14px 0; padding: 8px 14px 6px 46px; background: linear-gradient(#a88410, #745706); border-radius: 6px 6px 0 0; }
 .actions + .mako-separator { margin-bottom: 6px; }
+main .mako-list.actions.below { margin: 0 -14px -8px; padding: 6px 14px 8px 46px; border-radius: 0 0 6px 6px; }
 main .rows > .bar, main .rows > .thumb { width: 9px; }
 main .rows.scrolls { padding-right: 20px; }
 /* What takes how much of the disk, and which line is which part of it */
@@ -195,6 +208,7 @@ main .mako-list-item[data-selected]:before { animation: .8s steps(2, end) infini
 .two > .left { flex: 1; min-width: 0; }
 .two > .right { width: 366px; flex-shrink: 0; }
 #aside { display: block; width: 336px; margin-bottom: 8px; }
+#aside.cover { width: 250px; margin: 0 auto; }
 #aside-text { font-size: .85em; line-height: 1.35; }
 .two .mako-list-item .value { white-space: nowrap; padding-left: 14px; }
 /* A readme is laid out for that. */

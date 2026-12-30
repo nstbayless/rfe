@@ -16,7 +16,7 @@ const SEATS: u8 = 0x15;
 const GO: u8 = 0x16;
 /// From the host, before that, in pieces: is it the last (1), and what the game had saved
 const SAVED: u8 = 0x17;
-/// The same if each player has a console: whose it is, before that. From everyone
+/// The same if each client has a console: whose it is, before that. From everyone
 const OWN_SAVED: u8 = 0x18;
 
 const PIECE: usize = 48 << 10;
@@ -28,7 +28,7 @@ pub const PATIENCE: Duration = Duration::from_secs(90);
 /// What somebody takes
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Taken {
-    /// If there are several: the console that all gamepads of this device are at, by whose it is. None: still being chosen
+    /// If there are several: the console that all gamepads of this device are at, by whose it is. Everyone is at their own; older versions had a choice. None: nothing is known yet
     pub console: Option<u8>,
     /// The console's ports, and which of its gamepads there, once that is decided
     pub ports: Vec<(usize, Option<usize>)>,
@@ -97,7 +97,8 @@ pub fn during<T>(start: Start, saved: Vec<u8>, what: impl FnOnce() -> T) -> Resu
         }
     }
     let all = start.players.iter().map(|p| (p.id, Taken::default())).collect();
-    NOW.set(Some(Taking { link, start, all, console: None, used: Vec::new(), go: None, saved: None, each_saved, early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }));
+    let console = Some(start.me);
+    NOW.set(Some(Taking { link, start, all, console, used: Vec::new(), go: None, saved: None, each_saved, early: Vec::new(), changed: true, shown: 0, left: Vec::new(), called_off: false }));
     let result = what();
     let taking = NOW.take().ok_or("it was there")?;
     Ok((result, taking))
@@ -122,17 +123,6 @@ pub struct Other {
 }
 
 /// One of several consoles
-#[derive(Clone, Debug, PartialEq)]
-pub struct Place {
-    /// Whose it is: with their name, and what they had saved
-    pub owner: u8,
-    pub name: String,
-    /// The players who are at it, also this device's
-    pub there: Vec<String>,
-    /// Can this device's players be at it?
-    pub open: bool,
-}
-
 /// How it ended
 pub struct Settled {
     pub start: Start,
@@ -149,7 +139,7 @@ pub struct Settled {
 }
 
 impl Taking {
-    /// What this device's players have taken. The console is what `choose` said.
+    /// What this device's players have taken. The console is this device's own.
     pub fn take(&mut self, taken: Taken) {
         let taken = Taken { console: self.console, ..taken };
         if self.go.is_some() || self.all.get(&self.start.me) == Some(&taken) {
@@ -288,22 +278,9 @@ impl Taking {
         self.all.iter().find(|(id, _)| self.console_of(**id) == console).map_or(0, |(_, t)| t.tap)
     }
 
-    /// Where this device's players are from now on. None: they are choosing.
-    pub fn choose(&mut self, console: Option<u8>) {
-        self.console = console;
-    }
-
-    /// The console that this device's players were at last, or begin with
+    /// The console that this device's players are at
     pub fn console(&self) -> u8 {
         self.console_of(self.start.me)
-    }
-
-    /// What there is to choose from
-    pub fn places(&self) -> Vec<Place> {
-        self.start.players.iter().map(|p| {
-            let there = self.start.players.iter().filter(|o| self.console_of(o.id) == p.id && self.all.get(&o.id).is_some_and(|t| t.console.is_some()));
-            Place { owner: p.id, name: p.name.clone(), there: there.map(|o| o.name.clone()).collect(), open: self.start.each || p.id == self.start.me }
-        }).collect()
     }
 
     /// Those of the others who are at the same console as this device's players
@@ -453,16 +430,15 @@ mod tests {
         let mut all = three(true);
         all.iter_mut().for_each(|t| t.start.each = true);
         let ids: Vec<u8> = all.iter().map(|t| t.start.me).collect();
-        assert_eq!((all[1].console(), all[1].places().len(), all[1].beside().len()), (ids[1], 3, 0));
+        assert_eq!((all[1].console(), all[1].beside().len()), (ids[1], 0));
         let taken = |ready| Taken { ports: vec![(0, Some(0))], ready, ..Default::default() };
         // Two at the last one's, and one at a console that nobody else is at.
         for (at, console) in [(0, ids[2]), (1, ids[1]), (2, ids[2])] {
-            all[at].choose(Some(console));
+            all[at].console = Some(console);
             all[at].take(taken(at != 1));
         }
         run(&mut all, &|a| a[0].beside().len() == 1 && a[2].beside().len() == 1 && a[1].others().iter().all(|o| o.taken.ready));
         assert!(all[1].beside().is_empty() && all[0].leads() && !all[2].leads() && all[2].place() == 1);
-        assert_eq!(all[1].places().iter().find(|p| p.owner == ids[2]).unwrap().there.len(), 2);
         all[1].take(taken(true));
         run(&mut all, &|a| a.iter().all(|t| t.seconds() == Some(0)));
         let mut used = vec![ids[1], ids[2]];
@@ -480,9 +456,9 @@ mod tests {
         let mut all = three(true);
         all.iter_mut().for_each(|t| t.start.each = true);
         let gone = all[1].start.me;
-        all[2].choose(Some(gone));
+        all[2].console = Some(gone);
         all[2].take(Taken::default());
-        run(&mut all, &|a| a[0].places().iter().any(|p| p.owner == gone && p.there.len() == 1));
+        run(&mut all, &|a| a[0].console_of(a[2].start.me) == gone);
         all.remove(1).give_up();
         run(&mut all, &|a| a.iter().all(|t| t.start.players.len() == 2));
         let own = all[1].start.me;

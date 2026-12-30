@@ -1,10 +1,11 @@
 //! The stress test: what netplay would cost this device, without anybody else. Several consoles at once (one of them has the
 //! gamepads, the picture and the sound), each frame done as if all input came late, and input held back.
 use crate::core::{state, state_of, Core, Frame, Geometry, Input};
-use crate::cores::{CoreInfo, Dirs};
+use crate::cores::{write_atomic, CoreInfo, Dirs};
 use crate::lobby::Plugged;
 use crate::netplay::consoles::{Consoles, With};
-use crate::netplay::play::{self, Player};
+use crate::netplay::play::{self, Player, Tuning};
+use crate::netplay::session::MOST_ROLLBACK;
 use crate::netplay::{clock, rules};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,11 +35,15 @@ struct Picture {
 /// One that is under way
 pub struct Stress {
     test: Test,
+    /// Frames of rollback that are possible
+    most: u64,
     settles: bool,
     connects: bool,
     /// Besides the one that is always there
     others: Option<Consoles>,
     folder: PathBuf,
+    /// The save files of the others, if each has its own, and what is in them
+    saves: Vec<(PathBuf, Vec<u8>)>,
     /// Which console has the gamepads, the picture and the sound
     shown: usize,
     /// It was another one until now.
@@ -55,6 +60,8 @@ pub struct Stress {
 struct Back {
     /// From before each frame, beginning with the first one whose input is not known yet
     states: VecDeque<Vec<u8>>,
+    /// How many frames were run again for the last one
+    again: u64,
 }
 
 impl Back {
@@ -62,6 +69,7 @@ impl Back {
     /// netplay, what is not known yet is taken to be the same.
     fn step<M>(&mut self, machine: &mut M, rollback: u64, settles: bool, save: impl Fn(&mut M) -> Result<Vec<u8>, String>, load: impl Fn(&mut M, &[u8]) -> Result<(), String>, run: impl Fn(&mut M, bool)) -> Result<(), String> {
         let again = self.states.len();
+        self.again = again as u64;
         if let Some(first) = self.states.front() {
             load(machine, first)?;
         }
@@ -88,7 +96,7 @@ impl Stress {
         let mut test = test;
         let mut news = VecDeque::new();
         // Netplay does not go back further with it either: the game would break.
-        if can.most_rollback < crate::netplay::session::MOST_ROLLBACK && test.rollback > can.most_rollback {
+        if can.most_rollback < MOST_ROLLBACK && test.rollback > can.most_rollback {
             test.rollback = can.most_rollback;
             news.push_back(if can.most_rollback == 0 { t!("{core} does not support rollback.", core = info.name) } else { t!("{core}: at most {n} frames of rollback", core = info.name, n = can.most_rollback) });
         }
@@ -100,7 +108,8 @@ impl Stress {
         // Among them is that the console takes the name.
         options.extend(can.options);
         if connects {
-            options.extend(can.each.unwrap_or_default());
+            // In netplay the internet would answer each device differently. Here there is only one, so games can go online.
+            options.extend(can.each.unwrap_or_default().into_iter().filter(|o| o.0 != "melonds_network_mode"));
             clock::begin(clock::now());
         }
         {
@@ -111,7 +120,7 @@ impl Stress {
         let folder = dirs.cache.join("stress-test");
         let _ = std::fs::remove_dir_all(&folder);
         news.push_front(format!("{}\n{}", t!("Stress test"), test.about()));
-        Ok(Stress { test, settles: can.settles, connects, others: None, folder, shown: 0, switched: false, own: None, back: Back::default(), held: VecDeque::new(), news })
+        Ok(Stress { test, most: if can.most_rollback < MOST_ROLLBACK { can.most_rollback } else { MOST_FRAMES }, settles: can.settles, connects, others: None, folder, saves: Vec::new(), shown: 0, switched: false, own: None, back: Back::default(), held: VecDeque::new(), news })
     }
 
     /// Opens the other consoles, once the first one is there.
@@ -125,18 +134,54 @@ impl Stress {
         Ok(())
     }
 
-    /// The game is loaded: the others begin with what the first one has saved.
-    pub fn begin(&mut self, core: &mut Core) -> Result<(), String> {
+    /// The save file for one of the consoles. `usual`: the user's own for this game. Consoles that talk to each other have
+    /// their own ones, which stay for the next test: a game may keep the player's name there (Mario Kart DS), and all of
+    /// them would have the same.
+    pub fn save_file(&self, core: &Core, usual: &Path, console: usize) -> PathBuf {
+        if self.others.is_none() || !self.connects || !core.has_packets() {
+            return usual.into();
+        }
+        let name = usual.file_stem().unwrap_or_default().to_string_lossy();
+        usual.with_file_name("stress-test").join(format!("{name} {}.srm", NAMES[console]))
+    }
+
+    /// The game is loaded, and the first console has its save. `usual`: as for `save_file`
+    pub fn begin(&mut self, core: &mut Core, usual: &Path) -> Result<(), String> {
         let saved = core.save_ram().to_vec();
         let Some(others) = &self.others else { return Ok(()) };
         if self.connects && core.has_packets() {
-            return others.connect(core, &(1..self.test.consoles as u8).map(|id| (id, saved.clone())).collect::<BTreeMap<_, _>>());
+            let files: Vec<_> = (1..self.test.consoles as usize).map(|n| self.save_file(core, usual, n)).collect();
+            for file in files {
+                let saved = match std::fs::read(&file) {
+                    Ok(saved) => saved,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(format!("{}: {e}", file.display())),
+                };
+                self.saves.push((file, saved));
+            }
+            return others.connect(core, &self.saves.iter().enumerate().map(|(n, s)| (n as u8 + 1, s.1.clone())).collect::<BTreeMap<_, _>>());
         }
         others.others(move |core| {
             let ram = core.save_ram();
             let n = saved.len().min(ram.len());
             ram[..n].copy_from_slice(&saved[..n]);
         })
+    }
+
+    /// Writes what the others have saved since, if they have their own files.
+    pub fn store(&mut self) {
+        let Some(others) = &self.others else { return };
+        for (n, (file, written)) in self.saves.iter_mut().enumerate() {
+            let Ok(saved) = others.ask(n + 1, |core| core.save_ram().to_vec()) else { continue };
+            if saved.is_empty() || saved == *written {
+                continue;
+            }
+            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string());
+            match folder.and_then(|()| write_atomic(file, &saved).map_err(|e| e.to_string())) {
+                Ok(()) => *written = saved,
+                Err(e) => eprintln!("could not save to {}: {e}", file.display()),
+            }
+        }
     }
 
     pub fn plug_in(&mut self, plugged: &Plugged) -> Result<(), String> {
@@ -199,6 +244,28 @@ impl Stress {
             s.audio = std::mem::take(&mut other.audio);
         }
         s.frame.fresh |= switched;
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        Tuning { rollback: self.test.rollback, delay: self.test.delay, most: self.most, most_delay: MOST_FRAMES, each: false, own: true }
+    }
+
+    /// The delay, and how many frames were run again for the last one, if there is rollback
+    pub fn lockstep(&self) -> (u64, Option<u64>) {
+        (self.test.delay, (self.test.rollback > 0).then_some(self.back.again))
+    }
+
+    pub fn tune(&mut self, rollback: u64, delay: u64) {
+        (self.test.rollback, self.test.delay) = (rollback.min(self.most), delay.min(MOST_FRAMES));
+        state().rolls_back = self.test.rollback > 0;
+        let rolls_back = self.test.rollback > 0;
+        if let Err(e) = self.others(move |_| state().rolls_back = rolls_back) {
+            eprintln!("rfe: stress test: {e}");
+        }
+        self.forget();
+        while self.held.len() as u64 > self.test.delay {
+            self.held.pop_front();
+        }
     }
 
     /// Which console is shown, and how many there are
@@ -302,7 +369,17 @@ mod tests {
         let mut core = Core::open(&lib, &dirs, options.clone()).unwrap();
         core.load_game(&game).unwrap();
         stress.open(&lib, &dirs, &options, &game).unwrap();
-        stress.begin(&mut core).unwrap();
+        // The user's own save is for none of them, but what they had the last time is.
+        let usual = crate::saves::file(&dirs, &game, None, 0);
+        let own = stress.save_file(&core, &usual, 2);
+        assert!(own != usual && own != stress.save_file(&core, &usual, 0));
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"third").unwrap();
+        stress.begin(&mut core, &usual).unwrap();
+        stress.others(|core| if core.save_ram()[..5] != *b"third" { core.save_ram()[..6].copy_from_slice(b"new on") }).unwrap();
+        stress.store();
+        let start = |n: usize| std::fs::read(stress.save_file(&core, &usual, n)).unwrap()[..6].to_vec();
+        assert!(start(1) == b"new on" && start(3) == b"new on" && start(2)[..5] == *b"third" && !usual.exists());
         for _ in 0..5 {
             stress.frame(&core, Input::default()).unwrap();
         }

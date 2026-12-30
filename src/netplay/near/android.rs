@@ -192,12 +192,11 @@ impl Search for There {
     fn found(&mut self) -> Result<Vec<Place>, String> {
         let may = *self.may.get_or_insert_with(|| wait(&["permit"]).is_ok());
         let seen = if may { ask(&["seek"]) } else { Err(String::new()) };
-        let other = if seen.is_ok() { t!("Join a PC...") } else { t!("Search for a host...") };
         let mut all: Vec<Place> = seen.unwrap_or_default().lines().filter(|n| !n.is_empty())
             .map(|n| Place { name: n.chars().filter(|c| !c.is_control()).collect(), id: network_name(n), hosts: true }).collect();
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all.dedup();
-        all.push(Place { name: other.into(), id: String::new(), hosts: true });
+        all.push(Place { name: t!("Find Nearby Lobby").into(), id: String::new(), hosts: true });
         Ok(all)
     }
 }

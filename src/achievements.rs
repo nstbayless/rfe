@@ -9,7 +9,7 @@ use crate::secrets::Secrets;
 use crate::settings::Settings;
 use crate::video::Layer;
 use ffi::*;
-pub use overlay::{Overlay, Popup};
+pub use overlay::{Lockstep, Overlay, Popup, Speed};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -890,8 +890,8 @@ impl Session {
         (s.num_unlocked_achievements, s.num_core_achievements)
     }
 
-    pub fn show_fps(&mut self, text: Option<String>) {
-        self.overlay.fps(text);
+    pub fn show_fps(&mut self, speed: Option<Speed>) {
+        self.overlay.fps(speed);
     }
 
     pub fn layers(&mut self, size: (u32, u32), beside: u32) -> Vec<Layer> {

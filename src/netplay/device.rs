@@ -14,7 +14,7 @@ pub struct Emulated<'a> {
     pub core: &'a Core,
     /// See `Machine::settles`.
     pub settles: bool,
-    /// If there is one for each player
+    /// If there is one for each client
     pub consoles: Option<&'a Consoles>,
 }
 
@@ -22,6 +22,8 @@ pub struct Emulated<'a> {
 pub fn happen(core: &Core, event: &Event) {
     match event {
         Event::Reset => core.reset(),
+        // See `State::rolls_back`: this is asked for with each state.
+        Event::Tune(rollback, _) => state().rolls_back = *rollback > 0,
         Event::Option(key, value) => state().choose_option(key, Some(value)),
         _ => {}
     }

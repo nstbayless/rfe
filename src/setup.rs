@@ -23,6 +23,8 @@ pub struct PadType {
     pub turns: bool,
     /// As `Setup::system`
     pub system: String,
+    /// The core is melonDS DS, whose own mapping can be chosen as well.
+    pub of_melonds: bool,
 }
 
 /// What the gamepad setup has to know about the game's system.
@@ -195,7 +197,7 @@ fn aimed(buttons: &[(usize, &str)]) -> Vec<(usize, String)> {
 fn pad_type(system: &str, device: u32, name: &str, all: &[(usize, String)], analog: bool) -> PadType {
     let lower = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    let mut t = PadType { device, name: name.into(), drawing: pad(system).0, targets: all.to_vec(), aims: false, turns: false, system: system.into() };
+    let mut t = PadType { device, name: name.into(), drawing: pad(system).0, targets: all.to_vec(), aims: false, turns: false, system: system.into(), of_melonds: false };
     if lower.contains("auto") {
         t.name = mark!("Automatic").into();
     } else if has(&["retropad"]) || name.is_empty() {
@@ -326,6 +328,12 @@ impl Setup {
             types.iter().map(|(device, name)| pad_type(system, *device, name, &buttons, analog)).collect()
         }).collect();
         Setup { system: system.into(), title: title.into(), ports, sockets: sockets_used, taps: Vec::new(), tap: 0, plugs: sockets > 0, in_game: false }
+    }
+
+    /// `core`: its id
+    pub fn with_core(mut self, core: &str) -> Setup {
+        self.ports.iter_mut().flatten().for_each(|t| t.of_melonds = core == "melondsds");
+        self
     }
 
     /// In which ports the core puts paddles for this game, if it is to choose by itself

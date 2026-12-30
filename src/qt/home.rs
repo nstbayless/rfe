@@ -677,6 +677,21 @@ impl Qt {
                         looked = None;
                         continue;
                     }
+                    if what == What::Remove {
+                        self.mode = Mode::Menu;
+                        let title = self.title_of(&entry);
+                        let sure = self.over_home(|qt| qt.agrees(&title, t!("Remove"), t!("Delete the downloaded game. Saves are kept."), t!("Remove")));
+                        self.mode = Mode::Home;
+                        self.forget_presses();
+                        if self.closing {
+                            break None;
+                        }
+                        self.home.iter_mut().for_each(|h| h.show_again());
+                        if !sure {
+                            self.show_game_page(dirs);
+                            continue;
+                        }
+                    }
                     if what == What::Remove || what == What::LaunchOld {
                         match self.do_with_game(dirs, &entry, what) {
                             Ok(Done::Launch) => break Some(entry.path),
@@ -1342,11 +1357,7 @@ impl Qt {
                         }
                         Setting::Username => {
                             let Some((dirs, _)) = disk::state() else { return Some(false) };
-                            let now = identity::own(&dirs).name;
-                            // Nothing entered: the name of the device
-                            if let Some(name) = self.type_in(t!("Username"), "", "", Some(&now)) {
-                                problem = identity::set_name(&dirs, &name).err().unwrap_or_default();
-                            }
+                            problem = self.type_username(&dirs).err().unwrap_or_default();
                             if self.closing {
                                 return None;
                             }
@@ -1360,11 +1371,12 @@ impl Qt {
                             Shown::List(group)
                         }
                         Setting::Stress => {
-                            if self.netplay.is_none() {
-                                self.run_stress();
-                            }
+                            let begun = self.netplay.is_none() && self.run_stress();
                             if self.closing {
                                 return None;
+                            }
+                            if begun {
+                                return Some(false);
                             }
                             Shown::List(group)
                         }

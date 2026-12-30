@@ -49,8 +49,15 @@ impl Pacer {
     }
 
     /// Frames per second the game is really run at.
-    fn speed(&self) -> f64 {
+    pub fn speed(&self) -> f64 {
         self.vsync.map_or(self.fps, |n| self.display_hz / n as f64)
+    }
+
+    /// Leaves out a frame. Returns how long that is.
+    pub fn skip(&mut self) -> Duration {
+        let period = Duration::from_secs_f64(1.0 / self.speed());
+        self.due += period;
+        period
     }
 
     /// Samples per second the core really produces at that speed.
@@ -102,9 +109,108 @@ impl Pacer {
     }
 }
 
+/// For netplay: a frame that takes too long misses its turn on the screen, and with vsync that is never made up for. Each
+/// device loses its own, and all wait for whoever is behind. So the game goes by the clock: when it stays a frame late, one
+/// frame's picture is left out.
+#[derive(Default)]
+pub struct CatchUp {
+    /// When the last frame should have been done
+    due: Option<Instant>,
+    /// How late the last ones were, in frames
+    late: [f64; 3],
+    /// How late it was when a picture was left out, and how many frames ago that is
+    tried: Option<(f64, u32)>,
+    /// So many frames it is not tried again, and so many the next time that it does not help
+    rests: u32,
+    longer: u32,
+}
+
+impl CatchUp {
+    /// If it is later than so many frames, those are given up.
+    const MOST: f64 = 8.0;
+
+    /// A frame is done, but not shown yet. Is its picture to be left out? `speed`: frames a second. `may`: another frame can
+    /// be run right after it.
+    pub fn leaves_out(&mut self, now: Instant, speed: f64, may: bool) -> bool {
+        let period = Duration::from_secs_f64(1.0 / speed.max(1.0));
+        let due = self.due.map_or(now, |d| d + period);
+        let late = now.saturating_duration_since(due).as_secs_f64() / period.as_secs_f64();
+        if late > CatchUp::MOST {
+            (self.due, self.late, self.tried) = (Some(now), [0.0; 3], None);
+            return false;
+        }
+        // Nor is it ever ahead: that would hide the next one that is late.
+        self.due = Some(due.min(now + period));
+        self.late = [self.late[1], self.late[2], late];
+        // One slow frame alone may be made up for by itself, if the screen has some in store.
+        let late = self.late.into_iter().fold(f64::MAX, f64::min);
+        self.rests = self.rests.saturating_sub(1);
+        if let Some((before, ago)) = &mut self.tried {
+            *ago += 1;
+            let helped = late < *before - 0.5;
+            // The time is gained little by little, by not waiting for the screen.
+            if !helped && *ago < 12 || *ago < 4 {
+                return false;
+            }
+            // Without any in store, or if the device is too slow for the game, it does not help.
+            self.longer = if helped { 0 } else { (self.longer * 2).clamp(12, 3600) };
+            (self.rests, self.tried) = (self.longer, None);
+        }
+        let leaves_out = may && self.rests == 0 && late > 0.9;
+        if leaves_out {
+            self.tried = Some((late, 0));
+        }
+        leaves_out
+    }
+
+    /// A frame was left out on purpose.
+    pub fn wait_longer(&mut self, speed: f64) {
+        self.due = self.due.map(|d| d + Duration::from_secs_f64(1.0 / speed.max(1.0)));
+    }
+
+    /// After a pause it begins anew.
+    pub fn rest(&mut self) {
+        (self.due, self.late, self.tried) = (None, [0.0; 3], None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_frames_are_caught_up() {
+        // A screen with 60 Hz that has `store` pictures waiting, and frames that take `work` ms, but one in 40 `slow`
+        let run = |work: f64, slow: f64, store: f64, may: bool| {
+            let begun = Instant::now();
+            let refresh = 1000.0 / 60.0;
+            let (mut catch_up, mut t, mut shown, mut left_out) = (CatchUp::default(), 0.0f64, 0.0f64, 0);
+            for n in 1..=6000 {
+                t += if n % 40 == 0 { slow } else { work };
+                if catch_up.leaves_out(begun + Duration::from_secs_f64(t / 1000.0), 60.0, may) {
+                    left_out += 1;
+                } else {
+                    shown = ((t / refresh).ceil() * refresh).max(shown + refresh);
+                    t = t.max(shown - store * refresh);
+                }
+            }
+            (6_000_000.0 / t, left_out)
+        };
+        for store in [0.0, 1.0] {
+            assert_eq!(run(9.0, 9.0, store, true).1, 0);
+        }
+        // It makes up for one slow frame by itself.
+        assert_eq!(run(9.0, 25.0, 1.0, true).1, 0);
+        let (before, after) = (run(14.0, 50.0, 1.0, false), run(14.0, 50.0, 1.0, true));
+        // Most of what was lost is won back, and few of the 6000 pictures are missing for that. All of this is only reckoned,
+        // so it does not depend on how fast the tests run.
+        assert!(before.1 == 0 && 60.0 - after.0 < (60.0 - before.0) / 3.0 && after.1 < 600, "{before:?} {after:?}");
+        // Where it does not help it is hardly tried: too slow, or nothing in store
+        for (work, slow, store) in [(20.0, 20.0, 1.0), (14.0, 25.0, 0.0)] {
+            let hopeless = run(work, slow, store, true);
+            assert!(hopeless.1 < 20, "{hopeless:?}");
+        }
+    }
 
     #[test]
     fn swap_intervals() {

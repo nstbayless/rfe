@@ -45,17 +45,28 @@ fn turned(option: &CoreOption, now: &str, up: bool) -> String {
     option.values[(at + if up { 1 } else { count - 1 }) % count].0.clone()
 }
 
+/// One more or less, up to the ends. `turn`: None goes up, and round the end
+fn stepped(now: u64, most: u64, turn: Option<bool>) -> u64 {
+    match turn {
+        None => (now + 1) % (most + 1),
+        Some(true) => (now + 1).min(most),
+        Some(false) => now.saturating_sub(1),
+    }
+}
+
 /// A line of a page, before it is shown
 #[derive(Default)]
 pub(super) struct Line {
     pub name: String,
     pub value: String,
     pub note: String,
+    /// Seen, but not to be changed
+    pub fixed: bool,
 }
 
 impl Line {
     pub fn new(name: impl Into<String>, value: impl Into<String>, note: impl Into<String>) -> Line {
-        Line { name: name.into(), value: value.into(), note: note.into() }
+        Line { name: name.into(), value: value.into(), note: note.into(), fixed: false }
     }
 }
 
@@ -222,7 +233,21 @@ impl Qt {
                 (subtitle, turns) = (t!("Settings").into(), true);
                 let note = if game.consoles().is_some() { t!("During this stress test. Not saved") } else { t!("Frames per second during play") };
                 let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note);
-                [fps].into_iter().chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
+                let lockstep = game.tuning().map(|_| Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")));
+                [fps].into_iter().chain(lockstep).chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
+            }
+            Place::Lockstep => {
+                (subtitle, turns) = (t!("Netplay Lockstep").into(), true);
+                text = if game.consoles().is_some() { t!("During this stress test. Not saved") } else { t!("For all clients, until this game ends.") };
+                game.tuning().map_or(Vec::new(), |now| {
+                    let rolls = now.most > 0;
+                    let host = t!("Only the host can change this");
+                    let rollback = if now.each { t!("Only with one console") } else if !rolls { t!("Not supported by this core") } else if !now.own { host } else { t!("Hides delay by predicting input. Needs a fast device.") };
+                    vec![
+                        Line { fixed: !rolls || !now.own, ..Line::new(t!("Rollback frames"), now.rollback.to_string(), rollback) },
+                        Line { fixed: !now.own, ..Line::new(t!("Delay frames"), now.delay.to_string(), if now.own { t!("Input delay for all clients") } else { host }) },
+                    ]
+                })
             }
             Place::Reset | Place::Exit => {
                 let (question, name) = if *place == Place::Reset { (t!("Reset the game?"), t!("Reset")) } else { (t!("Exit the game?"), t!("Exit Game")) };
@@ -230,7 +255,7 @@ impl Qt {
                 vec![Line::new(t!("Cancel"), "", ""), Line::new(name, "", "")]
             }
             Place::Alone => {
-                (subtitle, text) = (t!("Netplay").into(), t!("All other players left."));
+                (subtitle, text) = (t!("Netplay").into(), t!("All other clients left."));
                 vec![Line::new(t!("OK"), "", "")]
             }
             // Has pages of its own
@@ -246,7 +271,7 @@ impl Qt {
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), fixed: l.fixed, still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
             menu.point_at(line.min(lines.len().saturating_sub(1)));
         }
@@ -351,11 +376,20 @@ impl Qt {
                 self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
-                match line.checked_sub(1) {
-                    None => game.show_fps(!game.shows_fps())?,
+                let lockstep = game.tuning().is_some() as usize;
+                match line.checked_sub(1 + lockstep) {
+                    None if line == 0 => game.show_fps(!game.shows_fps())?,
+                    None => return Ok(if turn.is_none() { Step::Show(Place::Lockstep, 0) } else { Step::Show(Place::Settings, line) }),
                     Some(n) => self.ra_settings().get(n).map(|l| l.what).map_or(Ok(()), |what| self.change_ra(what))?,
                 }
                 Step::Show(Place::Settings, line)
+            }
+            Place::Lockstep => {
+                if let Some(now) = game.tuning().filter(|n| n.own) {
+                    let (rollback, delay) = if line == 0 { (stepped(now.rollback, now.most, turn), now.delay) } else { (now.rollback, stepped(now.delay, now.most_delay, turn)) };
+                    game.tune(rollback, delay);
+                }
+                Step::Show(Place::Lockstep, line)
             }
             Place::Achievements | Place::Manual | Place::Alone => Step::Show(Place::Main, 0),
             Place::Reset if line == 1 => Step::Leave(After::Reset),
@@ -384,6 +418,7 @@ impl Qt {
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
+            Place::Lockstep => Step::Show(Place::Settings, 1),
             Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
         }
     }
@@ -395,6 +430,7 @@ impl Qt {
         self.backdrop(false);
         self.show_place(game, &place, 0, "");
         let mut previewed = Instant::now();
+        let mut tuning = game.tuning();
         loop {
             if place == Place::Achievements {
                 self.show_achievements(game);
@@ -438,6 +474,14 @@ impl Qt {
             if std::mem::take(&mut self.guide) {
                 return Choice::Picked(After::Resume);
             }
+            // The host has changed it, or is gone.
+            let now = game.tuning();
+            if tuning != now && place == Place::Lockstep {
+                let line = self.menu.as_ref().map_or(0, Menu::selected);
+                place = if now.is_some() { place } else { Place::Settings };
+                self.show_place(game, &place, line, "");
+            }
+            tuning = now;
             let beside = matches!(place, Place::Shaders(_));
             // Also of a game that others go on with
             let every = if beside { Some(PREVIEW) } else { crate::netplay::play::goes_on().then_some(GOING) };

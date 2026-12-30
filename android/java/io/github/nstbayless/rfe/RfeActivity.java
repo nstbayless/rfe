@@ -74,6 +74,11 @@ public abstract class RfeActivity extends SDLActivity {
             Log.e("rfe", "cannot set the environment", e);
         }
         super.onCreate(saved);
+        // Android's keyboard covers the lower part of the window, which stays as it is.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        // No green frame round the window when keys are used
+        if (getContentView() != null)
+            mSurface.setDefaultFocusHighlightEnabled(false);
         turn();
         getSystemService(DisplayManager.class).registerDisplayListener(displays, new Handler(Looper.getMainLooper()));
     }
@@ -102,11 +107,15 @@ public abstract class RfeActivity extends SDLActivity {
         return super.dispatchKeyEvent(event);
     }
 
+    /** Is there a real keyboard with letters? */
+    public boolean hasKeyboard() {
+        Configuration now = getResources().getConfiguration();
+        return now.keyboard == Configuration.KEYBOARD_QWERTY && now.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
+    }
+
     /** Is there anything to put buttons on, and no keyboard with letters to play with instead? */
     public boolean wantsTouchpad() {
-        Configuration now = getResources().getConfiguration();
-        boolean keyboard = now.keyboard == Configuration.KEYBOARD_QWERTY && now.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES;
-        return !keyboard && getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+        return !hasKeyboard() && getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
     }
 
     /** A game is shown that is larger on a wide screen. */

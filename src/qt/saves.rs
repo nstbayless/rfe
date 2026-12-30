@@ -171,7 +171,7 @@ impl Qt {
     }
 
     /// The hand is at "Cancel" first.
-    fn agrees(&mut self, title: &str, subtitle: &str, text: &str, yes: &str) -> bool {
+    pub(super) fn agrees(&mut self, title: &str, subtitle: &str, text: &str, yes: &str) -> bool {
         let items = [t!("Cancel"), yes].map(|name| Item { name, ..Default::default() }).into();
         self.choose_line(&Page { title, subtitle, text, items, ..Default::default() }, 0) == Some(1)
     }

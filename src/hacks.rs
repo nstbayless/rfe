@@ -488,8 +488,18 @@ pub fn moved(all: &mut Vec<Hack>, from: usize, to: usize) -> usize {
 }
 
 pub fn save(settings: &Settings, system: &str, rom: &Path, hacks: &[Hack]) -> Result<(), String> {
-    let list = hacks.iter().map(|h| json!({"file": h.id, "on": h.on})).collect();
-    settings.set_list_of_game(&game_key(system, rom), HACKS, list)
+    let key = game_key(system, rom);
+    let mut list: Vec<(String, bool)> = hacks.iter().map(|h| (h.id.clone(), h.on)).collect();
+    // Those that are not known now, as their server was not asked, keep their places.
+    let mut last: Option<String> = None;
+    for (id, _) in chosen(settings, &key) {
+        if !list.iter().any(|l| l.0 == id) {
+            let at = last.and_then(|last| list.iter().position(|l| l.0 == last)).map_or(0, |i| i + 1);
+            list.insert(at, (id.clone(), false));
+        }
+        last = Some(id);
+    }
+    settings.set_list_of_game(&key, HACKS, list.into_iter().map(|(id, on)| json!({"file": id, "on": on})).collect())
 }
 
 /// "2/3 applied", or nothing if there are none
@@ -865,6 +875,27 @@ pub mod tests {
             z.write_all(data).unwrap();
         }
         z.finish().unwrap().into_inner()
+    }
+
+    /// While its server was not asked, the hacks there are not known.
+    #[test]
+    fn order_without_the_server() {
+        let root = root("hack-order");
+        let (dirs, rom) = (dirs(&root), PathBuf::from("ftp://a/b/G.nes"));
+        create_dir_all(folder(&dirs, &rom)).unwrap();
+        write(folder(&dirs, &rom).join("own.ips"), b"PATCHEOF").unwrap();
+        let settings = Settings::new(dirs.settings.clone());
+        let there: Vec<There> = ["G/a.ips", "G/z.ips"].map(|id| (id.to_string(), format!("/b/{id}"), None)).into();
+        let names = |hacks: &[Hack]| hacks.iter().map(|h| h.name().to_string() + if h.on { "+" } else { "" }).collect::<Vec<_>>().join(" ");
+        let mut hacks = all(&settings, &dirs, "nes", &rom, &there);
+        hacks.sort_by_key(|h| ["z.ips", "own.ips", "a.ips"].iter().position(|n| *n == h.name()));
+        save(&settings, "nes", &rom, &hacks).unwrap();
+        let mut here = all(&settings, &dirs, "nes", &rom, &[]);
+        assert_eq!(names(&here), "own.ips");
+        switch(&mut here, 0, true);
+        save(&settings, "nes", &rom, &here).unwrap();
+        assert_eq!(names(&all(&settings, &dirs, "nes", &rom, &there)), "z.ips own.ips+ a.ips");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

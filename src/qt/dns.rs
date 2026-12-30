@@ -117,7 +117,7 @@ impl Qt {
         }
     }
 
-    fn pick_or_alt(&mut self, page: &Shown, at: usize) -> Option<(usize, How)> {
+    pub(super) fn pick_or_alt(&mut self, page: &Shown, at: usize) -> Option<(usize, How)> {
         self.answers.clear();
         self.show_netplay(page, at);
         loop {
@@ -142,7 +142,7 @@ impl Qt {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum How {
+pub(super) enum How {
     Chosen,
     /// Left (false) or right
     Turned(bool),

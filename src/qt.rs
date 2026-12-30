@@ -89,6 +89,7 @@ extern "C" {
     fn rfq_menu_show(rgba: *const u8, width: u32, height: u32);
     fn rfq_menu_held() -> c_int;
     fn rfq_menu_alt() -> bool;
+    fn rfq_menu_types(types: bool) -> bool;
     fn rfq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool;
     fn rfq_menu_close(title: *const c_char);
     fn rfq_select(line: c_int);
@@ -667,6 +668,9 @@ impl Qt {
         let mut typed = false;
         actions.extend(self.scroll_text());
         let scrolling = self.menu.as_ref().is_some_and(Menu::has_long_text) && self.mode == Mode::Menu;
+        // On a page to type on, a real keyboard only types: its arrows do not move the hand, and its Enter is always "done".
+        let types = self.mode == Mode::Menu && self.menu.as_ref().is_some_and(Menu::is_typing);
+        let types = unsafe { rfq_menu_types(types) } && types;
         while unsafe { rfq_menu_input(&mut what, &mut x, &mut y) } {
             // The mouse's wheel, and Alt with an arrow
             if what == 11 {
@@ -676,12 +680,19 @@ impl Qt {
             if scrolling && (0..2).contains(&what) && (unsafe { rfq_menu_alt() } || self.menu.as_ref().is_some_and(Menu::is_only_text)) {
                 continue;
             }
+            if types && matches!(what, 0..=3 | 12 | 13) {
+                continue;
+            }
             actions.push([
                 Action::Up, Action::Down, Action::Left, Action::Right, Action::Accept, Action::Back, Action::Hover(x, y), Action::Click(x, y),
                 Action::Type(char::from_u32(x as u32).unwrap_or('\0')), Action::Erase, Action::Release,
                 // That was the wheel.
                 Action::Release, Action::PageUp, Action::PageDown,
             ][what as usize]);
+            if types && what == 4 {
+                actions.pop();
+                actions.push(Action::Done);
+            }
             // Keys, but not the mouse
             if !matches!(what, 6 | 7 | 10) && self.pads.is_quiet(KEYBOARD) {
                 actions.pop();
@@ -706,6 +717,12 @@ impl Qt {
         }
         menu.set_prompts(prompts(model));
         menu.hold_shift(self.pads.hosts().iter().any(|h| shift(h.model).is_some_and(|s| self.pads.is_down(h.id, s))));
+        menu.set_typist(types && model.kind == Kind::Keyboard);
+        #[cfg(target_os = "android")]
+        if menu.is_typing() && self.mode == Mode::Menu && actions.contains(&Action::Alt) {
+            actions.retain(|a| *a != Action::Alt);
+            crate::android::toggle_board();
+        }
         if self.mode != Mode::Menu {
             self.actions.extend(actions);
         } else {
@@ -919,11 +936,6 @@ type Devices = Choice<Plugged>;
 /// So soon the key for going back has to be pressed again, where it takes more than one press.
 const TWICE: Duration = Duration::from_secs(2);
 
-/// Is this netplay with several consoles? Then one is chosen before the slots at it.
-fn has_consoles() -> bool {
-    seats::with(|t| !t.shares()).unwrap_or(false)
-}
-
 /// See `Qt::agree`.
 #[derive(Default)]
 struct Agreed {
@@ -1003,12 +1015,8 @@ impl Qt {
             _ if lobby.testing => String::new(),
             (true, true) => t!("Press any button to join. {back}: back to the game.", back),
             (true, false) => t!("Press any button to join. Hold {back}: back to the game.", back),
-            _ if lobby.holds_out => match (has_consoles(), keyboard) {
-                (true, true) => t!("Press any button to join. Press {back} twice to select a console.", back),
-                (true, false) => t!("Press any button to join. Hold {back} to select a console.", back),
-                (false, true) => t!("Press any button to join. Press {back} twice to leave.", back),
-                (false, false) => t!("Press any button to join. Hold {back} to leave.", back),
-            },
+            _ if lobby.holds_out && keyboard => t!("Press any button to join. Press {back} twice to leave.", back),
+            _ if lobby.holds_out => t!("Press any button to join. Hold {back} to leave.", back),
             // Where there is nothing to go back to, it is the end.
             (false, _) => match (!hold, self.from_home) {
                 (true, true) => t!("Press any button to join. Press {back} to go back.", back),
@@ -1045,14 +1053,7 @@ impl Qt {
     }
 
     /// Big picture mode's: everyone goes through the steps with their own gamepad. None: to another console
-    fn run_lobby(&mut self, lobby: &mut Lobby) -> Option<Devices> {
-        let mut up = false;
-        let choice = self.run_slots(lobby, &mut up);
-        (!up).then_some(choice)
-    }
-
-    /// `up`: set if another console is wanted
-    fn run_slots(&mut self, lobby: &mut Lobby, up: &mut bool) -> Devices {
+    fn run_lobby(&mut self, lobby: &mut Lobby) -> Devices {
         let (seats, types) = (lobby.seats.clone(), lobby.types.clone());
         // As it was, except for those who are gone
         let back_to_game = |lobby: &mut Lobby, hosts: &[Host]| {
@@ -1171,10 +1172,9 @@ impl Qt {
                     if lobby.setup.in_game {
                         return back_to_game(lobby, &hosts);
                     }
-                    if lobby.holds_out && once.replace(Instant::now()).is_none_or(|o| o.elapsed() > TWICE) || agreed.counting && has_consoles() {
+                    if lobby.holds_out && once.replace(Instant::now()).is_none_or(|o| o.elapsed() > TWICE) {
                         continue;
                     }
-                    *up = has_consoles();
                     return Choice::Quit;
                 }
                 presses.push((Host::keyboard(), press));
@@ -1202,13 +1202,6 @@ impl Qt {
                 if lobby.setup.in_game {
                     return back_to_game(lobby, &hosts);
                 }
-                if agreed.counting && has_consoles() {
-                    // It is too late for another one.
-                    left.extend(leaving.drain(..).map(|l| l.0));
-                    show = true;
-                    continue;
-                }
-                *up = has_consoles();
                 return Choice::Quit;
             }
             for seat in lobby.seats.iter().filter(|s| s.step == Step::Mapping && s.edit.is_none()) {
@@ -1301,7 +1294,8 @@ impl Qt {
     fn show_others(&self, done: bool) {
         let lines = seats::with(|t| t.others().iter().map(|o| {
             let ports = o.taken.ports.iter().map(|p| t!("Player {n}", n = p.0 + 1)).collect::<Vec<_>>().join(", ");
-            let ports = if t.shares() { ports } else { t.places().iter().position(|p| Some(p.owner) == o.taken.console).map_or(String::new(), |n| t!("Console {n}", n = n + 1)) };
+            // Those at a console of their own are all the first there.
+            let ports = if t.shares() { ports } else { String::new() };
             let what = [Some(ports).filter(|p| !p.is_empty()), o.taken.ready.then(|| t!("ready").to_string())].into_iter().flatten().collect::<Vec<_>>().join(", ");
             if what.is_empty() { o.name.clone() } else { format!("{}: {what}", o.name) }
         }).collect::<Vec<_>>().join("\n")).unwrap_or_default();
@@ -1314,8 +1308,7 @@ impl Qt {
     }
 
     /// The desktop window's: a table of the gamepads, whose rows light up when they are used.
-    /// None: to another console
-    fn run_table(&mut self, lobby: &mut Lobby) -> Option<Devices> {
+    fn run_table(&mut self, lobby: &mut Lobby) -> Devices {
         let mut known: Vec<Host> = lobby.seats.iter().map(|s| s.host.clone()).collect();
         // The keyboard plays until a gamepad comes.
         let mut stand_in = !lobby.setup.in_game;
@@ -1333,20 +1326,20 @@ impl Qt {
         loop {
             let agreed = Qt::agree(lobby, done);
             if agreed.over {
-                return Some(Choice::Picked(lobby.plugged()));
+                return Choice::Picked(lobby.plugged());
             }
             if agreed.called_off {
-                return Some(Choice::Quit);
+                return Choice::Quit;
             }
             if agreed.show {
                 self.show_others(done);
             }
             let events = self.poll();
             if events.quit {
-                return Some(Choice::Quit);
+                return Choice::Quit;
             }
             if let Some(path) = events.open {
-                return Some(Choice::Open(path));
+                return Choice::Open(path);
             }
             let hosts = self.pads.hosts();
             let mut show = agreed.show;
@@ -1387,13 +1380,8 @@ impl Qt {
                         done = !done || agreed.counting;
                         self.show_others(done);
                     }
-                    (0, ..) => return Some(Choice::Picked(lobby.plugged())),
-                    (1, ..) if has_consoles() => {
-                        if !agreed.counting {
-                            return None;
-                        }
-                    }
-                    (1, ..) => return Some(Choice::Quit),
+                    (0, ..) => return Choice::Picked(lobby.plugged()),
+                    (1, ..) => return Choice::Quit,
                     // They said that they are ready.
                     (2 | 3 | 4 | 5 | 7, ..) if done => {}
                     (2, Some(host), _) => {
@@ -1404,7 +1392,7 @@ impl Qt {
                     (4, _, Some(at)) => lobby.seats[at].mapping = (value as usize).min(lobby.seats[at].mappings.len() - 1),
                     (5, Some(host), Some(_)) => {
                         if let Some(choice) = self.customize(lobby, host.id) {
-                            return Some(choice);
+                            return choice;
                         }
                         self.open_table(&lobby.setup);
                         break;
@@ -1664,20 +1652,7 @@ impl Ui for Qt {
         }
         (self.mode, self.over_game) = (Mode::Pads, true);
         lobby.holds_out = seats::with(|_| ()).is_some();
-        let choice = loop {
-            if has_consoles() {
-                self.mode = Mode::Menu;
-                let left = self.choose_console();
-                self.mode = Mode::Pads;
-                if let Some(choice) = left {
-                    break choice;
-                }
-            }
-            let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
-            if let Some(choice) = choice {
-                break choice;
-            }
-        };
+        let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
         lobby.holds_out = false;
         unsafe {
             rfq_capture_key(false);

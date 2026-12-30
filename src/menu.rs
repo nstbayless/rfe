@@ -15,6 +15,7 @@ use blitz_dom::{qual_name, DocumentConfig, FontContext, LocalName, NodeId, QualN
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -199,6 +200,8 @@ pub struct Page<'a> {
     /// So many of them are not part of the list, but do something with it. They are above it, and stay
     /// there when it scrolls. Only with one column
     pub actions: usize,
+    /// The same for the last ones, which are below it
+    pub below: usize,
     /// Percent; shown instead of a list.
     pub progress: Option<f64>,
     /// It can go on in the background, which is what Back does then, called this. Alt cancels it: `Answer::Alt`.
@@ -235,10 +238,19 @@ pub struct Page<'a> {
     pub movable: bool,
     /// What Alt does on a page with a list: `Answer::Alt`
     pub alt: Option<&'a str>,
-    /// The button for going back does so only when it is held: `Menu::hold` shows for how long.
-    pub held_back: Option<Glyph>,
     /// Who takes part in netplay, with their colours and how they are: boxes above the list
     pub players: Vec<(String, [u8; 3], String)>,
+    /// Beside the players, on a page without a list
+    pub cover: Option<&'a std::path::Path>,
+    /// Going back once does nothing. What is done instead, if it is held: see `Menu::hold`
+    pub leaves: Option<Leaves<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leaves<'a> {
+    Held(&'a str),
+    /// A key, or Android's Back: these are not held, but pressed twice.
+    Twice(&'a str),
 }
 
 impl Page<'_> {
@@ -364,6 +376,9 @@ pub enum Action {
     Erase,
 }
 
+/// Does the system have a keyboard for the screen, which Alt opens?
+pub const HAS_BOARD: bool = cfg!(target_os = "android");
+
 const KEYS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_./"];
 /// The same places, for all else that a password or an address may have
 const SYMBOLS: [&str; 4] = [":/~.-_@#%&", "!?+=*$^|\\ ", "()[]{}<>\"'", ",;`\u{e4}\u{f6}\u{fc}\u{df}\u{e9}\u{e8}\u{f1}"];
@@ -377,7 +392,7 @@ struct Keyboard {
     /// A gamepad's button for that is held.
     held: bool,
     symbols: bool,
-    /// The last thing used was a real keyboard, so its Enter means "done", not the selected key.
+    /// The last thing used was a keyboard, so its Enter means "done", not the selected key: see also `Menu::typist`.
     typing: bool,
 }
 
@@ -418,9 +433,19 @@ pub struct Menu {
     headings: Vec<(NodeId, (usize, usize))>,
     /// On a page with `aside`: the picture beside the list for each line, and the text
     asides: Vec<(Option<PathBuf>, String)>,
+    /// See `Page::leaves`.
+    leaves: bool,
+    /// What `hold` was last told
+    ring: f64,
     keyboard: Option<Keyboard>,
+    /// The user has a real keyboard in front of them, which does not move the hand among the letters.
+    typist: bool,
     /// How many of the lines are above the list
     actions: usize,
+    /// How many are below it
+    below: usize,
+    /// How much larger the page is than others
+    zoom: f32,
     columns: usize,
     turns: bool,
     volumes: bool,
@@ -580,13 +605,22 @@ fn badge(buttons: &[&str], what: &str) -> String {
     format!(r#"<span class="mako-badge" id="{id}-badge">{buttons}<span id="{id}-what">{what}</span></span>"#)
 }
 
+fn way_back(p: &Page, back: &str) -> String {
+    match p.leaves {
+        None => badge(&["back"], back),
+        Some(Leaves::Twice(what)) => badge(&["back"], what),
+        Some(Leaves::Held(what)) => format!(r#"<span class="mako-badge" id="back-badge"><span class="hold" id="hold" style="background: {}"><span class="hole"></span><span id="back" class="framed">-</span></span> {what}</span>"#, ring(0.0)),
+    }
+}
+
 /// Somebody who takes part in netplay, and how they are
 pub fn player_box(name: &str, [r, g, b]: [u8; 3], state: &str) -> String {
     let state = if state.is_empty() { String::new() } else { format!(r#" <span class="state">{}</span>"#, escape(state)) };
     format!(r#"<div class="player" style="border-color: rgb({r}, {g}, {b})">{}{state}</div>"#, escape(name))
 }
 
-fn markup(p: &Page) -> String {
+/// `scale`: the font is to be sharp with that.
+fn markup(p: &Page, scale: Option<f32>) -> String {
     let (title, subtitle, text, problem) = (escape(p.title), escape(p.subtitle), escape(p.text), escape(p.problem));
     let mut out = String::new();
     if let Some(done) = p.progress {
@@ -599,6 +633,10 @@ fn markup(p: &Page) -> String {
             out += &format!(r#"<div class="mako-separator" data-orientation="horizontal"></div><div class="rows" id="text-box"><div class="roll" id="text">{text}</div><div class="bar" id="text-bar" style="display: none"></div><div class="thumb" id="text-thumb" style="display: none"></div></div>"#);
         }
         out += "</div>";
+    }
+    let beside = p.cover.filter(|_| p.items.is_empty() && !p.keyboard);
+    if beside.is_some() {
+        out += r#"<div class="two"><div class="left">"#;
     }
     if !p.players.is_empty() {
         out += &format!(r#"<div class="players">{}</div>"#, p.players.iter().map(|(name, colour, state)| player_box(name, *colour, state)).collect::<String>());
@@ -618,7 +656,7 @@ fn markup(p: &Page) -> String {
         for key in SPECIAL {
             out += &format!(r#"<div class="mako-list-item"><span id="{key}">{}</span></div>"#, crate::text::of(key));
         }
-        out += &format!("</div></div><footer>{}{}{}{}{}</footer>", badge(&["accept"], t!("press")), badge(&["shift"], t!("shift")), badge(&["erase"], t!("delete")), badge(&["done-button"], t!("done")), badge(&["back"], t!("cancel")));
+        out += &format!("</div></div><footer>{}{}{}{}{}{}</footer>", badge(&["accept"], t!("press")), badge(&["shift"], t!("shift")), badge(&["erase"], t!("delete")), if HAS_BOARD { badge(&["alt"], t!("keyboard")) } else { String::new() }, badge(&["done-button"], t!("done")), badge(&["back"], t!("cancel")));
     } else if !p.items.is_empty() {
         if !p.shares.is_empty() {
             let all = p.shares.iter().sum::<f64>().max(1e-9);
@@ -640,8 +678,11 @@ fn markup(p: &Page) -> String {
             0 | 1 => format!(r#"<div class="mako-window">{start}"#),
             n => format!(r#"<div class="mako-window"><div class="mako-list mako-list--grid" style="--mako-cols: {n}">"#),
         };
+        let bar = if scrolls { r#"<div class="bar"></div><div class="thumb" id="thumb"></div></div>"# } else { "" };
         for (i, item) in p.items.iter().enumerate() {
-            if i > 0 && i == p.actions {
+            if p.below > 0 && i == p.items.len() - p.below {
+                out += &format!(r#"</div>{bar}<div class="mako-separator" data-orientation="horizontal"></div><div class="mako-list actions below">"#);
+            } else if i > 0 && i == p.actions {
                 out += r#"</div><div class="mako-separator" data-orientation="horizontal"></div>"#;
                 out += start;
             }
@@ -670,8 +711,8 @@ fn markup(p: &Page) -> String {
             out += &format!(r#"<div class="mako-list-item"{grey}>{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
         }
         out += "</div>";
-        if scrolls {
-            out += r#"<div class="bar"></div><div class="thumb" id="thumb"></div></div>"#;
+        if p.below == 0 {
+            out += bar;
         }
         out += "</div>";
         if p.aside {
@@ -683,10 +724,7 @@ fn markup(p: &Page) -> String {
         let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
         let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["erase"], t!("delete"))) } else { String::new() };
         let alt = p.alt.or(p.movable.then(|| t!("move"))).map(|what| badge(&["alt"], what)).unwrap_or_default();
-        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), match &p.held_back {
-            Some(what) => format!(r#"<span class="mako-badge">{} {}</span>"#, held_glyph(what), t!("back")),
-            None => badge(&["back"], t!("back")),
-        });
+        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), way_back(p, t!("back")));
     } else {
         let (alt, back) = match p.background {
             Some(what) => (badge(&["alt"], t!("cancel")), what),
@@ -698,13 +736,16 @@ fn markup(p: &Page) -> String {
         }
         let not_now = p.not_now.map(|why| format!(r#"<span class="not-now">{}</span>"#, escape(why))).unwrap_or_default();
         let now = p.now.map_or(not_now, |what| badge(&["accept"], what));
-        out += &format!("<footer>{now}{alt}{}</footer>", badge(&["back"], back));
+        out += &format!("<footer>{now}{alt}{}</footer>", way_back(p, back));
+        if let Some(cover) = beside {
+            out += &format!(r#"</div><div class="right"><div class="mako-window"><img id="aside" class="cover" src="{}"></div></div></div>"#, picture_address(cover));
+        }
     }
     if !text.is_empty() {
         out = out.replace("<footer>", &format!(r#"<footer><span id="scrolls" style="display: none"><span class="mako-badge"><span id="scroll" class="framed">-</span><span id="scroll-with-badge"> <span id="scroll-with" class="framed">-</span></span> {}</span></span>"#, t!("scroll")));
     }
     let class = if p.beside { "beside" } else if p.mono { "mono" } else if p.pictures { "pictures" } else { "" };
-    document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent")
+    document(&format!(r#"<main class="{class}">{out}</main>"#), "background: transparent", scale)
 }
 
 /// How many of something are on
@@ -712,10 +753,23 @@ pub fn count(n: usize) -> String {
     format!(r#"<span class="count">{n}</span>"#)
 }
 
-fn document(body: &str, style: &str) -> String {
+/// `scale`: the font is to be sharp with that.
+fn document(body: &str, style: &str, scale: Option<f32>) -> String {
+    // Of the last ones: working them out takes a moment, and there are few.
+    thread_local!(static SHARP: RefCell<Vec<(u32, String, String)>> = const { RefCell::new(Vec::new()) });
+    let sheets = (include_str!("../assets/materia-ui/mako.css"), include_str!("menu.css"));
+    let sheets = scale.map_or_else(|| (sheets.0.to_string(), sheets.1.to_string()), |scale| SHARP.with_borrow_mut(|all| {
+        if let Some((_, mako, own)) = all.iter().find(|a| a.0 == scale.to_bits()) {
+            return (mako.clone(), own.clone());
+        }
+        let (mako, own) = (sharpened_all(sheets.0, scale), sharpened_all(sheets.1, scale));
+        all.truncate(7);
+        all.insert(0, (scale.to_bits(), mako.clone(), own.clone()));
+        (mako, own)
+    }));
     format!(
-        r#"<!doctype html><html><head><style>{}</style><style>{}</style><style>{}</style></head><body class="mako-root" style="{style}">{body}</body></html>"#,
-        include_str!("../assets/materia-ui/mako.css"), include_str!("menu.css"), look::now().css(),
+        r#"<!doctype html><html><head><style>{}</style><style>{}</style><style>{}</style></head><body class="mako-root{}" style="{style}">{body}</body></html>"#,
+        sheets.0, sheets.1, look::now().css(), if is_small() { " near" } else { "" },
     )
 }
 
@@ -962,7 +1016,7 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
     if let Some(waiting) = &page.waiting {
         large += &format!(r#"<div class="waiting"><span class="mako-window">{}</span></div>"#, escape(waiting));
     }
-    document(&format!(r#"<div class="pads">{out}{large}<div class="help">{}</div></div>"#, page.help), "background: transparent")
+    document(&format!(r#"<div class="pads">{out}{large}<div class="help">{}</div></div>"#, page.help), "background: transparent", is_small().then(|| scale(size)))
 }
 
 /// A picture, RGBA, blurred and with half of its colour. The blur is as wide on any screen.
@@ -1049,8 +1103,77 @@ pub fn scale(size: (u32, u32)) -> f32 {
     (unit(size) as f32 / 800.0).clamp(0.5, 5.0)
 }
 
-fn viewport(size: (u32, u32)) -> Viewport {
-    Viewport::new(size.0, size.1, scale(size), ColorScheme::Dark)
+fn viewport(size: (u32, u32), zoom: f32) -> Viewport {
+    Viewport::new(size.0, size.1, scale(size) * zoom, ColorScheme::Dark)
+}
+
+/// Is the screen one that is held in the hand? What is large enough on a television is tiny there.
+pub fn is_small() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SMALL.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        return crate::android::is_small();
+        #[cfg(not(target_os = "android"))]
+        return cfg!(feature = "fake-pads") && std::env::var_os("RFE_SMALL").is_some();
+    })
+}
+
+/// The font is made of squares, this many for its size. Its edges are sharp if one takes whole pixels of the screen,
+/// which matters where these are few.
+const SQUARES: f32 = 16.0;
+/// The size of the font on the pages, in the style sheet's pixels
+const FONT: f32 = 32.0;
+
+/// How much larger the pages may be on a small screen, the most first: those with which the font is sharp
+fn zooms(scale: f32) -> impl Iterator<Item = f32> {
+    (1..=(1.7 * scale * FONT / SQUARES) as u32).rev().map(move |n| n as f32 * SQUARES / FONT / scale).filter(|z| *z > 1.0)
+}
+
+/// The nearest size of the font, in the style sheet's pixels, that is sharp on a small screen
+pub fn sharp(size: f32, scale: f32) -> f32 {
+    if is_small() { sharpened(size, scale) } else { size }
+}
+
+fn sharpened(size: f32, scale: f32) -> f32 {
+    (size * scale / SQUARES).round().max(1.0) * SQUARES / scale
+}
+
+/// A style sheet with such sizes, and whole pixels of the screen between letters, an even number so that
+/// what is in the middle does not begin between two
+fn sharpened_all(css: &str, scale: f32) -> String {
+    const WHAT: &str = "font-size: ";
+    const SPACE: &str = "letter-spacing: ";
+    css.split_inclusive('\n').map(|line| {
+        // These are other fonts.
+        if line.contains("monospace; font-size") {
+            return line.to_string();
+        }
+        let mut parts = line.split(WHAT);
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            out += WHAT;
+            match part.split_once("px").and_then(|(size, rest)| Some((size.parse::<f32>().ok()?, rest))) {
+                Some((size, rest)) => out += &format!("{:.4}px{rest}", sharpened(size, scale)),
+                None => out += part,
+            }
+        }
+        let Some((before, (space, after))) = out.split_once(SPACE).and_then(|(b, a)| Some((b, a.split_once("px")?))) else { return out };
+        match space.parse::<f32>() {
+            Ok(space) => format!("{before}{SPACE}{:.4}px{after}", (space * scale / 2.0).round() * 2.0 / scale),
+            Err(_) => out,
+        }
+    }).collect()
+}
+
+/// How much larger the words of the main screen are: the names of the games are sharp then.
+pub fn closer(size: (u32, u32)) -> f64 {
+    const NAME: f32 = 21.0;
+    if is_small() { closer_by(scale(size), NAME) as f64 } else { 1.0 }
+}
+
+fn closer_by(scale: f32, name: f32) -> f32 {
+    let least = SQUARES / name / scale;
+    (1..).map(|n| n as f32 * least).find(|c| *c >= 1.1).unwrap_or(1.0)
 }
 
 /// So many buttons at most are labelled at a time, in the gamepad setup.
@@ -1073,7 +1196,7 @@ pub struct Artist {
 
 impl Artist {
     pub fn draw(&mut self, body: &str, size: (u32, u32), scale: f32) -> Sprite {
-        let mut doc = open(&document(body, "background: transparent"), &self.fonts, size);
+        let mut doc = open(&document(body, "background: transparent", is_small().then_some(scale)), &self.fonts, size);
         doc.set_viewport(Viewport::new(size.0, size.1, scale, ColorScheme::Dark));
         doc.resolve(0.0);
         // Pictures that this has asked for are only put in by the next one.
@@ -1086,7 +1209,7 @@ impl Artist {
 
 fn open(html: &str, fonts: &FontContext, size: (u32, u32)) -> HtmlDocument {
     HtmlDocument::from_html(html, DocumentConfig {
-        viewport: Some(viewport(size)), base_url: Some("rfe://materia-ui/".into()), net_provider: Some(Arc::new(Assets)),
+        viewport: Some(viewport(size, 1.0)), base_url: Some("rfe://materia-ui/".into()), net_provider: Some(Arc::new(Assets)),
         font_ctx: Some(fonts.clone()), ..Default::default()
     })
 }
@@ -1101,7 +1224,7 @@ impl Menu {
         let (fonts, size) = (FontContext::default(), (1, 1));
         Menu {
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, columns: 1, actions: 0, turns: false, volumes: false, toast: None, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1118,7 +1241,7 @@ impl Menu {
     fn lay_out_pads(&mut self, page: PadsPage) {
         self.doc = open(&pads_markup(&page, self.size, &mut self.rolls), &self.fonts, self.size);
         self.pads = Some(page);
-        (self.keyboard, self.drawn) = (None, None);
+        (self.keyboard, self.drawn, self.zoom) = (None, None, 1.0);
         self.lines.clear();
     }
 
@@ -1132,6 +1255,11 @@ impl Menu {
     /// How much of the time is over for which the button in `held_glyph` is to be held. `by`: in the
     /// windows of testing, where everyone has one; someone who does not play fills all of them.
     pub fn hold(&mut self, part: f64, by: u32) {
+        // A page that is not held is not to be drawn anew each time.
+        if part <= 0.0 && std::mem::replace(&mut self.ring, part) <= 0.0 {
+            return;
+        }
+        self.ring = part;
         let testing: Vec<u32> = self.pads.iter().flat_map(|p| p.stage.cells.iter().zip(&p.players)).filter(|c| c.1.testing.is_some()).map(|c| c.0.host.id).collect();
         let ids = if testing.is_empty() {
             vec!["hold".to_string()]
@@ -1156,7 +1284,7 @@ impl Menu {
         if self.pads.as_mut().is_some_and(|p| p.stage.light(pressed)) {
             self.drawn = None;
             let labels: Vec<_> = self.pads.iter().flat_map(|p| p.stage.labels(self.size)).map(|(at, text, colour)| (at, text.to_string(), colour)).collect();
-            let scale = viewport(self.size).scale_f64();
+            let scale = self.view(self.size).scale_f64();
             for i in 0..LIT {
                 let id = format!("lit{i}");
                 let label = labels.get(i);
@@ -1226,6 +1354,15 @@ impl Menu {
         self.select(line);
     }
 
+    pub fn pointed(&self) -> usize {
+        self.selected
+    }
+
+    /// Is a line being moved?
+    pub fn is_moving(&self) -> bool {
+        self.held || self.dragged.is_some()
+    }
+
     /// The one with this number in `look::SOUNDS`, to hear how loud it is now, and nothing of before
     pub fn try_sound(&self, number: usize) {
         self.sounds.iter().for_each(|s| s.output.stop());
@@ -1246,7 +1383,7 @@ impl Menu {
 
     /// Shows this for a while at the bottom left, over all pages.
     pub fn toast(&mut self, title: &str, about: &str) {
-        let scale = viewport(self.size).scale_f64() as f32;
+        let scale = scale(self.size) * zooms(scale(self.size)).last().filter(|_| is_small()).unwrap_or(1.0);
         let size = ((620.0 * scale).min(self.size.0 as f32) as u32, (136.0 * scale).min(self.size.1 as f32) as u32);
         let html = format!(r#"<div class="popup"><div class="mako-window"><div class="words"><div class="title">{}</div><div class="about">{}</div></div></div></div>"#, escape(title), escape(about));
         self.toast = Some((Artist::default().draw(&html, (size.0.max(1), size.1.max(1)), scale), Instant::now()));
@@ -1261,10 +1398,44 @@ impl Menu {
         }
     }
 
+    fn view(&self, size: (u32, u32)) -> Viewport {
+        viewport(size, self.zoom)
+    }
+
+    /// As large as it can be on a small screen. False: it does not fit if it is any larger.
+    fn zoom_in(&mut self, page: &Page) -> bool {
+        /// A text has at least this much, and what a longer note needs is left.
+        const TEXT: f64 = 240.0;
+        const SPARE: f64 = 30.0;
+        let height = |menu: &Menu, what: &str| menu.doc.query_selector(what).ok().flatten().and_then(|n| menu.doc.get_node(n)).map_or(0.0, |n| n.final_layout().size.height as f64);
+        let whole = scale(self.size);
+        for zoom in zooms(whole) {
+            self.zoom = zoom;
+            self.doc = open(&markup(page, Some(whole * zoom)), &self.fonts, self.size);
+            let view = self.view(self.size);
+            self.doc.set_viewport(view);
+            if let Some(main) = self.doc.query_selector("main").ok().flatten() {
+                self.doc.mutate().set_style_property(main, "padding", if is_upright(self.size) { "24px" } else { "20px 56px" });
+            }
+            self.keep_clear();
+            self.doc.resolve(0.0);
+            let needs = height(self, "main") - (height(self, "#text") - TEXT).max(0.0) + SPARE;
+            // Lines that have to be broken are worse than small ones.
+            let lines: Vec<f32> = self.doc.query_selector_all(".mako-list-item").unwrap_or_default().into_iter().filter_map(|n| Some(self.doc.get_node(n)?.final_layout().size.height)).collect();
+            let least = lines.iter().copied().fold(f32::MAX, f32::min);
+            if needs <= self.size.1 as f64 / self.view(self.size).scale_f64() && lines.iter().all(|l| *l < 1.6 * least) {
+                return true;
+            }
+        }
+        self.zoom = 1.0;
+        false
+    }
+
     pub fn show(&mut self, page: &Page) {
         (self.pads, self.bar) = (None, Bar::default());
-        (self.columns, self.turns, self.volumes, self.beside, self.actions) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions);
+        (self.columns, self.turns, self.volumes, self.beside, self.actions, self.below) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions, page.below);
         (self.alt, self.now) = (page.background.is_some() || page.alt.is_some(), page.now.is_some());
+        self.leaves = page.leaves.is_some();
         self.movable = page.movable;
         if !page.movable {
             (self.held, self.dragged) = (false, None);
@@ -1273,7 +1444,10 @@ impl Menu {
         self.removable = page.items.iter().map(|i| i.removable).collect();
         self.fixed = page.items.iter().map(|i| i.fixed).collect();
         self.still = page.items.iter().map(|i| i.still).collect();
-        self.doc = open(&markup(page), &self.fonts, self.size);
+        self.zoom = 1.0;
+        if !is_small() || page.beside || !self.zoom_in(page) {
+            self.doc = open(&markup(page, None), &self.fonts, self.size);
+        }
         let lines = self.doc.query_selector_all(".mako-list-item").unwrap_or_default();
         self.shares = self.doc.query_selector_all(".share").unwrap_or_default().into_iter().collect();
         let headings = self.doc.query_selector_all(".group").unwrap_or_default();
@@ -1301,7 +1475,7 @@ impl Menu {
 
     /// Keeps the page below what is at the top of the window.
     fn keep_clear(&mut self) {
-        let inset = top_inset(self.size) / viewport(self.size).scale_f64();
+        let inset = top_inset(self.size) / self.view(self.size).scale_f64();
         let Some(main) = self.doc.query_selector("main:not(.book)").ok().flatten() else { return };
         let mut change = self.doc.mutate();
         if inset > 0.0 {
@@ -1319,7 +1493,7 @@ impl Menu {
         self.doc.resolve(0.0);
         let main = self.doc.query_selector("main").ok().flatten().and_then(|n| self.doc.get_node(n)).map_or(0.0, |n| n.final_layout().size.height as f64);
         let Some(whole) = height(self, "text") else { return };
-        let seen = (whole - (main - self.size.1 as f64 / viewport(self.size).scale_f64())).max(LEAST).floor();
+        let seen = (whole - (main - self.size.1 as f64 / self.view(self.size).scale_f64())).max(LEAST).floor();
         if seen >= whole {
             return;
         }
@@ -1420,6 +1594,14 @@ impl Menu {
                 if button.is_some() { change.remove_style_property(badge, "display") } else { change.set_style_property(badge, "display", "none") }
             }
         }
+        if HAS_BOARD && self.keyboard.is_some() {
+            // Alt opens Android's keyboard, so it does not delete. A real keyboard needs neither.
+            for (id, shown) in [("erase-badge", self.prompts.erase != self.prompts.alt), ("alt-badge", self.prompts.done.is_some())] {
+                if let Some(badge) = self.doc.get_element_by_id(id).filter(|_| !shown) {
+                    self.doc.mutate().set_style_property(badge, "display", "none");
+                }
+            }
+        }
         self.drawn = None;
     }
 
@@ -1488,16 +1670,16 @@ impl Menu {
         if self.columns > 1 || self.keyboard.is_some() || count <= self.visible {
             return;
         }
-        let above = self.actions;
-        let room = self.visible - above;
+        let (above, end) = (self.actions, count - self.below);
+        let room = self.visible - above - self.below;
         // What is dragged must not run away from the mouse.
         if self.dragged.is_none() {
             self.first = above + self.selected.saturating_sub(above + room / 2).min(count - self.visible);
         }
-        let first = self.first.clamp(above, count - room);
+        let first = self.first.clamp(above, end - room);
         let mut change = self.doc.mutate();
         for (i, (node, _)) in self.lines.iter().enumerate() {
-            if i < above || (first..first + room).contains(&i) {
+            if i < above || i >= end || (first..first + room).contains(&i) {
                 change.remove_style_property(*node, "display");
             } else {
                 change.set_style_property(*node, "display", "none");
@@ -1511,7 +1693,7 @@ impl Menu {
             }
         }
         drop(change);
-        let part = |n: usize| format!("{:.2}%", n as f64 * 100.0 / (count - above) as f64);
+        let part = |n: usize| format!("{:.2}%", n as f64 * 100.0 / (end - above) as f64);
         if let Some(thumb) = self.doc.get_element_by_id("thumb") {
             let mut change = self.doc.mutate();
             change.set_style_property(thumb, "top", &part(first - above));
@@ -1543,7 +1725,7 @@ impl Menu {
     }
 
     fn line_at(&self, x: i32, y: i32) -> Option<usize> {
-        let scale = viewport(self.size).scale_f64();
+        let scale = self.view(self.size).scale_f64();
         let (x, y) = (x as f64 / scale, y as f64 / scale);
         let is_at = |node: &NodeId| self.doc.get_client_bounding_rect(*node).is_some_and(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y));
         self.shares.iter().position(is_at).or_else(|| self.lines.iter().position(|(node, _)| is_at(node)))
@@ -1610,10 +1792,22 @@ impl Menu {
         self.play(Sound::Save);
     }
 
+    /// Is this a page to type on?
+    pub fn is_typing(&self) -> bool {
+        self.keyboard.is_some() && self.pads.is_none()
+    }
+
+    /// See `typist`.
+    pub fn set_typist(&mut self, typist: bool) {
+        if std::mem::replace(&mut self.typist, typist) != typist {
+            self.update_keyboard();
+        }
+    }
+
     fn update_keyboard(&mut self) {
         let Some(k) = &self.keyboard else { return };
         let (shift, symbols) = (k.shift != k.held, k.symbols);
-        let enter = if k.typing { t!("done") } else { t!("press") };
+        let enter = if k.typing || self.typist { t!("done") } else { t!("press") };
         let text = if k.text.is_empty() { "\u{200b}".into() } else { k.text.clone() };
         self.set_text("field", &text);
         self.set_text("accept-what", enter);
@@ -1676,7 +1870,12 @@ impl Menu {
             Action::Accept if k.typing => true,
             _ => return None,
         };
-        k.typing = matches!(action, Action::Type(_) | Action::Erase);
+        k.typing = match action {
+            Action::Type(_) => true,
+            // That may be a gamepad's.
+            Action::Erase => k.typing,
+            _ => false,
+        };
         if done {
             return Some(Some(Answer::Text(std::mem::take(&mut k.text))));
         }
@@ -1711,7 +1910,9 @@ impl Menu {
         let count = self.lines.len();
         let next = match action {
             Action::Back => {
-                self.play(Sound::Cancel);
+                if !self.leaves {
+                    self.play(Sound::Cancel);
+                }
                 return Some(Answer::Back);
             }
             Action::Alt | Action::Type('s' | 'S') if self.alt => {
@@ -1762,7 +1963,8 @@ impl Menu {
         let prompts = [badge(&["accept"], t!("zoom")), badge(&["back"], t!("back")), badge(&["erase"], "-"), badge(&["alt"], "-")].concat();
         let page = format!(r#"<main class="book"><footer>{prompts}<span class="mako-badge" id="leaf">-</span></footer></main>"#);
         self.show(&Page::default());
-        self.doc = open(&document(&page, "background: transparent"), &self.fonts, self.size);
+        self.doc = open(&document(&page, "background: transparent", None), &self.fonts, self.size);
+        self.zoom = 1.0;
         self.desk.clear();
         self.update_prompts();
     }
@@ -1798,7 +2000,8 @@ impl Menu {
         if self.size != size {
             self.size = size;
             self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
-            self.doc.set_viewport(viewport(size));
+            let view = self.view(size);
+            self.doc.set_viewport(view);
             self.drawn = None;
             self.desk.clear();
         }
@@ -1817,7 +2020,8 @@ impl Menu {
         if fresh {
             self.doc.resolve(self.started.elapsed().as_secs_f64());
             self.renderer.reset();
-            let (doc, scale) = (&mut *self.doc, viewport(size).scale_f64());
+            let scale = self.view(size).scale_f64();
+            let doc = &mut *self.doc;
             self.renderer.render_to_vec(|scene| blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0), &mut self.over);
             self.drawn = Some(Instant::now());
         }
@@ -1827,7 +2031,7 @@ impl Menu {
         self.pixels.resize(length, 0);
         book.paint(&self.desk, &mut self.pixels);
         // The prompts are at the bottom.
-        let from = length - length.min((130.0 * viewport(size).scale_f64()) as usize * size.0 as usize * 4);
+        let from = length - length.min((130.0 * self.view(size).scale_f64()) as usize * size.0 as usize * 4);
         for (under, over) in self.pixels[from..].chunks_exact_mut(4).zip(self.over[from..].chunks_exact(4)).filter(|p| p.1[3] > 0) {
             let through = 255 - over[3] as u32;
             (0..3).for_each(|i| under[i] = (over[i] as u32 + under[i] as u32 * through / 255).min(255) as u8);
@@ -1841,7 +2045,8 @@ impl Menu {
         if self.size != size {
             self.size = size;
             self.renderer = VelloCpuImageRenderer::new(size.0, size.1);
-            self.doc.set_viewport(viewport(size));
+            let view = self.view(size);
+            self.doc.set_viewport(view);
             self.drawn = None;
             self.keep_clear();
             // Its words are placed by the shape of the window.
@@ -1861,7 +2066,8 @@ impl Menu {
         }
         self.doc.resolve(self.started.elapsed().as_secs_f64());
         self.renderer.reset();
-        let (doc, scale) = (&mut *self.doc, viewport(size).scale_f64());
+        let scale = self.view(size).scale_f64();
+            let doc = &mut *self.doc;
         let pads = &mut self.pads;
         self.renderer.render_to_vec(|scene| {
             if let Some(page) = pads {
@@ -2046,6 +2252,26 @@ mod tests {
         assert_eq!(m.selected, 2);
     }
 
+    #[test]
+    fn lines_below_a_list() {
+        let mut m = menu();
+        let page = |count: usize| Page { title: "Hosting", items: (0..count).map(|_| Item { name: "x", ..Default::default() }).collect(), below: 1, ..Default::default() };
+        let place = |m: &Menu, i: usize| m.doc.get_client_bounding_rect(m.lines[i].0).filter(|r| r.height > 0.0).map(|r| r.y);
+        for count in [5, 30] {
+            m.show(&page(count));
+            let mut last = None;
+            for at in [0, count / 2, count - 2, count - 1] {
+                m.point_at(at);
+                m.draw(SIZE).unwrap();
+                // It is always there, at the same place, and below the one that the hand is on.
+                assert!(place(&m, count - 1).is_some() && last.is_none_or(|l| l == place(&m, count - 1)), "{count} {at}");
+                assert!(place(&m, at).is_some() && (at == count - 1 || place(&m, at) < place(&m, count - 1)), "{count} {at}");
+                last = Some(place(&m, count - 1));
+            }
+            assert!(place(&m, count - 2).is_some());
+        }
+    }
+
     /// Louder ones have more light in their sliders.
     #[test]
     fn volumes() {
@@ -2076,6 +2302,10 @@ mod tests {
         assert_eq!((text(&m, "accept").as_deref(), text(&m, "accept-what").as_deref()), (Some("Enter"), Some("done")));
         m.handle(Action::Down);
         assert_eq!(text(&m, "accept-what").as_deref(), Some("press"));
+        // With a real keyboard, it is that from the beginning.
+        m.set_typist(true);
+        assert_eq!(text(&m, "accept-what").as_deref(), Some("done"));
+        m.set_typist(false);
         // The caret blinks.
         assert!(m.caret);
         m.blinking -= BLINK;
@@ -2191,6 +2421,21 @@ mod tests {
         let at = run(0.0, 5700, 7000).0;
         assert!(at % 30.0 == 0.0 && at > 100.0);
         assert_eq!((run(1.0, 7000, 9000).0, run(-1.0, 9000, 12000).0), (300.0, 0.0));
+    }
+
+    #[test]
+    fn sharp_fonts() {
+        // A handheld's 1080 lines, and a phone's 720 columns
+        assert_eq!(zooms(1.35).map(|z| (z * 1.35 * 2.0).round()).collect::<Vec<_>>(), [4.0, 3.0]);
+        assert_eq!(zooms(0.9).map(|z| (z * 0.9 * 2.0).round()).collect::<Vec<_>>(), [3.0, 2.0]);
+        for scale in [0.9, 1.35, 1.5] {
+            let squares = |size: f32| size * scale / SQUARES;
+            assert!((squares(21.0 * closer_by(scale, 21.0)) % 1.0 - 0.5).abs() > 0.49);
+            let css = sharpened_all("a { font-size: 21px; top: 21px; }\nb { font-family: monospace; font-size: 18px; }\nc { font-size: .8em; }\n", scale);
+            let size: f32 = css.split_once("font-size: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+            assert!((squares(size) - squares(size).round()).abs() < 0.001, "{css}");
+            assert!(css.contains("top: 21px") && css.contains("font-size: 18px") && css.ends_with("font-size: .8em; }\n"));
+        }
     }
 
     #[test]

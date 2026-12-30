@@ -3,6 +3,7 @@ use crate::achievements::Session;
 use crate::core::{HwRender, Input};
 use crate::cores::{CoreInfo, Dirs};
 use crate::lobby::Plugged;
+use crate::netplay::play::Tuning;
 use crate::setup::Setup;
 use crate::video::Video;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,8 @@ pub enum Place {
     Options(Option<String>),
     Shaders(Shading),
     Settings,
+    /// Rollback and delay
+    Lockstep,
     Achievements,
     Manual,
     /// Whether to do these after all
@@ -104,6 +107,10 @@ pub trait Game {
     fn shows_fps(&self) -> bool;
     /// During a stress test only until it ends, otherwise in the settings
     fn show_fps(&mut self, on: bool) -> Result<(), String>;
+    /// Rollback and delay, in netplay that keeps all devices in step, or in a stress test
+    fn tuning(&self) -> Option<Tuning>;
+    /// For everybody, until the game ends
+    fn tune(&mut self, rollback: u64, delay: u64);
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
     /// None: RetroAchievements are off, or there is no account.

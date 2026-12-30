@@ -447,6 +447,12 @@ impl Qt {
 
     /// Like `pick`, from the line `at` on. Whether left or right was pressed is told too: up or down
     pub(super) fn pick_at(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool) -> Option<(usize, Option<bool>)> {
+        self.pick_until(title, text, problem, lines, at, turns, &|| false).ok().flatten()
+    }
+
+    /// The same, but Err as soon as `other` says so: the page is to be another one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pick_until(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool, other: &dyn Fn() -> bool) -> Result<Option<(usize, Option<bool>)>, ()> {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
@@ -469,12 +475,13 @@ impl Qt {
             let events = self.poll();
             self.opened = events.open.filter(|_| self.may_open);
             if events.quit || self.opened.is_some() {
-                return None;
+                return Ok(None);
             }
             match self.answer() {
-                Some(Answer::Line(n)) => return Some((n, None)),
-                Some(Answer::Turn(n, up)) => return Some((n, Some(up))),
-                Some(Answer::Back) => return None,
+                Some(Answer::Line(n)) => return Ok(Some((n, None))),
+                Some(Answer::Turn(n, up)) => return Ok(Some((n, Some(up)))),
+                Some(Answer::Back) => return Ok(None),
+                None if other() => return Err(()),
                 _ => std::thread::sleep(Duration::from_millis(8)),
             }
         }

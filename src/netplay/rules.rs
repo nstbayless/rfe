@@ -22,7 +22,7 @@ pub struct Abilities {
     pub packets: Option<String>,
     /// Options that it needs for that
     pub options: BTreeMap<String, String>,
-    /// There can be one for each player on every device, which `packets` connects: the options that it needs besides
+    /// There can be one for each client on every device, which `packets` connects: the options that it needs besides
     pub each: Option<BTreeMap<String, String>>,
 }
 
@@ -38,7 +38,7 @@ pub fn abilities(core: &str) -> Abilities {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rules {
     pub packets: bool,
-    /// Without `packets`: a console for each player, not one for all
+    /// Without `packets`: a console for each client, not one for all
     pub each: bool,
     pub rollback: u64,
     /// None: whatever suits the connections
@@ -63,7 +63,7 @@ impl Rules {
 }
 
 impl Rules {
-    /// Every device runs a console for each player.
+    /// Every device runs a console for each client.
     pub fn runs_all(&self) -> bool {
         self.each && !self.packets
     }

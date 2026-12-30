@@ -24,6 +24,8 @@ pub struct Mapping {
 /// What the files can say apart from systems: see `PadType::list`
 const SPECIAL: [&str; 4] = ["megadrive3", "wiisideways", "wiiclassic", "wiinunchuk"];
 
+/// Where melonDS DS itself has everything
+pub const MELONDS: &str = mark!("MelonDS Default");
 /// The one a player made in the program (see `setup::Layouts`)
 pub const CUSTOM: &str = mark!("custom");
 /// What the others that rfe makes are called. They have these names in mappings.json too.
@@ -298,6 +300,8 @@ fn matters(system: &str, pad: &PadType, target: usize, name: &str) -> bool {
         "megadrive" | "segacd" | "32x" => name != "Mode",
         "vb" => !(matches!(target, 12..=15) && has(20)),
         "psp" => target < 20,
+        // What is not on a DS: the microphone, the layout of the screens and so on
+        "nds" => target < 12,
         _ => true,
     } && !extra.iter().any(|w| lower.contains(w))
 }
@@ -308,6 +312,8 @@ enum By {
     Place,
     /// By place, but the bottom button for the right one and the left one for the top one
     Transposed,
+    /// By place, and nothing of rfe's own
+    Core,
 }
 
 /// What on the gamepad of a touch screen stands for each target: src/android.rs presses it.
@@ -332,6 +338,8 @@ struct Builder<'a> {
     model: Model,
     pad: &'a PadType,
     layout: Single,
+    /// L2 and R2, if they are to do what L1 and R1 do whatever else the core has for them
+    shared: Option<[Source; 2]>,
 }
 
 impl Builder<'_> {
@@ -340,7 +348,7 @@ impl Builder<'_> {
     }
 
     fn free(&self, source: Source) -> bool {
-        self.model.has(source) && !self.layout.contains(&Some(source))
+        self.model.has(source) && !self.layout.contains(&Some(source)) && !self.shared.is_some_and(|s| s.contains(&source))
     }
 
     fn at(&self, name: &str) -> Option<Source> {
@@ -511,6 +519,10 @@ impl Builder<'_> {
             (0..TARGETS).filter(|t| !self.has(*t)).for_each(|t| same[t] = None);
             return several(same);
         }
+        // A DS has only two at the front, so all four are those.
+        if let ("nds", Some(left), Some(right)) = (self.system, self.at("L2"), self.at("R2")) {
+            self.shared = Some([left, right]).filter(|_| by != By::Core && self.free(left) && self.free(right));
+        }
         self.sticks();
         if by == By::Name {
             self.by_name();
@@ -524,6 +536,10 @@ impl Builder<'_> {
     /// If only the shoulder buttons do something and not the triggers behind them, those do the same.
     fn with_triggers(&self) -> Layout {
         let mut layout = several(self.layout);
+        if let Some(shared) = self.shared {
+            layout[10..12].iter_mut().zip(shared).for_each(|(l, s)| l.push(s));
+            return layout;
+        }
         let pairs = [(Button::LeftShoulder, Axis::TriggerLeft), (Button::RightShoulder, Axis::TriggerRight)].map(|(b, a)| (Source::Button(b), Source::Axis(a, false)));
         if !self.odd() && pairs.iter().all(|(shoulder, trigger)| self.layout.contains(&Some(*shoulder)) && self.free(*trigger)) {
             for (shoulder, trigger) in pairs {
@@ -541,7 +557,7 @@ fn several(single: Single) -> Layout {
 /// The mappings to choose from, the first of which is chosen at first, unless there is `custom`.
 pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
     let book = book();
-    let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS] };
+    let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS], shared: None };
     let mut all: Vec<Mapping> = Vec::new();
     let mut add = |name: &str, layout: Layout, mut warnings: Vec<String>| {
         if name == CUSTOM || !all.iter().any(|m| m.layout == layout) {
@@ -590,6 +606,9 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
             };
             add(word, builder().finish(by), Vec::new());
         }
+    }
+    if pad.of_melonds && !pad.aims && !matches!(model.kind, Kind::Touch | Kind::Keyboard) {
+        add(MELONDS, builder().finish(By::Core), Vec::new());
     }
     if let Some(layout) = custom {
         add(CUSTOM, layout, Vec::new());
@@ -789,6 +808,28 @@ mod tests {
     }
 
     #[test]
+    fn four_shoulders_on_a_ds() {
+        let mut pad = pad("nds");
+        pad.targets.extend([(12, "Microphone".into()), (13, "Next Layout".into()), (14, "Close Lid".into()), (15, "Touch".into())]);
+        let [l1, r1] = [Button::LeftShoulder, Button::RightShoulder].map(Source::Button);
+        let [l2, r2] = [Axis::TriggerLeft, Axis::TriggerRight].map(|a| Source::Axis(a, false));
+        for kind in [Kind::Standard, Kind::Xbox360, Kind::Ps5, Kind::SwitchPro, Kind::Steam2] {
+            pad.of_melonds = false;
+            let usual = mappings("nds", kind.into(), &pad, None).0;
+            pad.of_melonds = true;
+            let all = mappings("nds", kind.into(), &pad, None).0;
+            let last = all.last().unwrap();
+            assert!(all[..all.len() - 1] == usual && last.name == MELONDS, "{kind:?} {:?}", names(&all));
+            for m in &usual {
+                assert!(m.layout[10] == [l1, l2] && m.layout[11] == [r1, r2] && m.layout[12].is_empty() && m.layout[13].is_empty() && m.warnings.is_empty(), "{kind:?} {m:?}");
+            }
+            assert_eq!([10, 11, 12, 13].map(|t| last.layout[t].clone()), [l1, r1, l2, r2].map(|s| vec![s]), "{kind:?}");
+            // A is on the right.
+            assert_eq!([8, 0].map(|t| last.layout[t].clone()), [Button::East, Button::South].map(|b| vec![Source::Button(b)]), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn retro_gamepads() {
         use Kind::*;
         let six = ["A", "B", "C", "X", "Y", "Z"];
@@ -899,7 +940,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         let build = |kind: Kind| {
             let pad = pad("gb");
-            let mut b = Builder { book: &book, system: "gb", model: kind.into(), pad: &pad, layout: [None; TARGETS] };
+            let mut b = Builder { book: &book, system: "gb", model: kind.into(), pad: &pad, layout: [None; TARGETS], shared: None };
             let problems = b.follow(list[0]["buttons"].as_object().unwrap(), Kind::Xbox360);
             assert_eq!(problems, Vec::<String>::new());
             [8, 0].map(|t| b.layout[t].unwrap().label(kind.into()))
@@ -980,7 +1021,7 @@ mod tests {
         let mut model: Model = Kind::Saturn.into();
         model.ids = (0x1234, 0xabcd);
         assert_eq!(with(own, model, "nes").1, [Value::from("nominal")]);
-        let mut b = Builder { book: &book(), system: "nes", model: Kind::Snes.into(), pad: &pad("nes"), layout: [None; TARGETS] };
+        let mut b = Builder { book: &book(), system: "nes", model: Kind::Snes.into(), pad: &pad("nes"), layout: [None; TARGETS], shared: None };
         let buttons = json!({"A": "Q", "J": "A", "B": "B"});
         assert_eq!(b.follow(buttons.as_object().unwrap(), Kind::Snes).len(), 2);
     }

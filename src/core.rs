@@ -581,7 +581,13 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             let text = argument!(MessageExt).msg;
             if !text.is_null() {
                 let text = CStr::from_ptr(text).to_string_lossy().trim().to_string();
-                eprintln!("[core] {text}");
+                // melonDS DS says the same in every frame.
+                static LAST: Mutex<String> = Mutex::new(String::new());
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if *last != text {
+                    eprintln!("[core] {text}");
+                    last.clone_from(&text);
+                }
                 s.message(text);
             }
             true

@@ -18,7 +18,7 @@ const AT_ONCE: usize = 3;
 const POPUP: (f32, f32) = (620.0, 136.0);
 const BADGE: (f32, f32) = (62.0, 62.0);
 const PROGRESS: (f32, f32) = (240.0, 72.0);
-const FPS: (f32, f32) = (200.0, 36.0);
+const FPS: (f32, f32) = (200.0, 32.0);
 const TRACKER: (f32, f32) = (260.0, 46.0);
 const EDGE: f32 = 18.0;
 /// Beside the game: around a notice, how high one may be, and how wide it has to be
@@ -36,12 +36,29 @@ pub struct Popup {
     pub gold: bool,
 }
 
+/// What is said about the speed, in the corner
+#[derive(Clone, Debug, PartialEq)]
+pub struct Speed {
+    pub text: String,
+    pub lockstep: Option<Lockstep>,
+}
+
+/// How netplay goes on now, in frames
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lockstep {
+    pub delay: u64,
+    /// How many were run again for this one. None: without rollback
+    pub again: Option<u64>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Popup(u64),
     Challenge(u32),
-    /// Above the trackers
+    /// Above the trackers, and below it the delay in netplay, and how many frames were run again for this one
     Fps,
+    Delay,
+    Again(u64),
     Progress,
     Tracker(u32),
 }
@@ -79,6 +96,8 @@ pub struct Overlay {
     notices: VecDeque<Notice>,
     /// What each of the others shows: its markup, and its picture
     lasting: BTreeMap<Key, (String, String)>,
+    /// Which of `Key::Again` is seen
+    again: Option<u64>,
     size: (u32, u32),
     /// How much of it is left of the game
     beside: u32,
@@ -117,7 +136,7 @@ impl Overlay {
                 }
             }
         });
-        Overlay { jobs, done, drawn: BTreeMap::new(), notices: VecDeque::new(), lasting: BTreeMap::new(), size: (0, 0), beside: 0, count: 0 }
+        Overlay { jobs, done, drawn: BTreeMap::new(), notices: VecDeque::new(), lasting: BTreeMap::new(), again: None, size: (0, 0), beside: 0, count: 0 }
     }
 
     pub fn push(&mut self, what: Popup) {
@@ -145,7 +164,7 @@ impl Overlay {
         match key {
             Key::Popup(_) => POPUP,
             Key::Challenge(_) => BADGE,
-            Key::Fps => FPS,
+            Key::Fps | Key::Delay | Key::Again(_) => FPS,
             Key::Progress => PROGRESS,
             Key::Tracker(_) => TRACKER,
         }
@@ -174,8 +193,20 @@ impl Overlay {
         self.set(Key::Progress, what.map(|(badge, text)| (format!(r#"<div class="measure"><div class="mako-window">{BADGE_HERE}<span>{}</span></div></div>"#, escape(&text)), badge)));
     }
 
-    pub fn fps(&mut self, text: Option<String>) {
-        self.set(Key::Fps, text.map(|t| (format!(r#"<div class="fps"><span>{}</span></div>"#, escape(&t)), String::new())));
+    pub fn fps(&mut self, what: Option<Speed>) {
+        let line = |t: &str| (format!(r#"<div class="fps"><span>{}</span></div>"#, escape(t)), String::new());
+        let (text, lockstep) = what.map_or((None, None), |w| (Some(w.text), w.lockstep));
+        self.set(Key::Fps, text.as_deref().map(line));
+        self.set(Key::Delay, lockstep.map(|l| line(&format!("D.{}", l.delay))));
+        self.again = lockstep.and_then(|l| l.again);
+        // That is another one in every frame, so each is only drawn once.
+        match self.again {
+            Some(n) => self.set(Key::Again(n), Some(line(&format!("R.{n}")))),
+            None => {
+                self.lasting.retain(|k, _| !matches!(k, Key::Again(_)));
+                self.drawn.retain(|k, _| !matches!(k, Key::Again(_)));
+            }
+        }
     }
 
     pub fn tracker(&mut self, id: u32, value: Option<String>) {
@@ -183,7 +214,7 @@ impl Overlay {
     }
 
     pub fn clear_indicators(&mut self) {
-        for key in self.lasting.keys().copied().filter(|k| *k != Key::Fps).collect::<Vec<_>>() {
+        for key in self.lasting.keys().copied().filter(|k| !matches!(k, Key::Fps | Key::Delay | Key::Again(_))).collect::<Vec<_>>() {
             self.set(key, None);
         }
     }
@@ -232,7 +263,8 @@ impl Overlay {
             put(drawn, left, height - low - h - below + (1.0 - (age / COME).min(1.0)) * 0.3 * h, there);
             below += (h - drawn.clear as f32 + 0.4 * edge) * there;
         }
-        let (mut across, mut down) = (edge, edge);
+        let (mut across, mut down, mut corner) = (edge, edge, 0.0);
+        let again = self.again;
         for (key, drawn) in &self.drawn {
             let (w, h) = (drawn.size.0 as f32, drawn.size.1 as f32);
             match key {
@@ -241,9 +273,12 @@ impl Overlay {
                     put(drawn, width - across - w, height - edge - h, 0.9);
                     across += w + 0.3 * edge;
                 }
-                Key::Fps => {
-                    put(drawn, 0.0, 0.0, 1.0);
-                    down = down.max(h + 0.3 * edge);
+                Key::Again(n) if Some(*n) != again => {}
+                // From top to bottom, as the keys are in that order
+                Key::Fps | Key::Delay | Key::Again(_) => {
+                    put(drawn, 0.0, corner, 1.0);
+                    corner += h;
+                    down = down.max(corner + 0.3 * edge);
                 }
                 Key::Progress => put(drawn, width - w - edge, edge, 0.9),
                 Key::Tracker(_) => {
@@ -293,10 +328,18 @@ mod tests {
             }
         }
         // The frames per second are in the corner, above the trackers, and no indicator.
-        o.fps(Some("45.3/60".into()));
+        o.fps(Some(Speed { text: "45.3/60".into(), lockstep: None }));
         let layers = settle(&mut o, (300, 1000), 7);
         let corner = layers.iter().find(|l| l.at == (0, 0)).unwrap();
         assert!(layers.len() == 7 && layers.iter().all(|l| l.at.1 == 0 || l.at.0 > 20 || l.at.1 >= corner.size.1 as i32));
+        // In netplay with a line each for the delay and the rollback, of which only the last number is seen
+        for again in [0, 3, 7] {
+            o.fps(Some(Speed { text: "45.3/60".into(), lockstep: Some(Lockstep { delay: 2, again: Some(again) }) }));
+            let layers = settle(&mut o, (300, 1000), 9);
+            let lines: Vec<_> = layers.iter().filter(|l| l.at.0 == 0).map(|l| l.at.1).collect();
+            assert!(lines == [0, corner.size.1 as i32, 2 * corner.size.1 as i32], "{lines:?}");
+        }
+        o.fps(Some(Speed { text: "45.3/60".into(), lockstep: None }));
         o.clear_indicators();
         assert_eq!(o.layers((300, 1000), 0).len(), 4);
         o.fps(None);

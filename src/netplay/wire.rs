@@ -238,6 +238,8 @@ pub enum Event {
     Reset,
     /// A core option and its new value
     Option(String, String),
+    /// Other values for rollback and delay, after this step. Only the host says that.
+    Tune(u64, u64),
     /// The client is not there any more. Only the host says that, for them.
     Leave,
 }
@@ -248,6 +250,7 @@ const RESET: u8 = 0x43;
 const OPTION: u8 = 0x44;
 const LEAVE: u8 = 0x45;
 const CLAIM: u8 = 0x48;
+const TUNE: u8 = 0x49;
 
 /// What a client has for a step
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -266,6 +269,7 @@ impl Turn {
                 Event::Pause(on) => (PAUSE, vec![*on as u8]),
                 Event::Hash(step, hash) => (HASH, [step.to_le_bytes(), hash.to_le_bytes()].concat()),
                 Event::Reset => (RESET, Vec::new()),
+                Event::Tune(rollback, delay) => (TUNE, vec![*rollback as u8, *delay as u8]),
                 Event::Option(key, value) => (OPTION, format!("{key}\0{value}").into_bytes()),
                 Event::Leave => (LEAVE, Vec::new()),
             };
@@ -309,6 +313,7 @@ impl Turn {
                         PAUSE => Event::Pause(r.u8()? != 0),
                         HASH => Event::Hash(r.u64()?, r.u64()?),
                         RESET => Event::Reset,
+                        TUNE => Event::Tune(r.u8()? as u64, r.u8()? as u64),
                         OPTION => {
                             let (key, value) = std::str::from_utf8(r.0).ok()?.split_once('\0')?;
                             Event::Option(key.into(), value.into())
@@ -347,7 +352,7 @@ mod tests {
     fn turn() -> Turn {
         let point = Point { at: Some((-5, 300)), moved: (0, -1), left: true, right: false };
         Turn {
-            events: vec![Event::Claim(1 | 1 << 40), Event::Pause(true), Event::Hash(60, u64::MAX), Event::Reset, Event::Option("a".into(), "b\u{e9}".into()), Event::Leave],
+            events: vec![Event::Claim(1 | 1 << 40), Event::Pause(true), Event::Hash(60, u64::MAX), Event::Reset, Event::Option("a".into(), "b\u{e9}".into()), Event::Tune(30, 2), Event::Leave],
             pads: vec![(0, Pad { buttons: 0x8001, sticks: [1, -2, 3, i16::MIN], point }), (31, Pad::default()), (40, Pad { buttons: 2, ..Pad::default() })],
         }
     }

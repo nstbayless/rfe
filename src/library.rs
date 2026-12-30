@@ -56,7 +56,8 @@ fn same_title(title: &str) -> String {
 }
 
 /// Each game once, and the files of those that there are several of. Hacks go with their original. `picked`: those
-/// that stand for theirs, rather than the first
+/// that stand for theirs, rather than the first. Of several files with the same data there is only one, rather one
+/// that is not on a server.
 pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Copies) {
     let mut groups: Vec<Vec<Entry>> = Vec::new();
     let mut known: HashMap<(String, String, String, u32), usize> = HashMap::new();
@@ -89,7 +90,21 @@ pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Co
         // Playlists first: with them the discs can be changed.
         let order = |e: &Entry| (!e.original.is_empty(), readers::ext_of(&e.path.to_string_lossy()) != "m3u");
         group.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.path.cmp(&b.path)));
-        let one = group.iter().find(|e| picked.contains(&e.path)).unwrap_or(&group[0]);
+        let mut data: HashMap<String, usize> = HashMap::new();
+        let mut kept: Vec<Entry> = Vec::new();
+        let mut at = None;
+        for e in group {
+            let place = e.sha1.as_ref().map_or(kept.len(), |sha1| *data.entry(sha1.to_lowercase()).or_insert(kept.len()));
+            if picked.contains(&e.path) {
+                at = at.or(Some(place));
+            }
+            match kept.get_mut(place) {
+                Some(same) => if remote::is_remote(&same.path) && !remote::is_remote(&e.path) { *same = e },
+                None => kept.push(e),
+            }
+        }
+        let group = kept;
+        let one = &group[at.unwrap_or(0)];
         let one = standing_for(one, &group);
         if group.len() > 1 {
             copies.insert(one.path.clone(), group);
@@ -1313,6 +1328,26 @@ mod tests {
         assert_eq!((copies.len(), file_names(&copies[&games[0].path])), (1, vec!["A (USA).smc".into(), "a/x/A.sfc".into(), "b/x/A.sfc (01234567)".into()]));
         let (games, copies) = merged(all, &["/b/x/A.sfc".into()].into());
         assert!(games[0].path == Path::new("/b/x/A.sfc") && copies[&games[0].path].len() == 3);
+    }
+
+    #[test]
+    fn the_same_data() {
+        let game = |path: &str, sha1: &str| Entry { path: path.into(), system: "snes".into(), sha1: Some(sha1.to_string()).filter(|s| !s.is_empty()), tags: Tags { title: "A".into(), ..Default::default() }, ..Default::default() };
+        let all = vec![game("sftp://x/A.sfc", "AB"), game("/z/A.sfc", "ab"), game("/z/B.sfc", "cd"), game("/z/C.sfc", ""), game("/z/D.sfc", "")];
+        let paths = |picked: &str| {
+            let (games, copies) = merged(all.clone(), &[picked.into()].into());
+            (games[0].path.to_string_lossy().into_owned(), copies[&games[0].path].iter().map(|e| e.path.to_string_lossy().into_owned()).collect::<Vec<_>>())
+        };
+        // Files whose data is not known are not the same.
+        let (one, mut kept) = paths("");
+        assert!(kept.contains(&one));
+        kept.sort();
+        assert_eq!(kept, ["/z/A.sfc", "/z/B.sfc", "/z/C.sfc", "/z/D.sfc"]);
+        // The other one was picked.
+        assert_eq!((paths("sftp://x/A.sfc").0.as_str(), paths("/z/B.sfc").0.as_str()), ("/z/A.sfc", "/z/B.sfc"));
+        // Nothing is left to choose from.
+        let (games, copies) = merged(all[..2].to_vec(), &HashSet::new());
+        assert_eq!((games.len(), copies.len()), (1, 0));
     }
 
     #[test]

@@ -40,7 +40,56 @@ impl Servers {
     }
 }
 
+/// Something that is looked up while its page can already be used
+pub(super) struct Later<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T: Send + 'static> Later<T> {
+    pub(super) fn none() -> Later<T> {
+        Later(None)
+    }
+
+    /// What is quick is here at once, so that its page does not change right after it is shown.
+    pub(super) fn start(job: impl FnOnce() -> T + Send + 'static) -> Later<T> {
+        let later = Later(Some(std::thread::spawn(job)));
+        let started = Instant::now();
+        while !later.is_here() && started.elapsed() < Duration::from_millis(250) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        later
+    }
+
+    /// Is it still to come, or not taken yet?
+    pub(super) fn is_coming(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(super) fn is_here(&self) -> bool {
+        self.0.as_ref().is_some_and(|t| t.is_finished())
+    }
+
+    /// Once, as soon as it is here
+    pub(super) fn take(&mut self) -> Option<T> {
+        self.0.take_if(|t| t.is_finished())?.join().ok()
+    }
+}
+
 impl Qt {
+    /// Looks for something on the server of a game, if it has one. Where that takes an answer of the user's it fails.
+    pub(super) fn look_there<T: Send + 'static>(&self, rom: &Path, look: fn(&mut dyn Server, &Address) -> Result<T, Failure>) -> Later<Result<T, String>> {
+        let Some(address) = Address::of(rom) else { return Later::none() };
+        let (secrets, settings) = (Secrets { path: self.secrets.path.clone() }, self.settings.clone());
+        Later::start(move || {
+            let mut server = remote::connect(&address, &secrets, &settings, None).map_err(|trouble| trouble.explain(&address))?;
+            server.hurry();
+            look(&mut *server, &address).map_err(|e| e.to_string())
+        })
+    }
+
+    /// The line where the hand is, or the one that is selected in the desktop window
+    pub(super) fn pointed(&self) -> usize {
+        self.menu.as_ref().map_or_else(|| unsafe { rfq_selected() }.max(0) as usize, Menu::pointed)
+    }
+
     /// Runs `job` beside the window, and shows how far it is. None: the user does not want to wait
     /// any longer, or closed the window; the job is told, and its result does not matter.
     pub(super) fn wait<T: Send + 'static>(&mut self, title: &str, progress: &Arc<Progress>, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {

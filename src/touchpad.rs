@@ -71,11 +71,15 @@ struct Side {
     front: Option<Vec<Key>>,
     /// Each with its height
     rest: Vec<(f64, Vec<Key>)>,
+    /// Select and Start: below the others, or in the middle of the lower edge if the screen is upright
+    small: Vec<(Does, Glyph)>,
 }
 
 /// Between two parts of a side
 const GAP: f64 = 0.3;
 const FRONT: f64 = 0.75;
+/// Select and Start
+const SMALL: (f64, f64) = (1.2, 0.6);
 /// How wide a side is
 const WIDE: f64 = 3.4;
 
@@ -155,12 +159,12 @@ fn sides(face: &Face) -> [Side; 2] {
     let (pad, _) = match face {
         Face::Menu => {
             let button = |target, c, x, y| key(Does::Press(target), Art::Glyph(Glyph::Icon(c)), (x, y), 1.1);
-            let start = in_a_row(vec![(Does::Press(3), Glyph::Word("START".into()))], (1.35, 0.6), 0.0);
-            let left = vec![(3.0, vec![key(Does::Cross(4), Art::Cross(Cross::Whole), (0.0, 0.0), 3.0)]), (0.6, start)];
+            let left = vec![(3.0, vec![key(Does::Cross(4), Art::Cross(Cross::Whole), (0.0, 0.0), 3.0)])];
+            let start = vec![(Does::Press(3), Glyph::Word("START".into()))];
             let right = vec![(3.1, vec![
                 button(0, glyphs::OK, 0.0, 1.05), button(8, glyphs::BACK, 1.05, 0.0), button(1, glyphs::SQUARE, -1.05, 0.0), button(9, glyphs::TRIANGLE, 0.0, -1.05),
             ])];
-            return [Side { front: None, rest: left }, Side { front: None, rest: right }];
+            return [Side { rest: left, small: start, ..Default::default() }, Side { rest: right, ..Default::default() }];
         }
         Face::Game(pad, aspect) => (pad, aspect),
         Face::Bare(_) => return Default::default(),
@@ -227,10 +231,7 @@ fn sides(face: &Face) -> [Side; 2] {
     if has_stick && !stick_first && !pad.turns {
         left.rest.push(stick(16, false));
     }
-    let small: Vec<_> = [2, 3].into_iter().filter(|t| has(*t)).map(|t| (Does::Press(t), glyph(t))).collect();
-    if !small.is_empty() {
-        left.rest.push((0.6, in_a_row(small, (1.2, 0.6), 1.32)));
-    }
+    left.small = [2, 3].into_iter().filter(|t| has(*t)).map(|t| (Does::Press(t), glyph(t))).collect();
 
     if !front_buttons.is_empty() {
         right.rest.push((3.0, front_buttons));
@@ -245,20 +246,37 @@ fn sides(face: &Face) -> [Side; 2] {
 
 pub fn lay_out(face: &Face, (width, height): (u32, u32)) -> Pad {
     let (w, h) = (width.max(1) as f64, height.max(1) as f64);
-    let sides = sides(face);
+    let upright = height > width;
+    let mut sides = sides(face);
+    let small = std::mem::take(&mut sides[0].small);
+    let mut below = Vec::new();
+    if upright {
+        // Beside the way to the pause menu, if there is one
+        below = in_a_row(small, SMALL, 0.0);
+        for k in below.iter_mut().filter(|_| *face != Face::Menu) {
+            k.at.0 = if k.does == Does::Press(2) { -1.6 } else { 1.6 };
+        }
+    } else if !small.is_empty() {
+        sides[0].rest.push((SMALL.1, in_a_row(small, SMALL, 1.32)));
+    }
     let front = if sides.iter().any(|s| s.front.is_some()) { FRONT + GAP } else { 0.0 };
     let tall = front + sides.iter().map(Side::height).fold(0.0, f64::max);
-    let upright = height > width;
     let mut keys = Vec::new();
     // Where the middle of either side is, and its top
     let (unit, across, top, room);
     if upright {
-        // Below everything else, with room for the button in the middle and what Android has at the edge
-        let below = 1.05;
-        unit = if tall > 0.0 { (w / 2.0 / WIDE).min(h * 0.45 / (tall + 0.35 + below)) } else { w / 2.0 / WIDE };
-        let band = if tall > 0.0 { tall + 0.35 + below } else { 1.3 } * unit;
+        // Below everything else, with room for the small buttons in the middle and what Android has at the edge
+        let high = if tall > 0.0 { tall + 0.15 + 1.0 } else { 1.3 };
+        let largest = (w / 2.0 / WIDE).min(h * 0.45 / high);
+        // A high picture, as of a DS, is as wide as the screen if that does not make the buttons much smaller.
+        let left = match face {
+            Face::Game(_, aspect) => (h - w / (*aspect as f64).max(0.1)) / high,
+            _ => f64::INFINITY,
+        };
+        unit = largest.min(left.max(largest * 0.8));
+        let band = high * unit;
         room = (0, 0, width, (h - band).round().max(1.0) as u32);
-        (across, top) = ([w * 0.25, w * 0.75], h - band + 0.35 * unit);
+        (across, top) = ([w * 0.25, w * 0.75], h - band + 0.15 * unit);
     } else {
         // Beside the picture, which gives way if it leaves too little
         let aspect = match face {
@@ -288,9 +306,11 @@ pub fn lay_out(face: &Face, (width, height): (u32, u32)) -> Pad {
             y += (high + GAP) * unit;
         }
     }
+    let edge = h - 0.5 * unit;
+    keys.extend(below.into_iter().map(|k| Key { at: (w / 2.0 + k.at.0 * unit, edge), size: (k.size.0 * unit, k.size.1 * unit), ..k }));
     if *face != Face::Menu {
         let size = 0.85 * unit;
-        let at = if upright { (w / 2.0, h - 0.55 * unit) } else { (0.65 * unit, 0.65 * unit) };
+        let at = if upright { (w / 2.0, edge) } else { (0.65 * unit, 0.65 * unit) };
         keys.push(Key { does: Does::Home, art: Art::Glyph(Glyph::Icon(glyphs::HOME)), at, size: (size, size) });
     }
     Pad { keys, room, unit }
@@ -796,6 +816,15 @@ mod tests {
                     assert!(laid.keys.iter().any(|k| k.does == Does::Home));
                 }
             }
+        }
+    }
+
+    /// Both screens of a DS are as wide as a phone.
+    #[test]
+    fn high_pictures() {
+        for window in [upright(PHONE), (1080, 2400)] {
+            let (_, _, w, h) = lay_out(&Face::Game(pad("nds"), 2.0 / 3.0), window).room;
+            assert!(w == window.0 && h as f64 >= w as f64 * 1.5 - 1.0, "{w} {h}");
         }
     }
 
