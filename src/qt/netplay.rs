@@ -510,6 +510,11 @@ impl Qt {
         self.tell_games();
     }
 
+    /// Is there likely to be any?
+    pub(super) fn has_internet(&self) -> bool {
+        self.netplay.as_ref().is_none_or(|n| n.way != Way::WifiDirect || n.over.is_some())
+    }
+
     /// To be asked before anything is downloaded from elsewhere: a device with Wi-Fi Direct often has no other network.
     /// The user may leave the lobby for it. False: there should be no download.
     pub(super) fn may_download(&mut self) -> bool {

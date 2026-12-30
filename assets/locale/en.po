@@ -1223,6 +1223,16 @@ msgstr "odd on right"
 msgid "{file}: cannot read PDF"
 msgstr "{file}: cannot read PDF"
 
+#: src/catalog.rs
+#, fuzzy
+msgid "no cores available for {os} {arch}"
+msgstr "no cores available for {os} {arch}"
+
+#: src/catalog.rs
+#, fuzzy
+msgid "The server's list of cores cannot be read."
+msgstr "The server's list of cores cannot be read."
+
 #: src/cheats.rs
 #, fuzzy
 msgid "Memory Codes"
@@ -1325,6 +1335,11 @@ msgstr "Japan"
 
 #: src/cores.rs
 #, fuzzy
+msgid "US and Europe"
+msgstr "US and Europe"
+
+#: src/cores.rs
+#, fuzzy
 msgid "most games"
 msgstr "most games"
 
@@ -1350,11 +1365,6 @@ msgstr "any PlayStation 2 BIOS"
 
 #: src/cores.rs
 #, fuzzy
-msgid "US and Europe"
-msgstr "US and Europe"
-
-#: src/cores.rs
-#, fuzzy
 msgid "MCPX boot ROM"
 msgstr "MCPX boot ROM"
 
@@ -1367,11 +1377,6 @@ msgstr "flash BIOS"
 #, fuzzy
 msgid "neither {var} nor HOME is set"
 msgstr "neither {var} nor HOME is set"
-
-#: src/cores.rs
-#, fuzzy
-msgid "no cores available for {os} {arch}"
-msgstr "no cores available for {os} {arch}"
 
 #: src/cores.rs src/manuals.rs
 #, fuzzy
@@ -3223,6 +3228,16 @@ msgstr "{title}: download failed: {e}"
 #, fuzzy
 msgid "Select a core"
 msgstr "Select a core"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Asking which cores there are..."
+msgstr "Asking which cores there are..."
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "{name} (experimental)"
+msgstr "{name} (experimental)"
 
 #: src/qt/game_page.rs
 #, fuzzy

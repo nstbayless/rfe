@@ -369,11 +369,12 @@ mod tests {
         }
     }
 
-    /// Everything that a core may ask for can be found.
+    /// Everything that a core may ask for can be found, if rfe says so itself.
     #[test]
     fn all_that_cores_ask_for() {
         for system in gamechecker::systems::SYSTEMS.iter() {
-            for core in crate::cores::for_system(&system.id) {
+            let of_rfe = |core: &str| ["*", core].iter().any(|c| crate::catalog::NOTES["bios"][&system.id][c].is_object());
+            for core in crate::cores::for_system(&system.id).iter().filter(|c| of_rfe(c.id)) {
                 for (name, _) in crate::cores::bios(core.id, &system.id, Path::new("a.cue")).iter().chain(crate::cores::useful_bios(core.id, &system.id)).flat_map(|b| b.iter()).filter(|f| f.0 != "openbios.bin") {
                     assert!(*name == PS2 || KINDS.iter().any(|k| k.place == *name && k.system == system.id), "{} {name}", system.id);
                 }
@@ -433,7 +434,7 @@ mod tests {
         // Europe's is among the games, the US one on a server, and there is none of Japan.
         assert_eq!(report("swanstation", "psx").unwrap(), ("BIOS partially-optional - required components are present; some optional components will be downloaded".into(), false));
         assert_eq!(report("genesis_plus_gx", "segacd").unwrap(), ("BIOS partially-optional - not present!".into(), true));
-        assert_eq!((report("mgba", "gba").unwrap(), report("snes9x", "snes")), (("BIOS optional - not present".into(), false), None));
+        assert_eq!((report("mgba", "gba").unwrap(), report("mednafen_vb", "vb")), (("BIOS optional - not present".into(), false), None));
         assert_eq!(report("mednafen_pce", "pce").unwrap().0, "BIOS required - present");
         // One of the user's own, one it cannot do without, one it can, and none that it would use
         assert_eq!([need("swanstation", "psx"), need("genesis_plus_gx", "segacd"), need("mgba", "gba"), need("snes9x", "snes")], [None, Some(Need::Missing), Some(Need::Hle), None]);

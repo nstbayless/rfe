@@ -1,0 +1,162 @@
+{
+  "about": [
+    "What libretro's server does not say of its cores. Used by src/catalog.rs.",
+    "recommended: these come first, the most accurate one at the top, unless it is far too slow: that a core is slow is seen at once, that it is not accurate maybe very late. All others follow by name.",
+    "same: this file on the server is that core, so that it has one name on all devices.",
+    "left out: files that are not offered.",
+    "bios: by console and core, \"*\" for all others. Instead of what the core's .info file says, which goes by core and not by console,",
+    "and is wrong for some. In the system folder, with what each is. Of each group one is enough; a name with a / at its end is a folder",
+    "that must have something in it. needed: it does not start without. useful: it has a replacement of its own, but the real one is better.",
+    "optional: it uses it if it is there. only discs: for games on discs. Nothing: it uses none for this console.",
+    "streams: how a core reads games through libretro's file system, so that they can be played while they are downloaded. always; or",
+    "with scheme: only if the path has one. android: as always, but its builds for other systems read files by themselves."
+  ],
+  "recommended": {
+    "nes": ["mesen", "nestopia", "fceumm"],
+    "fds": ["mesen", "nestopia", "fceumm"],
+    "gb": ["sameboy", "gambatte", "mgba"],
+    "gba": ["mgba", "vbam", "gpsp"],
+    "nds": ["melondsds", "desmume"],
+    "snes": ["bsnes", "mesen-s", "snes9x"],
+    "n64": ["mupen64plus_next", "parallel_n64"],
+    "vb": ["mednafen_vb"],
+    "pokemini": ["pokemini"],
+    "gc": ["dolphin"],
+    "wii": ["dolphin"],
+    "3ds": ["azahar", "citra"],
+    "xbox": ["xemu"],
+    "32x": ["picodrive"],
+    "megadrive": ["genesis_plus_gx", "picodrive", "blastem"],
+    "sms": ["genesis_plus_gx", "gearsystem", "smsplus"],
+    "gg": ["genesis_plus_gx", "gearsystem", "smsplus"],
+    "sg1000": ["genesis_plus_gx", "gearsystem"],
+    "segacd": ["genesis_plus_gx", "picodrive"],
+    "a2600": ["stella", "stella2014"],
+    "a7800": ["prosystem"],
+    "lynx": ["handy", "mednafen_lynx"],
+    "jaguar": ["virtualjaguar"],
+    "ws": ["mednafen_wswan"],
+    "ngp": ["mednafen_ngp", "race"],
+    "pce": ["mednafen_pce", "mednafen_pce_fast"],
+    "psx": ["mednafen_psx_hw", "mednafen_psx", "swanstation", "pcsx_rearmed"],
+    "ps2": ["pcsx2", "play"],
+    "psp": ["ppsspp"],
+    "saturn": ["mednafen_saturn", "kronos", "yabause"],
+    "dreamcast": ["flycast"],
+    "3do": ["opera"],
+    "arcade": ["fbneo", "mame", "mame2003_plus"]
+  },
+  "same": {"mupen64plus_next_gles3": "mupen64plus_next"},
+  "left out": ["mupen64plus_next_gles2"],
+  "bios": {
+    "nes": {
+      "*": {}
+    },
+    "fds": {
+      "*": {"needed": [[["disksys.rom", "Famicom Disk System"]]]}
+    },
+    "gb": {
+      "gambatte": {"optional": [[["gb_bios.bin", ""]], [["gbc_bios.bin", ""]]]},
+      "mgba": {"optional": [[["gb_bios.bin", ""]], [["gbc_bios.bin", ""]]]},
+      "sameboy": {"optional": [[["dmg_boot.bin", ""]], [["cgb_boot.bin", ""]]]}
+    },
+    "gba": {
+      "mgba": {"useful": [[["gba_bios.bin", ""]]]},
+      "vbam": {"useful": [[["gba_bios.bin", ""]]]},
+      "gpsp": {"useful": [[["gba_bios.bin", ""]]]}
+    },
+    "nds": {
+      "melondsds": {"optional": [[["bios7.bin", ""]], [["bios9.bin", ""]], [["firmware.bin", ""]]]},
+      "desmume": {"optional": [[["bios7.bin", ""]], [["bios9.bin", ""]], [["firmware.bin", ""]]]}
+    },
+    "n64": {
+      "mupen64plus_next": {},
+      "parallel_n64": {}
+    },
+    "pokemini": {
+      "pokemini": {"useful": [[["bios.min", ""]]]}
+    },
+    "gc": {
+      "dolphin": {"optional": [[["dolphin-emu/Sys/GC/USA/IPL.bin", ""]], [["dolphin-emu/Sys/GC/EUR/IPL.bin", ""]], [["dolphin-emu/Sys/GC/JAP/IPL.bin", ""]]]}
+    },
+    "wii": {
+      "dolphin": {}
+    },
+    "xbox": {
+      "*": {"needed": [[["xemu/mcpx_1.0.bin", "MCPX boot ROM"]], [["xemu/Complex_4627v1.03.bin", "flash BIOS"]]]}
+    },
+    "32x": {
+      "picodrive": {}
+    },
+    "megadrive": {
+      "genesis_plus_gx": {"optional": [[["bios_MD.bin", ""]]]},
+      "blastem": {"optional": [[["bios_MD.bin", ""]]]},
+      "picodrive": {}
+    },
+    "sms": {
+      "genesis_plus_gx": {"optional": [[["bios_U.sms", ""]], [["bios_E.sms", ""]], [["bios_J.sms", ""]]]},
+      "gearsystem": {"optional": [[["bios.sms", ""]]]},
+      "smsplus": {"optional": [[["bios.sms", ""]]]}
+    },
+    "gg": {
+      "genesis_plus_gx": {"optional": [[["bios.gg", ""]]]},
+      "gearsystem": {"optional": [[["bios.gg", ""]]]},
+      "smsplus": {}
+    },
+    "sg1000": {
+      "genesis_plus_gx": {},
+      "gearsystem": {}
+    },
+    "segacd": {
+      "*": {"needed": [[["bios_CD_U.bin", "US"], ["bios_CD_E.bin", "Europe"], ["bios_CD_J.bin", "Japan"]]]}
+    },
+    "lynx": {
+      "mednafen_lynx": {"needed": [[["lynxboot.img", "Lynx boot image"]]]},
+      "handy": {"useful": [[["lynxboot.img", ""]]]}
+    },
+    "jaguar": {
+      "virtualjaguar": {}
+    },
+    "pce": {
+      "*": {"only discs": true, "needed": [[["syscard3.pce", "most games"], ["syscard2.pce", ""], ["syscard1.pce", ""], ["gexpress.pce", "Game Express"]]]}
+    },
+    "psx": {
+      "pcsx_rearmed": {"useful": [[["scph5501.bin", "US"], ["scph5502.bin", "Europe"], ["scph5500.bin", "Japan"], ["psxonpsp660.bin", "from a PSP"], ["ps1_rom.bin", "from a PS3"]]]},
+      "swanstation": {"needed": [[["scph5501.bin", "US"], ["scph5502.bin", "Europe"], ["scph5500.bin", "Japan"], ["psxonpsp660.bin", "from a PSP"], ["ps1_rom.bin", "from a PS3"]]]},
+      "mednafen_psx_hw": {"needed": [[["scph5501.bin", "US"], ["scph5502.bin", "Europe"], ["scph5500.bin", "Japan"], ["psxonpsp660.bin", "from a PSP"], ["ps1_rom.bin", "from a PS3"], ["openbios.bin", "OpenBIOS"]]]},
+      "mednafen_psx": {"needed": [[["scph5501.bin", "US"], ["scph5502.bin", "Europe"], ["scph5500.bin", "Japan"], ["psxonpsp660.bin", "from a PSP"], ["ps1_rom.bin", "from a PS3"]]]}
+    },
+    "ps2": {
+      "pcsx2": {"needed": [[["pcsx2/bios/", "any PlayStation 2 BIOS"]]]}
+    },
+    "psp": {
+      "ppsspp": {}
+    },
+    "saturn": {
+      "mednafen_saturn": {"needed": [[["mpr-17933.bin", "US and Europe"], ["sega_101.bin", "Japan"]]]},
+      "kronos": {"needed": [[["mpr-17933.bin", "US and Europe"], ["sega_101.bin", "Japan"], ["saturn_bios.bin", ""]]]},
+      "yabause": {"useful": [[["saturn_bios.bin", ""]]]}
+    },
+    "dreamcast": {
+      "flycast": {"useful": [[["dc/dc_boot.bin", ""]]]}
+    },
+    "3do": {
+      "*": {"needed": [[["panafz10.bin", "Panasonic FZ-10"], ["panafz1.bin", "Panasonic FZ-1"], ["goldstar.bin", "Goldstar"], ["sanyotry.bin", "Sanyo"], ["panafz1j.bin", "Japan"], ["panafz10-norsa.bin", ""], ["panafz10e-anvil.bin", ""], ["panafz10e-anvil-norsa.bin", ""], ["panafz1j-norsa.bin", ""]]]}
+    }
+  },
+  "streams": {
+    "dolphin": "always",
+    "genesis_plus_gx": "always",
+    "picodrive": "always",
+    "flycast": "always",
+    "mednafen_pce": "always",
+    "mednafen_pce_fast": "always",
+    "pcsx_rearmed": "always",
+    "ppsspp": "always",
+    "opera": "always",
+    "mednafen_saturn": "with scheme",
+    "mednafen_psx_hw": "with scheme",
+    "swanstation": "with scheme",
+    "pcsx2": "with scheme"
+  }
+}

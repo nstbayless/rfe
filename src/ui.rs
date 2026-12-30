@@ -124,7 +124,8 @@ pub struct Question {
     pub text: String,
     /// Shown in another colour, e.g. why a core failed.
     pub problem: String,
-    pub cores: Vec<&'static CoreInfo>,
+    /// Cores that did not work. They stay, at the end: the cause may be mended by now.
+    pub failed: Vec<&'static str>,
     /// What is to be played
     pub system: String,
     pub rom: PathBuf,

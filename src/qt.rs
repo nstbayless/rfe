@@ -1545,7 +1545,7 @@ impl Ui for Qt {
 
     fn choose_core(&mut self, dirs: &Dirs, question: Question) -> Choice<&'static CoreInfo> {
         (self.may_open, self.loading) = (true, false);
-        let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.cores, "", (&question.system, &question.rom));
+        let core = self.pick_core(dirs, &question.title, &question.text, question.problem, &question.failed, "", (&question.system, &question.rom));
         self.may_open = false;
         match (core, self.opened.take()) {
             (Some(core), _) => Choice::Picked(core),

@@ -1,70 +1,13 @@
-//! Which libretro cores play a system, where they are kept, and downloading them from
-//! RetroArch's build server.
+//! What rfe knows of libretro's cores, where they are kept, and downloading them from RetroArch's
+//! build server. Which there are: see `catalog`.
+use crate::catalog::NOTES;
+pub use crate::catalog::{by_id, for_system, CoreInfo};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::LazyLock;
-
-pub struct CoreInfo {
-    /// File name without "_libretro.so".
-    pub id: &'static str,
-    pub name: &'static str,
-}
-
-const fn c(id: &'static str, name: &'static str) -> CoreInfo {
-    CoreInfo { id, name }
-}
-
-/// What libretro says of a core. It is in English only.
-pub fn about(core: &str) -> &'static str {
-    static ALL: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/cores/descriptions.json")).expect("it is checked by a test"));
-    ALL.get(core).map_or("", String::as_str)
-}
-
-/// Recommended core first. Cores that run without BIOS files are preferred.
-pub fn for_system(system: &str) -> &'static [CoreInfo] {
-    const GPGX: CoreInfo = c("genesis_plus_gx", "Genesis Plus GX");
-    const PICO: CoreInfo = c("picodrive", "PicoDrive");
-    match system {
-        "nes" => const { &[c("mesen", "Mesen"), c("fceumm", "FCEUmm"), c("nestopia", "Nestopia UE")] },
-        "fds" => const { &[c("fceumm", "FCEUmm"), c("mesen", "Mesen"), c("nestopia", "Nestopia UE")] },
-        "gb" => const { &[c("gambatte", "Gambatte"), c("sameboy", "SameBoy"), c("mgba", "mGBA")] },
-        "gba" => const { &[c("mgba", "mGBA"), c("vbam", "VBA-M"), c("gpsp", "gpSP")] },
-        "nds" => const { &[c("melondsds", "melonDS DS"), c("desmume", "DeSmuME")] },
-        "snes" => const { &[c("snes9x", "Snes9x"), c("bsnes", "bsnes"), c("mesen-s", "Mesen-S")] },
-        "n64" => const { &[c("mupen64plus_next", "Mupen64Plus-Next"), c("parallel_n64", "ParaLLEl N64")] },
-        "vb" => const { &[c("mednafen_vb", "Beetle VB")] },
-        "pokemini" => const { &[c("pokemini", "PokeMini")] },
-        "gc" | "wii" => const { &[c("dolphin", "Dolphin")] },
-        "3ds" => const { &[c("azahar", "Azahar"), c("citra", "Citra")] },
-        "xbox" => const { &[c("xemu", "xemu")] },
-        "32x" => const { &[PICO] },
-        "megadrive" => const { &[GPGX, PICO, c("blastem", "BlastEm")] },
-        "sms" | "gg" => const { &[GPGX, c("gearsystem", "Gearsystem"), c("smsplus", "SMS Plus GX")] },
-        "sg1000" => const { &[GPGX, c("gearsystem", "Gearsystem")] },
-        "segacd" => const { &[c("genesis_plus_gx", "Genesis Plus GX"), c("picodrive", "PicoDrive")] },
-        "a2600" => const { &[c("stella", "Stella"), c("stella2014", "Stella 2014")] },
-        "a7800" => const { &[c("prosystem", "ProSystem")] },
-        "lynx" => const { &[c("handy", "Handy"), c("mednafen_lynx", "Beetle Lynx")] },
-        "jaguar" => const { &[c("virtualjaguar", "Virtual Jaguar")] },
-        "ws" => const { &[c("mednafen_wswan", "Beetle Cygne")] },
-        "ngp" => const { &[c("mednafen_ngp", "Beetle NeoPop"), c("race", "RACE")] },
-        "pce" => const { &[c("mednafen_pce", "Beetle PCE"), c("mednafen_pce_fast", "Beetle PCE Fast")] },
-        "psx" => const { &[c("pcsx_rearmed", "PCSX ReARMed"), c("swanstation", "SwanStation"), c("mednafen_psx_hw", "Beetle PSX HW")] },
-        "ps2" => const { &[c("pcsx2", "LRPS2"), c("play", "Play!")] },
-        "psp" => const { &[c("ppsspp", "PPSSPP")] },
-        "saturn" => const { &[c("mednafen_saturn", "Beetle Saturn"), c("yabause", "Yabause"), c("kronos", "Kronos")] },
-        "dreamcast" => const { &[c("flycast", "Flycast")] },
-        "3do" => const { &[c("opera", "Opera")] },
-        "arcade" => const { &[c("fbneo", "FinalBurn Neo"), c("mame2003_plus", "MAME 2003-Plus"), c("mame", "MAME")] },
-        _ => &[],
-    }
-}
-
-pub fn by_id(id: &str) -> Option<&'static CoreInfo> {
-    gamechecker::systems::SYSTEMS.iter().find_map(|s| for_system(&s.id).iter().find(|c| c.id == id))
-}
 
 /// How a core reads discs through libretro's file system, so that they can be streamed
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,9 +19,10 @@ pub enum Streams {
 
 /// None: not at all, or it is not known to work.
 pub fn streams(core: &str) -> Option<Streams> {
-    match core {
-        "dolphin" | "genesis_plus_gx" | "picodrive" | "flycast" | "mednafen_pce" | "mednafen_pce_fast" | "pcsx_rearmed" | "ppsspp" | "opera" => Some(Streams::Always),
-        "mednafen_saturn" | "mednafen_psx_hw" | "swanstation" | "pcsx2" => Some(Streams::WithScheme),
+    match NOTES["streams"][core].as_str()? {
+        "always" => Some(Streams::Always),
+        "with scheme" => Some(Streams::WithScheme),
+        "android" => cfg!(target_os = "android").then_some(Streams::Always),
         _ => None,
     }
 }
@@ -95,75 +39,55 @@ pub fn for_game(settings: &crate::settings::Settings, system: &str, key: &str, t
 /// have something in it.
 pub type Bios = &'static [(&'static str, &'static str)];
 
-/// What a core cannot do without, under the names RetroArch's core information gives. (That also
-/// says which are optional, but not reliably.)
+/// What a core has to do with BIOS files, for one console
+#[derive(Clone, Copy, Default)]
+struct Files {
+    needed: &'static [Bios],
+    useful: &'static [Bios],
+    optional: &'static [Bios],
+    only_discs: bool,
+}
+
+/// What notes.json says of these, in the user's language: `text::of`
+#[allow(dead_code)]
+const KINDS_OF_BIOS: [&str; 11] = [
+    mark!("US"), mark!("Europe"), mark!("Japan"), mark!("US and Europe"), mark!("most games"), mark!("Lynx boot image"), mark!("from a PSP"), mark!("from a PS3"),
+    mark!("any PlayStation 2 BIOS"), mark!("MCPX boot ROM"), mark!("flash BIOS"),
+];
+
+/// By console and core
+static BIOS: LazyLock<HashMap<(&str, &str), Files>> = LazyLock::new(|| {
+    let list = |all: &'static Value| -> &'static [Bios] {
+        let file = |f: &'static Value| (f[0].as_str().unwrap_or_default(), f[1].as_str().unwrap_or_default());
+        let groups: Vec<Bios> = all.as_array().into_iter().flatten().map(|g| &*g.as_array().into_iter().flatten().map(file).collect::<Vec<_>>().leak()).collect();
+        groups.leak()
+    };
+    let cores = NOTES["bios"].as_object().into_iter().flatten().flat_map(|(system, cores)| cores.as_object().into_iter().flatten().map(move |(core, f)| (system, core, f)));
+    cores.map(|(system, core, f)| ((system.as_str(), core.as_str()), Files { needed: list(&f["needed"]), useful: list(&f["useful"]), optional: list(&f["optional"]), only_discs: f["only discs"] == true })).collect()
+});
+
+/// What rfe knows of it, or else what libretro says
+fn files(core: &str, system: &str) -> Files {
+    BIOS.get(&(system, core)).or_else(|| BIOS.get(&(system, "*"))).copied()
+        .or_else(|| by_id(core).map(|c| Files { needed: c.needed, optional: c.optional, ..Default::default() })).unwrap_or_default()
+}
+
+/// What a core cannot do without
 pub fn bios(core: &str, system: &str, rom: &Path) -> &'static [Bios] {
-    const FDS: &[Bios] = &[&[("disksys.rom", "Famicom Disk System")]];
-    const SEGA_CD: &[Bios] = &[&[("bios_CD_U.bin", mark!("US")), ("bios_CD_E.bin", mark!("Europe")), ("bios_CD_J.bin", mark!("Japan"))]];
-    const PC_ENGINE_CD: &[Bios] = &[&[("syscard3.pce", mark!("most games")), ("syscard2.pce", ""), ("syscard1.pce", ""), ("gexpress.pce", "Game Express")]];
-    const LYNX: &[Bios] = &[&[("lynxboot.img", mark!("Lynx boot image"))]];
-    const PLAYSTATION: &[Bios] = &[&[
-        ("scph5501.bin", mark!("US")), ("scph5502.bin", mark!("Europe")), ("scph5500.bin", mark!("Japan")), ("psxonpsp660.bin", mark!("from a PSP")), ("ps1_rom.bin", mark!("from a PS3")),
-    ]];
-    const BEETLE_PLAYSTATION: &[Bios] = &[&[
-        ("scph5501.bin", mark!("US")), ("scph5502.bin", mark!("Europe")), ("scph5500.bin", mark!("Japan")), ("psxonpsp660.bin", mark!("from a PSP")), ("ps1_rom.bin", mark!("from a PS3")),
-        ("openbios.bin", "OpenBIOS"),
-    ]];
-    const PLAYSTATION_2: &[Bios] = &[&[("pcsx2/bios/", mark!("any PlayStation 2 BIOS"))]];
-    const SATURN: &[Bios] = &[&[("mpr-17933.bin", mark!("US and Europe")), ("sega_101.bin", mark!("Japan"))]];
-    const KRONOS: &[Bios] = &[&[("mpr-17933.bin", mark!("US and Europe")), ("sega_101.bin", mark!("Japan")), ("saturn_bios.bin", "")]];
-    const OPERA: &[Bios] = &[&[
-        ("panafz10.bin", "Panasonic FZ-10"), ("panafz1.bin", "Panasonic FZ-1"), ("goldstar.bin", "Goldstar"), ("sanyotry.bin", "Sanyo"), ("panafz1j.bin", mark!("Japan")),
-        ("panafz10-norsa.bin", ""), ("panafz10e-anvil.bin", ""), ("panafz10e-anvil-norsa.bin", ""), ("panafz1j-norsa.bin", ""),
-    ]];
-    const XBOX: &[Bios] = &[&[("xemu/mcpx_1.0.bin", mark!("MCPX boot ROM"))], &[("xemu/Complex_4627v1.03.bin", mark!("flash BIOS"))]];
     let disc = || rom.extension().is_some_and(|e| ["cue", "chd", "ccd", "toc", "iso", "m3u"].iter().any(|d| e.eq_ignore_ascii_case(d)));
-    match (system, core) {
-        ("fds", _) => FDS,
-        ("segacd", _) => SEGA_CD,
-        ("pce", _) if disc() => PC_ENGINE_CD,
-        ("lynx", "mednafen_lynx") => LYNX,
-        ("psx", "swanstation") => PLAYSTATION,
-        ("psx", "mednafen_psx_hw") => BEETLE_PLAYSTATION,
-        ("ps2", "pcsx2") => PLAYSTATION_2,
-        ("saturn", "mednafen_saturn") => SATURN,
-        // It says that its replacement for one is not to be used any more.
-        ("saturn", "kronos") => KRONOS,
-        ("3do", _) => OPERA,
-        ("xbox", _) => XBOX,
-        _ => &[],
-    }
+    let files = files(core, system);
+    if files.only_discs && !disc() { &[] } else { files.needed }
 }
 
 /// What a core runs better with. Without them it has its own replacement (HLE).
 pub fn useful_bios(core: &str, system: &str) -> &'static [Bios] {
-    const PLAYSTATION: &[Bios] = &[&[("scph5501.bin", "US"), ("scph5502.bin", "Europe"), ("scph5500.bin", "Japan"), ("psxonpsp660.bin", ""), ("ps1_rom.bin", "")]];
-    match (system, core) {
-        ("psx", "pcsx_rearmed") => PLAYSTATION,
-        ("pokemini", "pokemini") => &[&[("bios.min", "")]],
-        ("gba", "mgba" | "vbam" | "gpsp") => &[&[("gba_bios.bin", "")]],
-        ("lynx", "handy") => &[&[("lynxboot.img", "")]],
-        ("saturn", "yabause") => &[&[("saturn_bios.bin", "")]],
-        ("dreamcast", "flycast") => &[&[("dc/dc_boot.bin", "")]],
-        _ => &[],
-    }
+    files(core, system).useful
 }
 
 /// What a core uses if it is there, but games play the same without it: the console's own first screen, for
 /// one. rfe says whether it is there, and does not look for it among the games.
 pub fn spare_bios(core: &str, system: &str) -> &'static [Bios] {
-    match (system, core) {
-        ("gb", "gambatte" | "mgba") => &[&[("gb_bios.bin", "")], &[("gbc_bios.bin", "")]],
-        ("gb", "sameboy") => &[&[("dmg_boot.bin", "")], &[("cgb_boot.bin", "")]],
-        ("nds", "melondsds" | "desmume") => &[&[("bios7.bin", "")], &[("bios9.bin", "")], &[("firmware.bin", "")]],
-        ("gc", "dolphin") => &[&[("dolphin-emu/Sys/GC/USA/IPL.bin", "")], &[("dolphin-emu/Sys/GC/EUR/IPL.bin", "")], &[("dolphin-emu/Sys/GC/JAP/IPL.bin", "")]],
-        ("megadrive", "genesis_plus_gx" | "blastem") => &[&[("bios_MD.bin", "")]],
-        ("sms", "genesis_plus_gx") => &[&[("bios_U.sms", "")], &[("bios_E.sms", "")], &[("bios_J.sms", "")]],
-        ("sms", "gearsystem" | "smsplus") => &[&[("bios.sms", "")]],
-        ("gg", "genesis_plus_gx" | "gearsystem") => &[&[("bios.gg", "")]],
-        ("a7800", "prosystem") => &[&[("7800 BIOS (U).rom", "")]],
-        _ => &[],
-    }
+    files(core, system).optional
 }
 
 /// $XDG_CONFIG_HOME/rfe and its folders.
@@ -298,20 +222,6 @@ pub struct Progress {
     pub cancel: AtomicBool,
 }
 
-/// RetroArch's DEFAULT_BUILDBOT_SERVER_URL, by architecture.
-fn server() -> Result<String, String> {
-    let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("android", "aarch64") => return Ok("https://buildbot.libretro.com/nightly/android/latest/arm64-v8a".into()),
-        ("android", "x86_64") => return Ok("https://buildbot.libretro.com/nightly/android/latest/x86_64".into()),
-        ("linux", "x86_64") => "x86_64",
-        ("linux", "x86") => "x86",
-        ("linux", "aarch64") => "aarch64",
-        ("linux", "arm") => "armhf",
-        (os, arch) => return Err(t!("no cores available for {os} {arch}", os, arch)),
-    };
-    Ok(format!("https://buildbot.libretro.com/nightly/linux/{arch}/latest"))
-}
-
 /// For requests to websites
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -345,20 +255,14 @@ pub fn receive(mut response: ureq::http::Response<ureq::Body>, progress: &Progre
 
 /// What libretro says about the version of a core that is on its server now, see `netplay::versions`
 pub fn signature(core: &str) -> Result<Vec<u8>, String> {
-    let file = format!("{}.sig", server_name(core));
-    let response = agent().get(format!("{}/{file}", server()?)).call().map_err(|e| format!("{file}: {e}"))?;
+    let file = format!("{}.sig", by_id(core).map_or(core, |c| c.file));
+    let response = agent().get(format!("{}/{file}", crate::catalog::server()?)).call().map_err(|e| format!("{file}: {e}"))?;
     receive(response, &Progress::default(), 1 << 16)
-}
-
-/// What a core's file is called on the server. Android's have another name there, which their signatures name too.
-fn server_name(core: &str) -> String {
-    format!("{core}_libretro{}.so", if cfg!(target_os = "android") { "_android" } else { "" })
 }
 
 /// Downloads, checks and installs a core. The file only appears under its name when complete.
 pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(), String> {
-    let server = server()?;
-    let name = server_name(core.id);
+    let (server, name) = (crate::catalog::server()?, core.file);
     let file = format!("{name}.zip");
     let response = match agent().get(format!("{server}/{file}")).call() {
         Err(ureq::Error::StatusCode(404)) => return Err(t!("{file} not found on server", file)),
@@ -367,7 +271,7 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
     let packed = receive(response, progress, 2 << 30)?;
 
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(packed)).map_err(|e| format!("{file}: {e}"))?;
-    let mut member = archive.by_name(&name).map_err(|e| format!("{file}: {e}"))?;
+    let mut member = archive.by_name(name).map_err(|e| format!("{file}: {e}"))?;
     let mut library = Vec::new();
     // This checks the CRC32 in the archive. The one in the server's index (.index-extended) is not always that
     // of the core it has.
@@ -378,7 +282,7 @@ pub fn download(core: &CoreInfo, dest: &Path, progress: &Progress) -> Result<(),
     {
         let sig = format!("{name}.sig");
         let response = agent().get(format!("{server}/{sig}")).call().map_err(|e| format!("{sig}: {e}"))?;
-        crate::coresig::check(&name, &library, &receive(response, &Progress::default(), 1 << 16)?)?;
+        crate::coresig::check(name, &library, &receive(response, &Progress::default(), 1 << 16)?)?;
         write_atomic_as(dest, &library, 0o444).map_err(|e| format!("{}: {e}", dest.display()))
     }
     #[cfg(not(target_os = "android"))]
@@ -494,7 +398,7 @@ mod tests {
         // Set by hand, but not started yet
         s.set_of_game("c", "core", Some("mesen")).unwrap();
         assert_eq!((core("c", &all), core("d", &all)), (Some("mesen"), Some("nestopia")));
-        assert_eq!(for_game(&s, "gb", "e", |_| true).map(|c| c.id), Some("gambatte"));
+        assert_eq!(for_game(&s, "gb", "e", |_| true).map(|c| c.id), Some("sameboy"));
         std::fs::remove_file(&s.path).unwrap();
     }
 
@@ -506,25 +410,32 @@ mod tests {
     }
 
     #[test]
-    fn all_are_described() {
-        let all = gamechecker::systems::SYSTEMS.iter().flat_map(|s| for_system(&s.id));
-        assert!(all.clone().count() > 40);
-        all.for_each(|c| assert!(!about(c.id).is_empty(), "{}", c.id));
+    fn notes_are_right() {
+        let there = |system: &str, core: &str| core == "*" || for_system(system).iter().any(|c| c.id == core);
+        for (system, core) in BIOS.keys() {
+            assert!(there(system, core), "{system} {core}");
+        }
+        for (core, how) in NOTES["streams"].as_object().unwrap() {
+            assert!(by_id(core).is_some() && (streams(core).is_some() || how == "android"), "{core}");
+        }
+        assert!(BIOS.values().flat_map(|f| f.needed.iter().chain(f.useful).chain(f.optional)).all(|g| !g.is_empty() && g.iter().all(|f| !f.0.is_empty())));
+        // Those that rfe says nothing about: as libretro does
+        assert_eq!(bios("yabasanshiro", "saturn", Path::new("a.cue")).len(), by_id("yabasanshiro").unwrap().needed.len());
     }
 
     #[test]
     fn bios_files() {
         let system = std::env::temp_dir().join(format!("rfe-bios-files-{}", std::process::id()));
         let dirs = Dirs { cores: PathBuf::new(), system: system.clone(), saves: PathBuf::new(), secrets: PathBuf::new(), layouts: PathBuf::new(), mappings: PathBuf::new(), settings: PathBuf::new(), states: PathBuf::new(), shaders: PathBuf::new(), cache: PathBuf::new(), kept: PathBuf::new(), hacks: PathBuf::new(), manuals: PathBuf::new() };
-        let missing = |system: &str, core: usize, rom: &str| dirs.missing_bios(&for_system(system)[core], system, Path::new(rom)).len();
+        let missing = |system: &str, core: &str, rom: &str| dirs.missing_bios(by_id(core).unwrap(), system, Path::new(rom)).len();
         std::fs::create_dir_all(system.join("pcsx2/bios")).unwrap();
-        assert_eq!((missing("psx", 0, "a.cue"), missing("psx", 1, "a.cue")), (0, 1));
-        assert_eq!((missing("pce", 0, "a.pce"), missing("pce", 0, "a.CUE")), (0, 1));
-        assert_eq!((missing("ps2", 0, "a.iso"), missing("xbox", 0, "a.iso")), (1, 2));
+        assert_eq!((missing("psx", "pcsx_rearmed", "a.cue"), missing("psx", "swanstation", "a.cue")), (0, 1));
+        assert_eq!((missing("pce", "mednafen_pce", "a.pce"), missing("pce", "mednafen_pce", "a.CUE")), (0, 1));
+        assert_eq!((missing("ps2", "pcsx2", "a.iso"), missing("xbox", "xemu", "a.iso")), (1, 2));
         // One region's is enough.
         std::fs::write(system.join("scph5502.bin"), "").unwrap();
         std::fs::write(system.join("pcsx2/bios/any.bin"), "").unwrap();
-        assert_eq!((missing("psx", 1, "a.cue"), missing("ps2", 0, "a.iso")), (0, 0));
+        assert_eq!((missing("psx", "swanstation", "a.cue"), missing("ps2", "pcsx2", "a.iso")), (0, 0));
         std::fs::remove_dir_all(system).unwrap();
     }
 

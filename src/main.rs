@@ -10,6 +10,7 @@ mod content;
 mod core;
 mod artwork;
 mod cheats;
+mod catalog;
 mod chart;
 mod cores;
 #[cfg(any(target_os = "android", test))]
@@ -450,8 +451,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
                     title: file.to_string(),
                     text: if problem.is_empty() { String::new() } else { t!("BIOS folder: {folder}. Alternatively, select another core:", folder = dirs.system.display()) },
                     problem: std::mem::take(&mut problem),
-                    // Those that failed stay, at the end: the cause may be mended by now.
-                    cores: known.iter().filter(|c| !failed.contains(&c.id)).chain(known.iter().filter(|c| failed.contains(&c.id))).collect(),
+                    failed: failed.clone(),
                     system: system.id.clone(),
                     rom: rom.into(),
                 };

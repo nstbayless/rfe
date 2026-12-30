@@ -262,6 +262,9 @@ impl Page<'_> {
             let (rows, some) = if self.pictures { (11, 5) } else { (15, 7) };
             return if self.items.len() + headings <= rows { self.items.len() } else { some };
         }
+        if self.items.iter().any(|i| !i.about.is_empty()) {
+            return VISIBLE_SAID;
+        }
         if self.mono { VISIBLE_SMALL } else if self.pictures { VISIBLE_PICTURES } else { VISIBLE }
     }
 }
@@ -532,6 +535,8 @@ const BLINK: Duration = Duration::from_millis(500);
 const VISIBLE: usize = 11;
 /// The same on a page with `pictures`
 const VISIBLE_PICTURES: usize = 8;
+/// The same if something is said of them below
+const VISIBLE_SAID: usize = 6;
 /// The same on a page with `mono`
 const VISIBLE_SMALL: usize = 20;
 /// So many lines of a log are seen (its height is in menu.css).
@@ -1438,7 +1443,9 @@ impl Menu {
             }
             self.keep_clear();
             self.doc.resolve(0.0);
-            let needs = height(self, "main") - (height(self, "#text") - TEXT).max(0.0) + SPARE;
+            // Of a long list, only a part is shown later.
+            let unseen = if page.items.iter().any(|i| !i.about.is_empty()) { page.items.len().saturating_sub(page.visible()) as f64 * height(self, ".mako-list-item") } else { 0.0 };
+            let needs = height(self, "main") - unseen - (height(self, "#text") - TEXT).max(0.0) + SPARE;
             // Lines that have to be broken are worse than small ones.
             let lines: Vec<f32> = self.doc.query_selector_all(".mako-list-item").unwrap_or_default().into_iter().filter_map(|n| Some(self.doc.get_node(n)?.final_layout().size.height)).collect();
             let least = lines.iter().copied().fold(f32::MAX, f32::min);
