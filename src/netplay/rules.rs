@@ -1,7 +1,7 @@
 //! How a game is played together: what the host can set, and what is usual for a console (assets/netplay/systems.json).
 use super::session::{MOST_DELAY, MOST_ROLLBACK};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use crate::overrides::Circumstance;
 use std::sync::LazyLock;
 
 static KNOWN: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../assets/netplay/systems.json")).expect("it is checked by a test"));
@@ -20,18 +20,15 @@ pub struct Abilities {
     pub random: bool,
     /// What it is called when the core talks to the others by itself, if it can
     pub packets: Option<String>,
-    /// Options that it needs for that
-    pub options: BTreeMap<String, String>,
-    /// There can be one for each client on every device, which `packets` connects: the options that it needs besides
-    pub each: Option<BTreeMap<String, String>>,
+    /// There can be one for each client on every device, which `packets` connects.
+    pub each: bool,
 }
 
 pub fn abilities(core: &str) -> Abilities {
     let c = &KNOWN["cores"][core];
-    let list = |v: &Value| v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
     Abilities {
         most_rollback: c["most rollback"].as_u64().unwrap_or(MOST_ROLLBACK), settles: c["settles"] == true, random: c["random"] == true, packets: c["packets"].as_str().map(String::from),
-        options: list(&c["options"]), each: c["for each"].is_object().then(|| list(&c["for each"])),
+        each: c["for each"] == true,
     }
 }
 
@@ -49,7 +46,7 @@ impl Rules {
     /// The rules that a game begins with. `quick`: over a cable. Only there is what the core itself sends always in time.
     pub fn usual(system: &str, core: &str, quick: bool) -> Rules {
         let can = abilities(core);
-        Rules { packets: quick && can.packets.is_some(), each: can.each.is_some(), rollback: KNOWN["systems"][system]["rollback"].as_u64().unwrap_or(0).min(can.most_rollback), delay: None }
+        Rules { packets: quick && can.packets.is_some(), each: can.each, rollback: KNOWN["systems"][system]["rollback"].as_u64().unwrap_or(0).min(can.most_rollback), delay: None }
     }
 
     pub fn json(&self) -> Value {
@@ -66,6 +63,12 @@ impl Rules {
     /// Every device runs a console for each client.
     pub fn runs_all(&self) -> bool {
         self.each && !self.packets
+    }
+
+    /// What overrides.json is asked with. `mixed`: see `versions::are_mixed`
+    pub fn circumstances(&self, mixed: bool) -> Vec<Circumstance> {
+        let all = [(Circumstance::Netplay, true), (Circumstance::Packets, self.packets), (Circumstance::PerClient, self.runs_all()), (Circumstance::MixedProcessors, mixed)];
+        all.into_iter().filter(|c| c.1).map(|c| c.0).collect()
     }
 }
 

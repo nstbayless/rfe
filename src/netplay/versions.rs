@@ -78,6 +78,12 @@ pub fn facts(dirs: &Dirs, id: &str) -> Option<Facts> {
     Some(facts)
 }
 
+/// Do the devices have different kinds of processors, such as x86-64 and ARM? The same core may then not do quite the same.
+pub fn are_mixed(all: &[Facts]) -> bool {
+    let kind = |f: &Facts| f.platform.rsplit('-').next().unwrap_or_default().to_string();
+    all.windows(2).any(|f| kind(&f[0]) != kind(&f[1]))
+}
+
 /// What there is to say if not all have the same
 #[derive(Clone, Debug, PartialEq)]
 pub struct Advice {
@@ -110,6 +116,7 @@ mod tests {
         // Built for something else, it cannot be the same file.
         assert_eq!(advice(&[a.clone(), c.clone()]), None);
         assert_eq!(advice(&[a.clone(), b.clone(), c.clone()]), Some(Advice { latest: Some(b.clone()), others: vec!["A".into()] }));
+        assert!(are_mixed(&[a.1.clone(), b.1.clone(), c.1.clone()]) && !are_mixed(&[a.1.clone(), b.1.clone()]) && !are_mixed(&[]));
         let (d, e) = (of("D", 0, "p", "linux-x86_64", "1"), of("E", 0, "q", "linux-x86_64", "1"));
         assert_eq!(advice(&[d.clone(), e]), Some(Advice { latest: None, others: vec!["D".into(), "E".into()] }));
         assert_eq!(advice(&[d, a]).unwrap().others, ["D"]);

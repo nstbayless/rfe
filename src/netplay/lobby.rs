@@ -13,6 +13,7 @@ use super::rules::{abilities, delay_for, Rules};
 use super::session::HOST;
 use super::versions::{self, Facts};
 use super::wire::Reader;
+use crate::overrides::Overrides;
 use crate::cores::{by_id, Dirs, Progress};
 use crate::settings::{game_key, Settings};
 use serde_json::{json, Value};
@@ -797,6 +798,20 @@ impl Lobby {
     }
 
     /// The host starts the game for all.
+    fn all_facts(&self) -> Vec<Facts> {
+        self.members.iter().filter_map(|m| m.status.facts.clone()).collect()
+    }
+
+    /// Do the devices here have different kinds of processors?
+    pub fn is_mixed(&self) -> bool {
+        versions::are_mixed(&self.all_facts())
+    }
+
+    /// What will be different from the host's options in this game
+    pub fn overrides(&self) -> Overrides {
+        Overrides::of(self.offer.as_ref().map_or("", |o| &o.core), &self.rules.circumstances(self.is_mixed()))
+    }
+
     pub fn start(&mut self) -> Result<(), String> {
         self.may_start()?;
         let (delay, Some(offer)) = (self.delay(), &self.offer) else { return Ok(()) };
@@ -804,16 +819,10 @@ impl Lobby {
         // Each game's numbers are apart from those of the one before, also if that was put right many times.
         self.epoch = (self.epoch & 0xffff_0000).wrapping_add(0x1_0000);
         let players = self.members.iter().map(|m| Player { id: m.id, name: m.name.clone(), colour: m.colour, slots: 0 }).collect();
-        let facts: Vec<Facts> = self.members.iter().filter_map(|m| m.status.facts.clone()).collect();
-        let mut options = offer.options.clone();
-        if self.rules.packets || self.rules.runs_all() {
-            options.extend(can.options);
-        }
-        if self.rules.runs_all() {
-            options.extend(can.each.unwrap_or_default());
-        }
+        let facts = self.all_facts();
         let start = Start {
-            me: HOST, players, packets: self.rules.packets, each: self.rules.runs_all(), time: super::clock::now(), rollback: if self.rules.packets || self.rules.runs_all() { 0 } else { self.rules.rollback }, delay, epoch: self.epoch, settles: can.settles, options,
+            me: HOST, players, packets: self.rules.packets, each: self.rules.runs_all(), time: super::clock::now(), rollback: if self.rules.packets || self.rules.runs_all() { 0 } else { self.rules.rollback }, delay, epoch: self.epoch, settles: can.settles, options: offer.options.clone(),
+            overrides: self.overrides(),
             core: offer.core.clone(), system: offer.system.clone(), same: facts.windows(2).all(|f| f[0].is_same(&f[1])), sets_up: true, ..Default::default()
         };
         let mut words = start.json();
@@ -858,7 +867,7 @@ impl Lobby {
             if start.packets {
                 // It is this player's own console.
                 let own = Settings { path: self.dirs.settings.clone(), game: Some(game_key(&start.system, &ready.game)) };
-                start.options = own.options(&start.core).into_iter().chain(abilities(&start.core).options).collect();
+                start.options = own.options(&start.core).into_iter().collect();
             } else if !start.each {
                 // What is saved is the host's.
                 let saves = folder.join(format!("saves-{}", start.epoch >> 16));

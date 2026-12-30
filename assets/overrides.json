@@ -1,0 +1,19 @@
+{
+  "about": [
+    "What is set differently for a while, without being saved: core options, and rfe's own settings. Used by src/overrides.rs.",
+    "Each of the rules counts from the start of a game to its end if its circumstances are there. The user can still change",
+    "what it sets in the suspend menu, for that game only. If several set the same, the last one counts.",
+    "all: these circumstances have to be there. any: at least one of these. core: only with this core.",
+    "options: of the core. settings: rfe's, by the names in src/overrides.rs.",
+    "Circumstances: 'netplay', 'stress test', 'packets' (each device runs its own console, and the core talks to the others),",
+    "'per client' (every device runs a console for each client), 'mixed processors' (the devices' are of different kinds).",
+    "In netplay the host decides, and all devices do the same."
+  ],
+  "rules": [
+    { "any": ["stress test"], "settings": { "show fps": true } },
+    { "core": "melondsds", "any": ["packets", "per client", "stress test"], "options": { "melonds_mac_address_mode": "from-username", "melonds_firmware_username": "guess_username" } },
+    { "core": "melondsds", "all": ["per client"], "options": { "melonds_jit_fast_memory": "disabled", "melonds_render_mode": "software" } },
+    { "about": "The internet would answer each device differently.", "core": "melondsds", "all": ["netplay", "per client"], "options": { "melonds_network_mode": "disabled" } },
+    { "about": "Its JIT counts cycles differently on x86 and ARM, so the games drift apart.", "core": "melondsds", "all": ["per client", "mixed processors"], "options": { "melonds_jit_enable": "disabled" } }
+  ]
+}

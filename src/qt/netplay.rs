@@ -4,6 +4,7 @@ use super::*;
 use crate::disk;
 use crate::home::Line;
 use crate::menu::Leaves;
+use crate::overrides::Circumstance::MixedProcessors;
 use crate::library::{Boxes, Entry};
 use crate::netplay::find::{self, Finder};
 use crate::netplay::link::{Way, PORT};
@@ -641,7 +642,7 @@ impl Qt {
         let (can, rules) = (abilities(&offer.core), session.rules);
         let protocol = can.packets.clone().filter(|_| rules.packets).map_or(t!("Lockstep").to_string(), |p| p);
         lines.push(line(Do::Protocol, t!("Protocol"), protocol, if rules.packets { t!("Each device runs its own console") } else if rules.each { t!("Every device runs all consoles") } else { t!("Every device runs the same console") }, can.packets.is_some()));
-        lines.push(line(Do::Consoles, t!("Consoles"), if rules.packets || rules.each { t!("Per client").into() } else { "1".into() }, if rules.runs_all() { t!("Needs a fast device") } else { t!("Number of emulated consoles") }, can.each.is_some() && !rules.packets));
+        lines.push(line(Do::Consoles, t!("Consoles"), if rules.packets || rules.each { t!("Per client").into() } else { "1".into() }, if rules.runs_all() && session.overrides().is_because(MixedProcessors) { t!("Slower than usual: the devices have different processors") } else if rules.runs_all() { t!("Needs a fast device") } else { t!("Number of emulated consoles") }, can.each && !rules.packets));
         let rolls = !rules.packets && !rules.each && can.most_rollback > 0;
         let note = if rules.packets { t!("Lockstep only") } else if rules.each { t!("Only with one console") } else if rolls { t!("Hides delay by predicting input. Needs a fast device.") } else { t!("Not supported by this core") };
         lines.push(line(Do::Rollback, t!("Rollback frames"), if rolls { rules.rollback.to_string() } else { "0".into() }, note, rolls));

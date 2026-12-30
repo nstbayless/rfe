@@ -495,8 +495,9 @@ mod tests {
         let (core, game) = (of("CORE"), of("ROM"));
         let (root, dirs) = crate::warm::tests::dirs("two-consoles");
         std::fs::create_dir_all(&dirs.system).unwrap();
-        let can = super::super::rules::abilities("melondsds");
-        let options: HashMap<String, String> = can.options.into_iter().chain(can.each.unwrap()).collect();
+        // All that rules can set, also what is only for devices with different processors
+        use crate::overrides::{Circumstance::*, Overrides};
+        let options: HashMap<String, String> = Overrides::of("melondsds", &[Netplay, PerClient, MixedProcessors]).values().collect();
         let players: Vec<Player> = (0..2).map(|id| Player { id, name: format!("P{id}"), colour: [0; 3], slots: 1 << id }).collect();
         clock::begin(1_798_000_000);
         state().username = CString::new("P0").ok();

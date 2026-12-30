@@ -6,8 +6,8 @@
     "settles: its states leave something out, but all devices stay the same if each restores its own state before each frame.",
     "random: its memory is different each time when it is turned on, so all begin with the host's state.",
     "packets: it can talk to the same core on other devices by itself, one console for each, and what that is called.",
-    "options: what a core has to be set to for that.",
-    "for each: every device can also run one console for each client, connected by those packets. What a core has to be set to besides"
+    "for each: every device can also run one console for each client, connected by those packets.",
+    "What a core has to be set to for these is in ../overrides.json."
   ],
   "systems": {
     "nes": { "rollback": 5 },
@@ -30,6 +30,6 @@
     "stella": { "random": true },
     "stella2014": { "random": true, "most rollback": 0 },
     "mgba": { "most rollback": 0 },
-    "melondsds": { "packets": "DS Wireless Emulation", "options": { "melonds_mac_address_mode": "from-username", "melonds_firmware_username": "guess_username" }, "for each": { "melonds_jit_fast_memory": "disabled", "melonds_render_mode": "software", "melonds_network_mode": "disabled" } }
+    "melondsds": { "packets": "DS Wireless Emulation", "for each": true }
   }
 }

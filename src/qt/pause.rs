@@ -2,6 +2,7 @@
 //! lists in the desktop window.
 use super::*;
 use super::achievements::{self, Ra, RaLine};
+use crate::overrides::SHOW_FPS;
 use crate::achievements::Account;
 use crate::core::{state, CoreOption};
 use crate::ui::Shading;
@@ -215,7 +216,8 @@ impl Qt {
                 lines.extend(s.into_iter().map(|o| {
                     let now = state().option_value(&o.key);
                     let label = o.values.iter().find(|v| v.0 == now).map_or(now.clone(), |v| v.1.clone());
-                    Line::new(o.name, label, o.about.lines().next().unwrap_or(""))
+                    let about = game.overrides().option(&o.key).map_or_else(|| o.about.lines().next().unwrap_or("").into(), |o| o.about());
+                    Line::new(o.name, label, about)
                 }));
                 if lines.is_empty() {
                     lines.push(Line::new(t!("No options"), "", ""));
@@ -231,7 +233,7 @@ impl Qt {
             }
             Place::Settings => {
                 (subtitle, turns) = (t!("Settings").into(), true);
-                let note = if game.consoles().is_some() { t!("During this stress test. Not saved") } else { t!("Frames per second during play") };
+                let note = game.overrides().setting(SHOW_FPS).map_or_else(|| t!("Frames per second during play").into(), |o| o.about());
                 let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note);
                 let lockstep = game.tuning().map(|_| Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")));
                 [fps].into_iter().chain(lockstep).chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
@@ -357,12 +359,19 @@ impl Qt {
                             return Err(t!("Not allowed in hardcore mode.").into());
                         }
                         state().choose_option(&option.key, Some(&new));
-                        self.settings.set_option(game.core(), &option.key, Some(&new))?;
+                        if game.overrides().option(&option.key).is_none() {
+                            self.settings.set_option(game.core(), &option.key, Some(&new))?;
+                        }
                     }
                     None if turn.is_none() => {
                         for option in &shown {
-                            state().choose_option(&option.key, None);
-                            self.settings.set_option(game.core(), &option.key, None)?;
+                            match game.overrides().option(&option.key) {
+                                Some(o) => state().choose_option(&option.key, Some(&o.value)),
+                                None => {
+                                    state().choose_option(&option.key, None);
+                                    self.settings.set_option(game.core(), &option.key, None)?;
+                                }
+                            }
                         }
                     }
                     None => {}

@@ -39,6 +39,7 @@ mod look;
 mod mappings;
 mod menu;
 mod multitap;
+mod overrides;
 mod netplay;
 mod pacing;
 mod partial;

@@ -2567,6 +2567,36 @@ msgstr "The emulators have drifted apart: {e}"
 msgid "Resync"
 msgstr "Resync"
 
+#: src/overrides.rs
+#, fuzzy
+msgid "netplay"
+msgstr "netplay"
+
+#: src/overrides.rs
+#, fuzzy
+msgid "stress test"
+msgstr "stress test"
+
+#: src/overrides.rs
+#, fuzzy
+msgid "wireless emulation"
+msgstr "wireless emulation"
+
+#: src/overrides.rs
+#, fuzzy
+msgid "one console per client"
+msgstr "one console per client"
+
+#: src/overrides.rs
+#, fuzzy
+msgid "devices with different processors"
+msgstr "devices with different processors"
+
+#: src/overrides.rs
+#, fuzzy
+msgid "Set for this game only ({why}). Not saved"
+msgstr "Set for this game only ({why}). Not saved"
+
 #: src/partial.rs
 #, fuzzy
 msgid "cannot write to {folder}: {e}"
@@ -4763,6 +4793,11 @@ msgstr "Per client"
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Slower than usual: the devices have different processors"
+msgstr "Slower than usual: the devices have different processors"
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Needs a fast device"
 msgstr "Needs a fast device"
 
@@ -5039,11 +5074,6 @@ msgstr "No options"
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "During this stress test. Not saved"
-msgstr "During this stress test. Not saved"
-
-#: src/qt/pause.rs
-#, fuzzy
 msgid "Netplay Lockstep..."
 msgstr "Netplay Lockstep..."
 
@@ -5056,6 +5086,11 @@ msgstr "Rollback and delay"
 #, fuzzy
 msgid "Netplay Lockstep"
 msgstr "Netplay Lockstep"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "During this stress test. Not saved"
+msgstr "During this stress test. Not saved"
 
 #: src/qt/pause.rs
 #, fuzzy

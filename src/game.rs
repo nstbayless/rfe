@@ -1,6 +1,7 @@
 //! Playing: loads a game into a core and runs it until the window is closed.
 use crate::achievements::{Account, Lockstep, Overlay, Popup, Session, Speed};
 use crate::audio::Audio;
+use crate::overrides::{Overrides, SHOW_FPS};
 use crate::content;
 use crate::core::{state, Core};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
@@ -84,8 +85,8 @@ struct Running<'a> {
     /// Others play as well, and would not have the same state.
     netplay: bool,
     stress: Option<&'a mut Stress>,
-    /// Are the frames per second seen in this stress test? None: as in the settings
-    test_fps: &'a mut Option<bool>,
+    /// What is not as in the settings now, and not to be saved
+    overrides: &'a mut Overrides,
     settings: &'a Settings,
 }
 
@@ -211,17 +212,15 @@ impl Game for Running<'_> {
     }
 
     fn shows_fps(&self) -> bool {
-        self.test_fps.unwrap_or_else(|| self.settings.shows_fps())
+        self.overrides.setting(SHOW_FPS).map_or_else(|| self.settings.shows_fps(), |o| o.value)
     }
 
     fn show_fps(&mut self, on: bool) -> Result<(), String> {
-        match self.test_fps {
-            Some(shown) => {
-                *shown = on;
-                Ok(())
-            }
-            None => self.settings.set_shows_fps(on),
-        }
+        if self.overrides.change(SHOW_FPS, on) { Ok(()) } else { self.settings.set_shows_fps(on) }
+    }
+
+    fn overrides(&self) -> &Overrides {
+        self.overrides
     }
 
     fn tuning(&self) -> Option<Tuning> {
@@ -276,7 +275,13 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         s.rolls_back = n.rollback > 0 && !n.packets;
     }
     let test = Settings::new(dirs.settings.clone()).stress_test();
-    let mut stress = if netplay.is_none() && test.on { Some(Stress::prepare(test, info, dirs, &mut options)?) } else { None };
+    let mut stress = if netplay.is_none() && test.on { Some(Stress::prepare(test, info, dirs)?) } else { None };
+    let mut overrides = match (&netplay, &stress) {
+        (Some(n), _) => n.overrides.clone(),
+        (_, Some(s)) => s.overrides(info.id),
+        _ => Overrides::default(),
+    };
+    options.extend(overrides.values());
     let each = netplay.as_ref().filter(|n| n.each).and_then(|n| n.folder.clone());
     let mut core = match (&netplay, &each) {
         (Some(n), Some(folder)) => {
@@ -327,7 +332,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         _ => With::Nobody(stress),
     };
     let mut elsewhere = None;
-    let mut result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load), with, &mut elsewhere);
+    let mut result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, dirs, &mut screen_open, (patched, load), with, &mut elsewhere, &mut overrides);
     if let (Some((settled, plugged)), Some(folder)) = (elsewhere, &each) {
         // Its console was opened as this device's own. Now it has to be the same one as at that player's device.
         if state().hw.is_some() { std::mem::forget(core) } else { drop(core) }
@@ -345,7 +350,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         let bare = Dirs { saves: consoles::folder_of(folder, crate::core::CONSOLES)?, ..dirs.clone() };
         core = Core::open(&library, &bare, options.clone())?;
         let others = Consoles::open(&players, settled.console, &consoles::With { core: &dirs.core_path(info), dirs, options: &options, game: &content.path, folder })?;
-        result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, &theirs, &mut screen_open, (patched, None), With::Settled(settled, plugged, others), &mut None);
+        result = play_loaded(ui, &mut core, info, &content.path, [rom, &played], system, &theirs, &mut screen_open, (patched, None), With::Settled(settled, plugged, others), &mut None, &mut overrides);
     }
     // The game goes before its files do, and while its OpenGL context still exists.
     if screen_open {
@@ -454,7 +459,7 @@ fn set_up_pads(ui: &mut dyn Ui, core: &Core, setup: &Setup, wiring: &mut Wiring,
 #[allow(clippy::too_many_arguments)]
 fn play_loaded(
     ui: &mut dyn Ui, core: &mut Core, info: &CoreInfo, content: &Path, [rom, played]: [&Path; 2], system: &str, dirs: &Dirs, screen_open: &mut bool,
-    (patched, mut load): (Option<u32>, Option<PathBuf>), with: With, elsewhere: &mut Option<(seats::Settled, Plugged)>,
+    (patched, mut load): (Option<u32>, Option<PathBuf>), with: With, elsewhere: &mut Option<(seats::Settled, Plugged)>, overrides: &mut Overrides,
 ) -> Result<Outcome, String> {
     if crate::stream::is_active() {
         let name = rom.file_name().unwrap_or_default().to_string_lossy();
@@ -568,7 +573,6 @@ fn play_loaded(
     // What there is to say without an account
     let mut notices: Option<Overlay> = None;
     let mut changes = None;
-    let mut test_fps = stress.is_some().then_some(true);
     let (mut shows_fps, mut counter) = (false, Counter::default());
     // How many frames netplay had run again until the last one
     let mut again = 0;
@@ -629,7 +633,7 @@ fn play_loaded(
         if let Some(place) = events.menu {
             save.store(core);
             stress.iter_mut().for_each(Stress::store);
-            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), test_fps: &mut test_fps, settings: &settings };
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), overrides, settings: &settings };
             let choice = match &mut netplay {
                 Some(n) => {
                     let before = play::options();
@@ -843,7 +847,7 @@ fn play_loaded(
             _ => None,
         };
         let lockstep = lockstep.map(|(delay, again)| Lockstep { delay, again });
-        let fps = counter.text.clone().filter(|_| test_fps.unwrap_or(shows_fps)).map(|text| Speed { text, lockstep });
+        let fps = counter.text.clone().filter(|_| overrides.setting(SHOW_FPS).map_or(shows_fps, |o| o.value)).map(|text| Speed { text, lockstep });
         match &mut achievements {
             Some(session) => session.show_fps(fps),
             None if fps.is_some() => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).fps(fps),

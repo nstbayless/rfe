@@ -109,6 +109,8 @@ pub trait Game {
     fn show_fps(&mut self, on: bool) -> Result<(), String>;
     /// Rollback and delay, in netplay that keeps all devices in step, or in a stress test
     fn tuning(&self) -> Option<Tuning>;
+    /// What is not as in the settings now, and not to be saved
+    fn overrides(&self) -> &crate::overrides::Overrides;
     /// For everybody, until the game ends
     fn tune(&mut self, rollback: u64, delay: u64);
     /// Lets the core say which options are visible.

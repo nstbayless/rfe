@@ -3,6 +3,7 @@
 use crate::core::{state, state_of, Core, Frame, Geometry, Input};
 use crate::cores::{write_atomic, CoreInfo, Dirs};
 use crate::lobby::Plugged;
+use crate::overrides::{Circumstance, Overrides};
 use crate::netplay::consoles::{Consoles, With};
 use crate::netplay::play::{self, Player, Tuning};
 use crate::netplay::session::MOST_ROLLBACK;
@@ -90,8 +91,8 @@ impl Back {
 }
 
 impl Stress {
-    /// For before the core is opened: what netplay tells it as well. `options`: the user's
-    pub fn prepare(test: Test, info: &CoreInfo, dirs: &Dirs, options: &mut HashMap<String, String>) -> Result<Stress, String> {
+    /// For before the core is opened
+    pub fn prepare(test: Test, info: &CoreInfo, dirs: &Dirs) -> Result<Stress, String> {
         let can = rules::abilities(info.id);
         let mut test = test;
         let mut news = VecDeque::new();
@@ -104,12 +105,8 @@ impl Stress {
         if several && crate::stream::is_active() {
             return Err(t!("Streamed games can only run on one console. Change this in the stress test's settings.").into());
         }
-        let connects = several && can.each.is_some();
-        // Among them is that the console takes the name.
-        options.extend(can.options);
+        let connects = several && can.each;
         if connects {
-            // In netplay the internet would answer each device differently. Here there is only one, so games can go online.
-            options.extend(can.each.unwrap_or_default().into_iter().filter(|o| o.0 != "melonds_network_mode"));
             clock::begin(clock::now());
         }
         {
@@ -121,6 +118,13 @@ impl Stress {
         let _ = std::fs::remove_dir_all(&folder);
         news.push_front(format!("{}\n{}", t!("Stress test"), test.about()));
         Ok(Stress { test, most: if can.most_rollback < MOST_ROLLBACK { can.most_rollback } else { MOST_FRAMES }, settles: can.settles, connects, others: None, folder, saves: Vec::new(), shown: 0, switched: false, own: None, back: Back::default(), held: VecDeque::new(), news })
+    }
+
+    /// What is different from the user's options
+    pub fn overrides(&self, core: &str) -> Overrides {
+        let mut now = vec![Circumstance::StressTest];
+        now.extend(self.connects.then_some(Circumstance::PerClient));
+        Overrides::of(core, &now)
     }
 
     /// Opens the other consoles, once the first one is there.
@@ -363,9 +367,9 @@ mod tests {
         std::fs::create_dir_all(&dirs.system).unwrap();
         std::fs::create_dir_all(&dirs.saves).unwrap();
         let info = crate::cores::by_id("melondsds").unwrap();
-        let mut options = HashMap::new();
         let test = Test { on: true, consoles: MOST_CONSOLES as u64, rollback: 0, delay: 0 };
-        let mut stress = Stress::prepare(test, info, &dirs, &mut options).unwrap();
+        let mut stress = Stress::prepare(test, info, &dirs).unwrap();
+        let options: HashMap<String, String> = stress.overrides(info.id).values().collect();
         let mut core = Core::open(&lib, &dirs, options.clone()).unwrap();
         core.load_game(&game).unwrap();
         stress.open(&lib, &dirs, &options, &game).unwrap();

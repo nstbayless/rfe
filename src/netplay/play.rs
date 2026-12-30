@@ -6,6 +6,7 @@ use super::rules::abilities;
 use super::link::{is_turn, Incoming, Link};
 use super::session::{Machine, Session, Tick, HOST, MOST_DELAY};
 use super::wire::{Event, Message, Pad, Reader};
+use crate::overrides::Overrides;
 use crate::core::{state, Core, Input};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -59,6 +60,8 @@ pub struct Start {
     pub settles: bool,
     /// The host's, for the core
     pub options: BTreeMap<String, String>,
+    /// What is different from them in this game
+    pub overrides: Overrides,
     /// For all but the host: a folder that is there for this session only, for what the game saves
     pub saves: Option<PathBuf>,
     /// See `Link::describe`.
@@ -88,7 +91,7 @@ impl Start {
         let players: Vec<Value> = self.players.iter().map(|p| json!({ "id": p.id, "name": p.name, "colour": p.colour, "slots": p.slots })).collect();
         json!({
             "me": self.me, "players": players, "packets": self.packets, "each": self.each, "time": self.time, "folder": self.folder.as_ref().map(|s| s.to_string_lossy()), "rollback": self.rollback, "delay": self.delay, "epoch": self.epoch, "settles": self.settles,
-            "options": self.options, "saves": self.saves.as_ref().map(|s| s.to_string_lossy()), "link": self.link, "system": self.system, "core": self.core,
+            "options": self.options, "overrides": self.overrides.json(), "saves": self.saves.as_ref().map(|s| s.to_string_lossy()), "link": self.link, "system": self.system, "core": self.core,
             "bios": self.bios.as_ref().map(|s| s.to_string_lossy()), "hacks": self.hacks, "same": self.same, "sets_up": self.sets_up,
         })
     }
@@ -98,7 +101,7 @@ impl Start {
         let player = |p: &Value| Some(Player { id: byte(&p["id"])?, name: p["name"].as_str()?.into(), colour: serde_json::from_value(p["colour"].clone()).ok()?, slots: p["slots"].as_u64()? });
         Some(Start {
             me: byte(&v["me"])?, players: v["players"].as_array()?.iter().map(player).collect::<Option<_>>()?, packets: v["packets"].as_bool()?, each: v["each"] == true, time: v["time"].as_i64().unwrap_or(0), folder: v["folder"].as_str().map(PathBuf::from), rollback: v["rollback"].as_u64()?,
-            delay: v["delay"].as_u64()?, epoch: v["epoch"].as_u64()? as u32, settles: v["settles"].as_bool()?, options: serde_json::from_value(v["options"].clone()).ok()?,
+            delay: v["delay"].as_u64()?, epoch: v["epoch"].as_u64()? as u32, settles: v["settles"].as_bool()?, options: serde_json::from_value(v["options"].clone()).ok()?, overrides: Overrides::read(&v["overrides"])?,
             saves: v["saves"].as_str().map(PathBuf::from), link: v["link"].clone(), system: v["system"].as_str().unwrap_or_default().into(), core: v["core"].as_str().unwrap_or_default().into(),
             bios: v["bios"].as_str().map(PathBuf::from), hacks: serde_json::from_value(v["hacks"].clone()).ok()?, same: v["same"] == true, sets_up: v["sets_up"] == true,
         })
@@ -868,7 +871,7 @@ mod tests {
     #[test]
     fn a_start_is_read_as_it_was_written() {
         let players = vec![Player { id: 0, name: "Ä".into(), colour: [1, 2, 255], slots: 1 }, Player { id: 1, name: "b".into(), colour: [0; 3], slots: 1 << 63 }];
-        let start = Start { me: 1, players, rollback: 5, delay: 2, epoch: 7, settles: true, options: [("k".into(), "v".into())].into(), saves: Some("/tmp/x".into()), link: json!({ "medium": "tcp" }), packets: false, each: true, time: 1_798_000_000, folder: Some("/tmp/y".into()), system: "nes".into(), core: "c".into(), bios: Some("/b".into()), hacks: Some(vec![("h".into(), "/h".into())]), same: true, sets_up: true };
+        let start = Start { me: 1, players, rollback: 5, delay: 2, epoch: 7, settles: true, options: [("k".into(), "v".into())].into(), overrides: Overrides::of("melondsds", &[crate::overrides::Circumstance::PerClient]), saves: Some("/tmp/x".into()), link: json!({ "medium": "tcp" }), packets: false, each: true, time: 1_798_000_000, folder: Some("/tmp/y".into()), system: "nes".into(), core: "c".into(), bios: Some("/b".into()), hacks: Some(vec![("h".into(), "/h".into())]), same: true, sets_up: true };
         let read = Start::read(&serde_json::from_str(&start.json().to_string()).unwrap()).unwrap();
         assert_eq!(format!("{read:?}"), format!("{start:?}"));
         assert!(Start::read(&json!({ "me": 300 })).is_none());
