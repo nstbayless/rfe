@@ -488,7 +488,7 @@ impl Lobby {
                 // It may have been made for another pad of this system.
                 layout.iter_mut().enumerate().filter(|(t, _)| !pad.targets.iter().any(|p| p.0 == *t)).for_each(|(_, sources)| sources.clear());
             }
-            Player { host: s.host.clone(), port: s.port, layout, aims: pad.aims, turns: pad.turns }
+            Player { host: s.host.clone(), port: s.port, layout, aims: pad.aims, turns: pad.turns, c_buttons: pad.targets.iter().any(|t| t.0 >= 20 && crate::glyphs::c_button(&t.1)) }
         }).collect()
     }
 

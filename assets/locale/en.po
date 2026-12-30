@@ -3810,6 +3810,16 @@ msgstr "Frames per second during play"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Stick deadzone for buttons"
+msgstr "Stick deadzone for buttons"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "How far a stick is pushed to press a button, such as a C button"
+msgstr "How far a stick is pushed to press a button, such as a C button"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Screen orientation"
 msgstr "Screen orientation"
 

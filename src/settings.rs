@@ -399,6 +399,15 @@ impl Settings {
         self.set(INTERFACE, "play", "fps", on.into())
     }
 
+    /// How far a stick has to go to press a button, in percent
+    pub fn dead_zone(&self) -> u32 {
+        self.section(INTERFACE, "play").get("stick_as_button").and_then(Value::as_u64).map_or(crate::input::DEAD_ZONE_AT_FIRST, |n| n.min(99) as u32)
+    }
+
+    pub fn set_dead_zone(&self, percent: u32) -> Result<(), String> {
+        self.set(INTERFACE, "play", "stick_as_button", percent.into())
+    }
+
     pub fn pause_by(&self) -> PauseBy {
         let set = self.section(INTERFACE, "pause");
         let is = |key: &str| set.get(key).and_then(Value::as_bool).unwrap_or(true);
@@ -522,6 +531,7 @@ mod tests {
         s.set_small_games(50.0, 8.0).unwrap();
         assert_eq!((s.cache_limits().reserve, s.cache_limits().small), (50 << 20, 8 << 20));
         assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
+        assert!(s.dead_zone() == 75 && s.set_dead_zone(60).is_ok() && s.dead_zone() == 60);
         assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
         let by = s.pause_by();
         assert!(by.grips && s.set_pause_by(PauseBy { grips: false, ..by }, true).is_ok() && !s.pause_by().grips);

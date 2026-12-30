@@ -83,6 +83,7 @@ enum Setting {
     ScanAtStart,
     ShowScan,
     ShowFps,
+    DeadZone,
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -153,6 +154,8 @@ const RESERVES: [f64; 8] = [0.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096
 const SMALLS: [f64; 8] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 /// In seconds; 0: off
 const HOLDS: [f64; 5] = [0.0, 1.0, 2.0, 3.0, 5.0];
+/// In percent
+const DEAD_ZONES: [f64; 9] = [15.0, 25.0, 35.0, 45.0, 55.0, 65.0, 75.0, 85.0, 95.0];
 const VOLUMES: [f64; 11] = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
 
 /// The next one after `now`, up or down as far as they go. `up` is None: once around
@@ -905,6 +908,7 @@ impl Qt {
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
+                line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
                 #[cfg(target_os = "android")]
                 line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
                     Ok("landscape") => t!("Landscape"),
@@ -1013,6 +1017,11 @@ impl Qt {
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
             Setting::ShowFps => settings.set_shows_fps(!settings.shows_fps()),
+            Setting::DeadZone => {
+                settings.set_dead_zone(step(&DEAD_ZONES, settings.dead_zone().into(), up) as u32)?;
+                crate::input::set_dead_zone(settings.dead_zone());
+                Ok(())
+            }
             Setting::Cache => settings.set_cache(step(&CACHES, settings.cache(), up)),
             Setting::Reserve => settings.set_small_games(step(&RESERVES, reserve, up), small),
             Setting::Small => settings.set_small_games(reserve, step(&SMALLS, small, up)),
@@ -1192,7 +1201,7 @@ impl Qt {
             Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), ..Default::default() }
         }).collect();
         // Only where something has a value
-        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations | Group::Service(_)) && (*g != Group::Interface || cfg!(target_os = "android")));
+        let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations | Group::Service(_)));
         let volumes = matches!(page, Shown::List(Group::Sounds));
         let actions = if matches!(page, Shown::Browse(_)) { 2 } else { 0 };
         let shares = if matches!(page, Shown::Disk) { self.usage.sizes.map(|s| s as f64).into() } else { Vec::new() };

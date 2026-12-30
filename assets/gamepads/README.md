@@ -102,6 +102,10 @@ use the system's list. Each is one of these:
   crosses and sticks work too: `"C": "Right stick"`. Buttons left out are filled in, and if both
   shoulder buttons do something and neither trigger does, the triggers do the same as those. `warning` is an
   additional one of your own; most are found by themselves.
+  `also` has what does the same besides: `"also": { "C left": "top" }` leaves C left on the stick, too.
+  With `"rest": "nominal"`, what is left out goes by the letters first; without letters it is called "standard".
+  With `"needs": ["L2", "R2"]`, it is only for gamepads that have all of these places, and those do not
+  get the ones without `needs`.
   With `"letters": "xbox"`, a gamepad with Nintendo's letters has it last and as "transposed".
 - `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.
   `"transposed"`: by place, but with bottom and right, and left and top, swapped.

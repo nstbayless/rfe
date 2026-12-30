@@ -510,6 +510,7 @@ impl Qt {
         glyphs::FONTS.iter().for_each(|f| unsafe { rfq_glyph_font(f.as_ptr(), f.len() as c_int) });
         let secrets = Secrets { path: dirs.secrets.clone() };
         crate::look::set(Settings::new(dirs.settings.clone()).look());
+        crate::input::set_dead_zone(Settings::new(dirs.settings.clone()).dead_zone());
         let menu = big_picture.then(|| Menu::new(&sdl));
         if big_picture {
             crate::gamescope::watch();

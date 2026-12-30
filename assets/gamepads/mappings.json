@@ -4,6 +4,13 @@
       "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"], "scroll up": ["Right stick up"], "scroll down": ["Right stick down"] },
       "mappings": {
         "*": ["automatic"],
+        "n64": [
+          { "name": "nominal", "rest": "nominal", "needs": ["left", "top", "L1", "R1", "L2", "R2"],
+            "buttons": { "Z": "L1", "R": "R1", "L": ["select", "L3"] }, "also": { "C left": "top", "C down": "left", "C up": "L2", "C right": "R2" } },
+          { "name": "positional", "needs": ["left", "top", "L1", "R1", "L2", "R2"],
+            "buttons": { "A": "bottom", "B": "left", "Z": "L1", "R": "R1", "L": ["select", "L3"] }, "also": { "C left": "top", "C down": "right", "C up": "L2", "C right": "R2" } },
+          "automatic"
+        ],
         "wiisideways": [{ "name": "standard", "buttons": { "1": "right", "2": "bottom", "A": "left", "B": "top" } }],
         "megadrive, segacd, 32x": [
           { "name": "standard", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left", "X": ["L1", "L2"], "Y": "top", "Z": ["R1", "R2"] } },
@@ -59,6 +66,10 @@
       "ui": { "confirm": ["A"], "finish": ["Start"], "cancel": ["B"], "alt": ["top", "Select"], "delete": ["left"] },
       "mappings": {
         "n64": [
+          { "name": "nominal", "rest": "nominal", "needs": ["left", "top", "L1", "R1", "L2", "R2"],
+            "buttons": { "Z": "L1", "R": "R1", "L": ["select", "L3"] }, "also": { "C left": "top", "C down": "left", "C up": "L2", "C right": "R2" } },
+          { "name": "positional", "needs": ["left", "top", "L1", "R1", "L2", "R2"],
+            "buttons": { "A": "bottom", "B": "left", "Z": "L1", "R": "R1", "L": ["select", "L3"] }, "also": { "C left": "top", "C down": "right", "C up": "L2", "C right": "R2" } },
           { "name": "standard", "buttons": { "A": "B", "B": "Y", "Z": ["ZL", "L"], "R": "R", "L": ["L", "Select"], "C left": "X", "C right": "A" } },
           "nominal"
         ],
@@ -100,11 +111,12 @@
       "mappings": {
         "n64": [{ "name": "original", "buttons": { "A": "A", "B": "B", "Z": "Z", "L": "L", "R": "R", "C": "C" } }],
         "megadrive, segacd, 32x": [
-          { "name": "grid", "buttons": { "A": "A", "B": "C down", "C": "C right", "X": "B", "Y": "C left", "Z": "C up", "Mode": "Z" } },
-          "positional"
+          { "name": "positional", "buttons": { "A": "A", "B": "C down", "C": "C right", "X": "B", "Y": "C left", "Z": "C up", "Mode": "Z" } },
+          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "C right", "X": "C down", "Y": "C left", "Z": "C up", "Mode": "Z" } }
         ],
         "saturn": [
-          { "name": "grid", "buttons": { "A": "A", "B": "C down", "C": "C right", "X": "B", "Y": "C left", "Z": "C up", "L": "L", "R": "R" } }
+          { "name": "positional", "buttons": { "A": "A", "B": "C down", "C": "C right", "X": "B", "Y": "C left", "Z": "C up", "L": "L", "R": "R" } },
+          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "C right", "X": "C down", "Y": "C left", "Z": "C up", "L": "L", "R": "R" } }
         ],
         "3do": [
           { "name": "grid", "buttons": { "A": "A", "B": "C down", "C": "C right", "L": "L", "R": "R" } },
@@ -172,7 +184,8 @@
         "*": ["positional", "nominal"],
         "megadrive, segacd, 32x, saturn, 3do": ["nominal", "positional"],
         "n64": [
-          { "name": "grid", "buttons": { "A": "A", "B": "X", "C down": "B", "C right": "C", "C left": "Y", "C up": "Z", "Z": ["L", "Mode"], "R": ["R"], "L": ["Mode"] } }
+          { "name": "positional", "buttons": { "A": "A", "B": "X", "C down": "B", "C right": "C", "C left": "Y", "C up": "Z", "Z": ["L", "Mode"], "R": ["R"], "L": ["Mode"] } },
+          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C down": "X", "C right": "C", "C left": "Y", "C up": "Z", "Z": ["L", "Mode"], "R": ["R"], "L": ["Mode"] } }
         ],
         "pce": [
           { "name": "original", "buttons": { "III": "A", "II": "B", "I": "C", "IV": "X", "V": "Y", "VI": "Z" } }

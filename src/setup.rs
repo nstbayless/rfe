@@ -545,7 +545,7 @@ mod tests {
         // Three times four directions, none of them together with another
         assert_eq!(shown.len(), 6 + 12, "{shown:?}");
         let c_left = Source::Axis(Axis::RightX, true);
-        assert!(shown.contains(&(vec![glyphs::host(Kind::Xbox360.into(), c_left, "")], glyphs::emulated("n64", 20, "C left"))));
+        assert!(shown.contains(&(vec![glyphs::host(Kind::Xbox360.into(), c_left, ""), glyphs::host(Kind::Xbox360.into(), Source::Button(Button::North), "")], glyphs::emulated("n64", 20, "C left"))));
         // No system has the same picture for two directions, or they would share a line.
         for system in gamechecker::systems::SYSTEMS.iter().map(|s| s.id.as_str()) {
             let pad = setup(system).ports[0][0].clone();

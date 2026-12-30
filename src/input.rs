@@ -1,6 +1,7 @@
 //! Host gamepads (and the keyboard): what they are, who has which port, and what their buttons
 //! do on the emulated pad.
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use crate::core::Input;
 use crate::mappings;
@@ -904,6 +905,15 @@ fn doubled(pads: &[(u32, (u16, u16), bool)]) -> Vec<u32> {
 
 /// How far a stick or trigger has to go to count as pressed.
 const PRESSED: i16 = 0x4000;
+/// The same for a stick that is used as a button, in percent: more, as it is easily pushed a bit to the
+/// side. Not for a D-pad's directions, two of which could then not be held at once.
+static DEAD_ZONE: AtomicU32 = AtomicU32::new(DEAD_ZONE_AT_FIRST);
+pub const DEAD_ZONE_AT_FIRST: u32 = 75;
+
+pub fn set_dead_zone(percent: u32) {
+    DEAD_ZONE.store(percent.min(99), Relaxed);
+}
+
 /// See `Pads::hush`.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -917,6 +927,20 @@ pub struct Player {
     pub aims: bool,
     /// It has a knob, like a paddle. Going round with a stick turns it.
     pub turns: bool,
+    /// What is the right stick to the core are buttons on the emulated pad: an N64's C buttons.
+    pub c_buttons: bool,
+}
+
+impl Player {
+    /// How far a target is pressed on this gamepad, from 0
+    fn pressure(&self, target: usize, strength: impl Fn(Source) -> i16) -> i16 {
+        let button = matches!(target, 0..=3 | 8..=15) || self.c_buttons && target >= 20;
+        self.layout[target].iter().map(|s| match (strength(*s), s) {
+            (far, _) if !button => far,
+            (far, Source::Axis(Axis::LeftX | Axis::LeftY | Axis::RightX | Axis::RightY, _)) => if far as u32 * 100 > DEAD_ZONE.load(Relaxed) * i16::MAX as u32 { i16::MAX } else { 0 },
+            (far, _) => if far > PRESSED { i16::MAX } else { 0 },
+        }).max().unwrap_or(0)
+    }
 }
 
 /// How far a stick has to be pushed to turn a knob
@@ -1158,7 +1182,7 @@ impl Pads {
                     _ => 0,
                 });
             }
-            apply(&mut input, player.port, |target| player.layout[target].iter().map(|s| strength(pad, *s)).max().unwrap_or(0));
+            apply(&mut input, player.port, |target| player.pressure(target, |s| strength(pad, s)));
             if player.aims {
                 move_aim(&mut input, player.port, aim);
             }
@@ -1204,7 +1228,7 @@ impl Pads {
         let idle = !player.layout.iter().flatten().any(|s| matches!(s, Source::Axis(Axis::LeftX | Axis::LeftY, _))) && !player.aims && !player.turns;
         let ours = [Source::Axis(Axis::LeftY, true), Source::Axis(Axis::LeftY, false), Source::Axis(Axis::LeftX, true), Source::Axis(Axis::LeftX, false)];
         let pressed = (0..TARGETS).filter(|t| {
-            let own = player.layout[*t].iter().map(|s| strength(pad, *s)).max().unwrap_or(0);
+            let own = player.pressure(*t, |s| strength(pad, s));
             let stick = if idle && (4..8).contains(t) { strength(pad, ours[t - 4]) } else { 0 };
             own.max(stick) > PRESSED
         }).collect();
@@ -1407,6 +1431,23 @@ pub mod tests {
         // Someone else on the same pad
         apply(&mut input, 1, |t| if t == 0 { i16::MAX } else { 0 });
         assert_eq!((input.buttons[1], input.sticks[1][0]), (1 << 7 | 1 << 12 | 1, -0x4000));
+    }
+
+    /// A stick as a button has to go further than as a stick or a D-pad, and is then all the way down.
+    #[test]
+    fn sticks_as_buttons() {
+        let push = Source::Axis(Axis::RightX, true);
+        let mut p = Player { host: Host::keyboard(), port: 0, layout: Layout::default(), aims: false, turns: false, c_buttons: true };
+        [0, 6, 16, 20].into_iter().for_each(|t| p.layout[t] = vec![push, Source::Button(Button::North)]);
+        p.layout[22] = vec![Source::Axis(Axis::TriggerLeft, false)];
+        let at = |p: &Player, target, part: f32| p.pressure(target, |s| if matches!(s, Source::Axis(..)) { (part * 32767.0) as i16 } else { 0 });
+        let far = |part: f32| (part * 32767.0) as i16;
+        assert_eq!([0, 6, 16, 20, 22].map(|t| at(&p, t, 0.7)), [0, far(0.7), far(0.7), 0, i16::MAX]);
+        assert_eq!([0, 6, 16, 20].map(|t| at(&p, t, 0.8)), [i16::MAX, far(0.8), far(0.8), i16::MAX]);
+        // The button does it by itself.
+        assert_eq!(p.pressure(20, |s| if matches!(s, Source::Button(_)) { i16::MAX } else { 0 }), i16::MAX);
+        p.c_buttons = false;
+        assert_eq!(at(&p, 20, 0.7), far(0.7));
     }
 
     #[test]

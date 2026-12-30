@@ -302,6 +302,8 @@ fn matters(system: &str, pad: &PadType, target: usize, name: &str) -> bool {
         "psp" => target < 20,
         // What is not on a DS: the microphone, the layout of the screens and so on
         "nds" => target < 12,
+        // Of Mupen64Plus: it would make the C buttons of others while it is held.
+        "n64" => name != "C Buttons Mode",
         _ => true,
     } && !extra.iter().any(|w| lower.contains(w))
 }
@@ -340,6 +342,8 @@ struct Builder<'a> {
     layout: Single,
     /// L2 and R2, if they are to do what L1 and R1 do whatever else the core has for them
     shared: Option<[Source; 2]>,
+    /// What does the same as what is in `layout`, or stands in for it if there is nothing
+    also: Vec<(usize, Source)>,
 }
 
 impl Builder<'_> {
@@ -348,7 +352,7 @@ impl Builder<'_> {
     }
 
     fn free(&self, source: Source) -> bool {
-        self.model.has(source) && !self.layout.contains(&Some(source)) && !self.shared.is_some_and(|s| s.contains(&source))
+        self.model.has(source) && !self.layout.contains(&Some(source)) && !self.shared.is_some_and(|s| s.contains(&source)) && !self.also.iter().any(|a| a.1 == source)
     }
 
     fn at(&self, name: &str) -> Option<Source> {
@@ -400,6 +404,25 @@ impl Builder<'_> {
             let choice = choices.into_iter().find(|s| !value.is_array() || self.free(*s));
             if self.layout[target].is_none() {
                 self.layout[target] = choice;
+            }
+        }
+        problems
+    }
+
+    /// More buttons for something: all of a list that the gamepad has. To be called after `follow`
+    fn follow_also(&mut self, also: &Map<String, Value>, written_for: Kind) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (name, value) in also {
+            let Some(target) = self.target(name) else {
+                if !known_buttons(self.system).iter().any(|t| t.1.eq_ignore_ascii_case(name)) {
+                    problems.push(t!("unknown {system} button “{name}”", system = gamechecker::systems::name_of(self.system), name));
+                }
+                continue;
+            };
+            for source in each(value).iter().filter_map(|n| source(n, written_for, self.model)) {
+                if self.free(source) {
+                    self.also.push((target, source));
+                }
             }
         }
         problems
@@ -481,7 +504,7 @@ impl Builder<'_> {
             | Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight)) || matches!(s, Source::Axis(Axis::TriggerLeft | Axis::TriggerRight, _));
         for (target, name) in &self.pad.targets {
             let button = *target < 16 && !matches!(target, 3..=7) || c_buttons && *target >= 20;
-            if !button || self.layout[*target].is_some() || !matters(self.system, self.pad, *target, name) {
+            if !button || self.layout[*target].is_some() || self.also.iter().any(|a| a.0 == *target) || !matters(self.system, self.pad, *target, name) {
                 continue;
             }
             let sides: [&str; 4] = match target {
@@ -536,6 +559,7 @@ impl Builder<'_> {
     /// If only the shoulder buttons do something and not the triggers behind them, those do the same.
     fn with_triggers(&self) -> Layout {
         let mut layout = several(self.layout);
+        self.also.iter().for_each(|(target, source)| layout[*target].push(*source));
         if let Some(shared) = self.shared {
             layout[10..12].iter_mut().zip(shared).for_each(|(l, s)| l.push(s));
             return layout;
@@ -557,7 +581,7 @@ fn several(single: Single) -> Layout {
 /// The mappings to choose from, the first of which is chosen at first, unless there is `custom`.
 pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
     let book = book();
-    let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS], shared: None };
+    let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS], shared: None, also: Vec::new() };
     let mut all: Vec<Mapping> = Vec::new();
     let mut add = |name: &str, layout: Layout, mut warnings: Vec<String>| {
         if name == CUSTOM || !all.iter().any(|m| m.layout == layout) {
@@ -577,6 +601,12 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
         _ if pad.aims => vec!["automatic".into()],
         _ => list,
     };
+    // Those for gamepads with all of some places go before the others, if this is one.
+    let suits = |one: &Value| one.get("needs").map(|n| each(n).iter().filter_map(Value::as_str).all(|place| book.at(model, place).is_some()));
+    list.retain(|one| suits(one) != Some(false));
+    if list.iter().any(|one| suits(one).is_some()) {
+        list.retain(|one| suits(one).is_some());
+    }
     let custom = custom.filter(|_| model.kind != Kind::Touch);
     // What goes by where Xbox's letters are is not what a gamepad with Nintendo's should begin with.
     let elsewhere = |one: &Value| nominal && model.faces == Faces::Bayx && one.get("letters").is_some_and(|l| l == "xbox");
@@ -590,9 +620,14 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
                 let Some(buttons) = one.get("buttons").and_then(Value::as_object) else { continue };
                 let mut b = builder();
                 let mut warnings: Vec<String> = one.get("warning").and_then(Value::as_str).map(String::from).into_iter().collect();
-                warnings.extend(b.follow(buttons, written_for).into_iter().map(|p| format!("mappings.json: {p}")));
-                let name = if elsewhere(one) { "transposed" } else { one.get("name").and_then(Value::as_str).unwrap_or(mark!("unnamed")) };
-                add(name, b.finish(By::Place), warnings);
+                let mut problems = b.follow(buttons, written_for);
+                if let Some(also) = one.get("also").and_then(Value::as_object) {
+                    problems.extend(b.follow_also(also, written_for));
+                }
+                warnings.extend(problems.into_iter().map(|p| format!("mappings.json: {p}")));
+                let by_name = one.get("rest").is_some_and(|r| r == "nominal");
+                let name = if elsewhere(one) { "transposed" } else if by_name && !nominal { "standard" } else { one.get("name").and_then(Value::as_str).unwrap_or(mark!("unnamed")) };
+                add(name, b.finish(if by_name { By::Name } else { By::Place }), warnings);
                 continue;
             }
         };
@@ -715,6 +750,10 @@ pub fn everything() -> String {
                     }
                 }
                 let mut one = json!({ "name": m.name, "buttons": buttons });
+                let also: Map<String, Value> = pad.targets.iter().filter(|t| m.layout[t.0].len() > 1).map(|(t, name)| (name.clone(), labels(&m.layout[*t][1..]).into())).collect();
+                if !also.is_empty() {
+                    one["also"] = also.into();
+                }
                 if !m.warnings.is_empty() {
                     one["warning"] = m.warnings.join(" · ").into();
                 }
@@ -807,6 +846,38 @@ mod tests {
         assert_eq!((of("psx", Xbox360, "L1").len(), of("psx", Xbox360, "L2").len(), of("n64", N64, "L").len(), of("nes", Xbox360, "A").len()), (1, 1, 1, 1));
     }
 
+    /// Some of the C buttons are on buttons too, wherever there are enough of them.
+    #[test]
+    fn c_buttons_twice() {
+        use Kind::*;
+        let of = |model: Model, m: &Mapping, name: &str| -> Vec<&str> { m.layout[pad("n64").targets.iter().find(|t| t.1 == name).unwrap().0].iter().map(|s| s.label(model)).collect() };
+        let last = |kind: Model, m: &Mapping| ["A", "B", "Z", "R", "L", "C left", "C down", "C up", "C right"].map(|n| *of(kind, m, n).last().unwrap());
+        for (kind, first, second) in [
+            (Xbox360, ("nominal", ["A", "B", "LB", "RB", "Back", "Y", "X", "LT", "RT"]), ["A", "X", "LB", "RB", "Back", "Y", "B", "LT", "RT"]),
+            (SwitchPro, ("nominal", ["A", "B", "L", "R", "-", "X", "Y", "ZL", "ZR"]), ["B", "Y", "L", "R", "-", "X", "A", "ZL", "ZR"]),
+            (Ps3, ("standard", ["Cross", "Circle", "L1", "R1", "Select", "Triangle", "Square", "L2", "R2"]), ["Cross", "Square", "L1", "R1", "Select", "Triangle", "Circle", "L2", "R2"]),
+        ] {
+            let m = all("n64", kind);
+            assert_eq!(names(&m), [first.0, "positional"], "{kind:?}");
+            assert_eq!([&m[0], &m[1]].map(|m| last(kind.into(), m)), [first.1, second], "{kind:?}");
+            // The stick stays, and only does that.
+            assert!(m.iter().all(|m| (20..24).all(|t| m.layout[t].len() == 2 && matches!(m.layout[t][0], Source::Axis(Axis::RightX | Axis::RightY, _))) && m.warnings.is_empty()), "{m:?}");
+        }
+        // Nintendo's letters on another's pad
+        let mut other = Model::from(Standard);
+        other.faces = Faces::Bayx;
+        assert_eq!(all("n64", other)[0].layout[..2], all("n64", SwitchPro)[0].layout[..2]);
+        // Without a right stick, and without the buttons for it
+        assert_eq!(all("n64", Ps1)[0].layout[20], [Source::Button(Button::North)]);
+        assert_eq!(names(&all("n64", Snes)), ["standard", "nominal"]);
+        assert_eq!(names(&all("n64", crate::input::tests::model_with(Standard, "a b x y back start leftshoulder rightshoulder dpup dpdown dpleft dpright leftx lefty"))).len(), 2);
+        // As Mupen64Plus names everything
+        let mut core = pad("n64");
+        core.targets.push((13, "C Buttons Mode".into()));
+        let m = &mappings("n64", Xbox360.into(), &core, None).0[0];
+        assert!(m.layout[13].is_empty() && m.warnings.is_empty() && m.layout[..13] == all("n64", Xbox360)[0].layout[..13], "{m:?}");
+    }
+
     #[test]
     fn four_shoulders_on_a_ds() {
         let mut pad = pad("nds");
@@ -839,6 +910,18 @@ mod tests {
             assert_eq!((on(system, N64, m, &six), &m.warnings), (grid.to_vec(), &vec![]));
             let m = &all(system, Saturn)[0];
             assert_eq!((on(system, Saturn, m, &six), &m.warnings), (six.to_vec(), &vec![]));
+        }
+        // By name, only B and what is in its place change places. The same the other way round
+        let n64 = ["A", "B", "C down", "C right", "C left", "C up"];
+        let by_place = ["A", "X", "B", "C", "Y", "Z"];
+        for system in ["megadrive", "segacd", "32x", "saturn"] {
+            let m = all(system, N64);
+            assert_eq!((names(&m), on(system, N64, &m[1], &six)), (vec!["positional", "nominal"], vec!["A", "B", "C right", "C down", "C left", "C up"]), "{system}");
+        }
+        for kind in [Genesis, Saturn] {
+            let m = all("n64", kind);
+            assert_eq!((names(&m), on("n64", kind, &m[0], &n64)), (vec!["positional", "nominal"], by_place.to_vec()), "{kind:?}");
+            assert_eq!(on("n64", kind, &m[1], &n64), ["A", "B", "X", "C", "Y", "Z"], "{kind:?}");
         }
         assert_eq!(on("megadrive", GameCube, &all("megadrive", GameCube)[0], &six), ["A", "B", "R", "X", "Y", "L"]);
         assert_eq!(on("snes", N64, &all("snes", N64)[0], &["Y", "B", "X", "A"]), ["B", "A", "C left", "C down"]);
@@ -940,7 +1023,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         let build = |kind: Kind| {
             let pad = pad("gb");
-            let mut b = Builder { book: &book, system: "gb", model: kind.into(), pad: &pad, layout: [None; TARGETS], shared: None };
+            let mut b = Builder { book: &book, system: "gb", model: kind.into(), pad: &pad, layout: [None; TARGETS], shared: None, also: Vec::new() };
             let problems = b.follow(list[0]["buttons"].as_object().unwrap(), Kind::Xbox360);
             assert_eq!(problems, Vec::<String>::new());
             [8, 0].map(|t| b.layout[t].unwrap().label(kind.into()))
@@ -1021,7 +1104,7 @@ mod tests {
         let mut model: Model = Kind::Saturn.into();
         model.ids = (0x1234, 0xabcd);
         assert_eq!(with(own, model, "nes").1, [Value::from("nominal")]);
-        let mut b = Builder { book: &book(), system: "nes", model: Kind::Snes.into(), pad: &pad("nes"), layout: [None; TARGETS], shared: None };
+        let mut b = Builder { book: &book(), system: "nes", model: Kind::Snes.into(), pad: &pad("nes"), layout: [None; TARGETS], shared: None, also: Vec::new() };
         let buttons = json!({"A": "Q", "J": "A", "B": "B"});
         assert_eq!(b.follow(buttons.as_object().unwrap(), Kind::Snes).len(), 2);
     }
@@ -1032,6 +1115,6 @@ mod tests {
         let all = gamepads(&everything()).unwrap();
         assert_eq!((mistakes(&all), all.len()), (Vec::new(), Kind::ALL.len() - 2));
         let one = &all["n64"]["mappings"]["megadrive"][0];
-        assert_eq!((one["name"].as_str(), one["buttons"]["B"].as_str(), one["buttons"]["D-pad"].as_str()), (Some("grid"), Some("C down"), Some("D-pad")));
+        assert_eq!((one["name"].as_str(), one["buttons"]["B"].as_str(), one["buttons"]["D-pad"].as_str()), (Some("positional"), Some("C down"), Some("D-pad")));
     }
 }
