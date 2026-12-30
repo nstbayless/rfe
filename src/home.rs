@@ -948,10 +948,8 @@ impl Home {
                 if let Some(at) = self.boxed {
                     return self.act_in_corner(action, at);
                 }
-                if action == Action::Alt || action == Action::Up && !self.is_deeper() {
-                    // Up comes from below.
-                    let at = if action == Action::Up { self.in_corner().len() - 1 } else { 0 };
-                    (self.boxed, self.stale) = (Some(at), true);
+                if action == Action::Alt {
+                    (self.boxed, self.stale) = (Some(0), true);
                     return Outcome::Moved;
                 }
             }
@@ -1694,8 +1692,9 @@ mod tests {
         let few = |n: usize| (0..n).map(|i| Entry { path: format!("/{i}").into(), tags: crate::tree::tests::game(&format!("Game {i}"), "NES"), ..Default::default() }).collect::<Vec<_>>();
         let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
         h.set_games(few(3));
-        assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Moved, Some(1)));
-        assert_eq!((h.handle(Action::Up), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(0), Outcome::Moved, Outcome::Closed, None));
+        assert_eq!((h.handle(Action::Erase), h.handle(Action::Up), h.boxed), (Outcome::Nothing, Outcome::Nothing, None));
+        // Only Alt leads to the box.
+        assert_eq!((h.handle(Action::Alt), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(0), Outcome::Moved, Outcome::Closed, None));
     }
 
     #[test]
