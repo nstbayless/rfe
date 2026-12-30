@@ -5,7 +5,9 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.hardware.display.DeviceProductInfo;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -154,7 +156,7 @@ public abstract class RfeActivity extends SDLActivity {
      * its own settings know how it is held. What the user has set in rfe goes before all this.
      */
     private void turn() {
-        boolean two = getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length > 0;
+        boolean two = secondScreen() != null;
         if (fixed.equals("portrait")) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             return;
@@ -178,14 +180,29 @@ public abstract class RfeActivity extends SDLActivity {
     }
 
     /**
-     * Shows a surface on the first screen for presentations, if there is one and this is in view.
+     * The device's own second screen, or null. A television that is plugged in is for presentations too, and
+     * Android lists it before that; but it shows a copy of the main screen as long as nothing else is on it.
+     */
+    private Display secondScreen() {
+        Display found = null;
+        for (Display display : getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+            DeviceProductInfo info = Build.VERSION.SDK_INT >= 31 ? display.getDeviceProductInfo() : null;
+            int sink = info == null ? DeviceProductInfo.CONNECTION_TO_SINK_UNKNOWN : info.getConnectionToSinkType();
+            // Those that are built in come last. The AYN Thor does not say of its own what they are.
+            if (sink == DeviceProductInfo.CONNECTION_TO_SINK_UNKNOWN || sink == DeviceProductInfo.CONNECTION_TO_SINK_BUILT_IN)
+                found = display;
+        }
+        return found;
+    }
+
+    /**
+     * Shows a surface on the device's second screen, if there is one and this is in view.
      * It is a dialog, but must not act as one: with the focus, which a finger on it would give it, the
      * gamepad's buttons went there instead of to the game, and Back closed it (Android also makes a
      * Back of a B that nobody wants).
      */
     private void showSecond() {
-        Display[] all = getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
-        Display display = all.length > 0 && seen && !isFinishing() ? all[0] : null;
+        Display display = seen && !isFinishing() ? secondScreen() : null;
         if (second != null && (display == null || second.getDisplay().getDisplayId() != display.getDisplayId()))
             hideSecond();
         if (second != null || display == null)
