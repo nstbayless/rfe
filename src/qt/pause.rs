@@ -133,10 +133,10 @@ impl Qt {
     }
 
     /// Puts a shader to use, as the user has adjusted it.
-    pub(super) fn use_shader(&mut self, id: Option<&str>) -> Result<(), String> {
+    pub(super) fn use_shader(&mut self, system: &str, id: Option<&str>) -> Result<(), String> {
         let preset = id.map(|id| {
             let mut preset = self.shaders.load(id)?;
-            let mine = self.settings.parameters(id);
+            let mine = self.settings.parameters(system, id);
             preset.parameters.iter_mut().for_each(|p| p.value = mine.get(&p.id).map_or(p.value, |v| v.clamp(p.least, p.most)));
             Ok::<_, String>(preset)
         }).transpose();
@@ -152,29 +152,30 @@ impl Qt {
 
     pub(super) fn start_with_shader(&mut self, system: &str) {
         let id = self.settings.shader(system);
-        if let Err(e) = self.use_shader(id.as_deref()) {
+        if let Err(e) = self.use_shader(system, id.as_deref()) {
             eprintln!("cannot use the shader {}: {e}", id.unwrap_or_default());
         }
     }
 
     /// `line`: of `dual_lines`. `up`: None if it was chosen
-    pub(super) fn turn_dual(&mut self, line: usize, up: Option<bool>) -> Result<(), String> {
-        let mut how = self.settings.dual_screen();
+    pub(super) fn turn_dual(&mut self, system: &str, line: usize, up: Option<bool>) -> Result<(), String> {
+        let mut how = self.settings.dual_screen(system);
         match line {
             0 => how.layout = how.layout.next(up != Some(false)),
             _ if how.layout.has_ratio() => how.ratio = how.ratio.turned(up),
             _ => return Ok(()),
         }
-        self.set_dual(how)
+        self.set_dual(system, how)
     }
 
-    pub(super) fn reset_dual(&mut self, line: usize) -> Result<(), String> {
-        let (now, usual) = (self.settings.dual_screen(), Arrangement::default());
-        self.set_dual(if line == 0 { Arrangement { layout: usual.layout, ..now } } else { Arrangement { ratio: usual.ratio, ..now } })
+    pub(super) fn reset_dual(&mut self, system: &str, line: usize) -> Result<(), String> {
+        let (now, usual) = (self.settings.dual_screen(system), Arrangement::default());
+        self.set_dual(system, if line == 0 { Arrangement { layout: usual.layout, ..now } } else { Arrangement { ratio: usual.ratio, ..now } })
     }
 
-    fn set_dual(&mut self, how: Arrangement) -> Result<(), String> {
-        self.settings.set_dual_screen(how)?;
+    /// During a game, the system is the one that is played.
+    fn set_dual(&mut self, system: &str, how: Arrangement) -> Result<(), String> {
+        self.settings.set_dual_screen(system, how)?;
         self.video.iter_mut().for_each(|v| v.arrangement = how);
         Ok(())
     }
@@ -348,7 +349,7 @@ impl Qt {
             }
             Place::DualScreen => {
                 ((subtitle, turns), beside) = ((crate::dual::settings_name(&system).unwrap_or_default().into(), true), true);
-                dual_lines(self.settings.dual_screen()).into()
+                dual_lines(self.settings.dual_screen(&system)).into()
             }
             Place::HttpGamepad => {
                 (subtitle, turns) = (t!("HTTP Gamepad").into(), true);
@@ -544,7 +545,7 @@ impl Qt {
                 Step::Show(Place::HttpGamepad, line)
             }
             Place::DualScreen => {
-                self.turn_dual(line, turn)?;
+                self.turn_dual(&system, line, turn)?;
                 self.backdrop(false);
                 Step::Show(Place::DualScreen, line)
             }
@@ -593,7 +594,7 @@ impl Qt {
             }
             Place::HttpGamepad => WEB.get(line).map_or(Ok(()), |what| self.reset_web(*what))?,
             Place::DualScreen => {
-                self.reset_dual(line)?;
+                self.reset_dual(&system, line)?;
                 self.backdrop(false);
             }
             Place::Settings if line == 0 => {

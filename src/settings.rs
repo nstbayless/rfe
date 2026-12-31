@@ -90,7 +90,10 @@ pub fn game_key(system: &str, path: &Path) -> String {
 const OPTIONS: &str = "core options";
 const SHADERS: &str = "shaders";
 const LAST_CORES: &str = "last cores";
+/// Of each shader, for the systems that have none of their own for it
 const PARAMETERS: &str = "shader parameters";
+/// Of "SYSTEM/SHADER"
+const SYSTEM_PARAMETERS: &str = "system shader parameters";
 /// For single games that have a shader of their own: "SHADER/PARAMETER"
 const GAME_PARAMETERS: &str = "game shader parameters";
 /// In `SHADERS`, for the systems without one of their own
@@ -99,6 +102,7 @@ const MULTITAPS: &str = "multitaps";
 const LIBRARY: &str = "library";
 const MANUALS: &str = "manuals";
 const INTERFACE: &str = "interface";
+const DUAL_SCREENS: &str = "dual screens";
 const ACHIEVEMENTS: &str = "achievements";
 const NETPLAY: &str = "netplay";
 /// What was set or edited for single games, and the options of cores for them
@@ -445,16 +449,17 @@ impl Settings {
         self.set(INTERFACE, "play", "mask popping", on.into())
     }
 
-    /// How the two screens of a DS or 3DS are placed
-    pub fn dual_screen(&self) -> Arrangement {
-        let set = self.section(INTERFACE, "dual screen");
-        let text = |key: &str| set.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    /// How the two screens of a system such as the DS are placed
+    pub fn dual_screen(&self, system: &str) -> Arrangement {
+        // It was once one for all of them. That still counts for those that have none of their own.
+        let (set, all) = (self.section(DUAL_SCREENS, system), self.section(INTERFACE, "dual screen"));
+        let text = |key: &str| set.get(key).or(all.get(key)).and_then(Value::as_str).unwrap_or_default().to_string();
         Arrangement { layout: Layout::from_id(&text("layout")), ratio: Ratio::read(&text("ratio")) }
     }
 
-    pub fn set_dual_screen(&self, how: Arrangement) -> Result<(), String> {
-        self.set(INTERFACE, "dual screen", "layout", how.layout.id().into())?;
-        self.set(INTERFACE, "dual screen", "ratio", how.ratio.to_string().into())
+    pub fn set_dual_screen(&self, system: &str, how: Arrangement) -> Result<(), String> {
+        self.set(DUAL_SCREENS, system, "layout", how.layout.id().into())?;
+        self.set(DUAL_SCREENS, system, "ratio", how.ratio.to_string().into())
     }
 
     /// The HTTP gamepad
@@ -566,8 +571,14 @@ impl Settings {
         self.set(MANUALS, "layouts", pdf, layout.into())
     }
 
-    pub fn parameters(&self, shader: &str) -> HashMap<String, f32> {
-        let mut all: HashMap<_, _> = self.section(PARAMETERS, shader).into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect();
+    /// What is set of a shader's parameters for a system: None if nothing ever was, not even back to what is usual
+    fn system_parameters(&self, system: &str, shader: &str) -> Option<Map<String, Value>> {
+        self.load().ok()?.get(SYSTEM_PARAMETERS)?.get(format!("{system}/{shader}"))?.as_object().cloned()
+    }
+
+    pub fn parameters(&self, system: &str, shader: &str) -> HashMap<String, f32> {
+        let usual = self.system_parameters(system, shader).unwrap_or_else(|| self.section(PARAMETERS, shader));
+        let mut all: HashMap<_, _> = usual.into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect();
         if let Some(game) = self.game_with_shader() {
             let start = format!("{shader}/");
             all.extend(self.section(GAME_PARAMETERS, game).into_iter().filter_map(|(k, v)| Some((k.strip_prefix(&start)?.to_string(), v.as_f64()? as f32))));
@@ -580,11 +591,22 @@ impl Settings {
         self.game.as_ref().filter(|g| self.own_shader(g).is_some())
     }
 
-    pub fn set_parameter(&self, shader: &str, key: &str, value: Option<f32>) -> Result<(), String> {
-        match self.game_with_shader() {
-            Some(game) => self.set(GAME_PARAMETERS, game, &format!("{shader}/{key}"), value.into()),
-            None => self.set(PARAMETERS, shader, key, value.into()),
+    pub fn set_parameter(&self, system: &str, shader: &str, key: &str, value: Option<f32>) -> Result<(), String> {
+        if let Some(game) = self.game_with_shader() {
+            return self.set(GAME_PARAMETERS, game, &format!("{shader}/{key}"), value.into());
         }
+        let of = format!("{system}/{shader}");
+        if self.system_parameters(system, shader).is_none() {
+            // From now on they are the system's own, and start as they were.
+            self.section(PARAMETERS, shader).into_iter().try_for_each(|(k, v)| self.set(SYSTEM_PARAMETERS, &of, &k, v))?;
+        }
+        self.set(SYSTEM_PARAMETERS, &of, key, value.into())
+    }
+
+    /// For the systems that have none of their own for this shader
+    pub fn set_general_parameters(&self, shader: &str, new: &HashMap<String, f32>) -> Result<(), String> {
+        self.section(PARAMETERS, shader).keys().filter(|k| !new.contains_key(*k)).try_for_each(|k| self.set(PARAMETERS, shader, k, Value::Null))?;
+        new.iter().try_for_each(|(k, v)| self.set(PARAMETERS, shader, k, (*v).into()))
     }
 }
 
@@ -597,14 +619,14 @@ mod tests {
         let s = Settings::new(std::env::temp_dir().join(format!("rfe-settings-{}", std::process::id())));
         assert_eq!((s.shader("nes"), s.options("x").len()), (None, 0));
         s.set_shader("nes", Some("crt/crt-geom")).unwrap();
-        s.set_parameter("crt/crt-geom", "d", Some(1.5)).unwrap();
+        s.set_parameter("nes", "crt/crt-geom", "d", Some(1.5)).unwrap();
         s.set_multitap("nes", "Spot (USA)", "fourscore").unwrap();
         assert_eq!((s.multitap("nes", "Spot (USA)").as_deref(), s.multitap("nes", "x")), (Some("fourscore"), None));
         s.set_option("mesen", "region", Some("PAL")).unwrap();
         s.set_option("mesen", "speed", Some("1")).unwrap();
         s.set_option("mesen", "speed", None).unwrap();
         assert_eq!((s.shader("nes").as_deref(), s.shader("gb")), (Some("crt/crt-geom"), None));
-        assert_eq!((s.parameters("crt/crt-geom")["d"], s.options("mesen")), (1.5, HashMap::from([("region".into(), "PAL".into())])));
+        assert_eq!((s.parameters("nes", "crt/crt-geom")["d"], s.options("mesen")), (1.5, HashMap::from([("region".into(), "PAL".into())])));
         assert!(s.folders().is_empty() && s.boxes());
         s.set_folder("/a", true).unwrap();
         s.set_folder("/b", true).unwrap();
@@ -622,7 +644,7 @@ mod tests {
         assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
         assert!(s.masks_popping() && s.set_masks_popping(false).is_ok() && !s.masks_popping());
         let how = Arrangement { layout: Layout::LeftRight, ratio: Ratio(7, 5) };
-        assert!(s.dual_screen() == Arrangement::default() && s.set_dual_screen(how).is_ok() && s.dual_screen() == how);
+        assert!(s.dual_screen("nds") == Arrangement::default() && s.set_dual_screen("nds", how).is_ok() && s.dual_screen("nds") == how);
         let by = s.pause_by();
         assert!(by.grips && s.set_pause_by(PauseBy { grips: false, ..by }, true).is_ok() && !s.pause_by().grips);
         assert_eq!(s.dns_rules(), [Rule::kaeru()]);
@@ -652,10 +674,10 @@ mod tests {
         s.set_own_option(&game, "mesen", "region", Some("NTSC")).unwrap();
         // Parameters are the game's own if its shader is, and one for all systems is for those without one.
         let own = Settings { game: Some(game.clone()), ..s.clone() };
-        own.set_parameter("x", "p", Some(1.0)).unwrap();
+        own.set_parameter("nes", "x", "p", Some(1.0)).unwrap();
         s.set_own_shader(&game, Some(Some("x"))).unwrap();
-        own.set_parameter("x", "p", Some(2.0)).unwrap();
-        assert_eq!((s.parameters("x")["p"], own.parameters("x")["p"]), (1.0, 2.0));
+        own.set_parameter("nes", "x", "p", Some(2.0)).unwrap();
+        assert_eq!((s.parameters("nes", "x")["p"], own.parameters("nes", "x")["p"]), (1.0, 2.0));
         s.set_system_shader(None, Some(Some("all"))).unwrap();
         assert_eq!((s.shader("gb").as_deref(), s.shader("nes").as_deref()), (Some("all"), Some("crt/crt-geom")));
         s.set_shader("gb", None).unwrap();
@@ -674,6 +696,34 @@ mod tests {
         // Better an error than losing what may be mended
         assert!(s.set_shader("nes", None).is_err() && s.shader("nes").is_none());
         std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn each_system_has_its_own() {
+        let path = std::env::temp_dir().join(format!("rfe-settings-systems-{}", std::process::id()));
+        // As older versions wrote it: the same for all
+        std::fs::write(&path, r#"{"interface": {"dual screen": {"layout": "left/right", "ratio": "7:5"}}, "shader parameters": {"x": {"p": 1.0, "q": 2.0}}}"#).unwrap();
+        let s = Settings::new(path.clone());
+        let (old, new) = (Arrangement { layout: Layout::LeftRight, ratio: Ratio(7, 5) }, Arrangement { layout: Layout::TopOnly, ratio: Ratio(1, 1) });
+        assert_eq!((s.dual_screen("nds"), s.dual_screen("3ds")), (old, old));
+        s.set_dual_screen("nds", new).unwrap();
+        assert_eq!((s.dual_screen("nds"), s.dual_screen("3ds")), (new, old));
+        // Back to what is usual, not to what it was for all
+        s.set_dual_screen("nds", Arrangement::default()).unwrap();
+        assert_eq!((s.dual_screen("nds"), s.dual_screen("3ds")), (Arrangement::default(), old));
+
+        let is = |system: &str, all: &[(&str, f32)]| assert_eq!(s.parameters(system, "x"), all.iter().map(|(k, v)| (k.to_string(), *v)).collect(), "{system}");
+        s.set_parameter("nes", "x", "p", Some(3.0)).unwrap();
+        is("nes", &[("p", 3.0), ("q", 2.0)]);
+        is("gb", &[("p", 1.0), ("q", 2.0)]);
+        s.set_parameter("nes", "x", "p", None).unwrap();
+        s.set_parameter("nes", "x", "q", None).unwrap();
+        is("nes", &[]);
+        is("gb", &[("p", 1.0), ("q", 2.0)]);
+        s.set_general_parameters("x", &HashMap::from([("p".into(), 5.0)])).unwrap();
+        is("nes", &[]);
+        is("gb", &[("p", 5.0)]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

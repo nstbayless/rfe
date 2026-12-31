@@ -1849,25 +1849,30 @@ public:
             return box;
         };
         form = tab(T("Emulation"));
-        auto *layout = new QComboBox, *ratio = new QComboBox;
-        for (const QJsonValue &one : before["layouts"].toArray()) {
-            layout->addItem(one[1].toString(), one[0].toString());
-            layout->setItemData(layout->count() - 1, one[2].toString(), Qt::ToolTipRole);
+        /* For each console: its id, and where its layout and ratio are chosen */
+        QList<std::tuple<QString, QComboBox *, QComboBox *>> screens;
+        for (const QJsonValue &console : before["dual screens"].toArray()) {
+            auto *layout = new QComboBox, *ratio = new QComboBox;
+            for (const QJsonValue &one : before["layouts"].toArray()) {
+                layout->addItem(one[1].toString(), one[0].toString());
+                layout->setItemData(layout->count() - 1, one[2].toString(), Qt::ToolTipRole);
+            }
+            layout->setCurrentIndex(std::max(0, layout->findData(console[2].toString())));
+            for (const QJsonValue &one : before["ratios"].toArray())
+                ratio->addItem(one.toString());
+            ratio->setCurrentIndex(std::max(0, ratio->findText(console[3].toString())));
+            ratio->setToolTip(T("Size of the console's upper screen to its lower one"));
+            auto fits = [layout, ratio, all = before["with ratio"].toArray()] {
+                ratio->setEnabled(all.contains(layout->currentData().toString()));
+                layout->setToolTip(layout->currentData(Qt::ToolTipRole).toString());
+            };
+            connect(layout, &QComboBox::currentIndexChanged, ratio, fits);
+            fits();
+            form->addRow(new QLabel("<b>" + QString(T("Dual Screen")) + ": " + console[1].toString().toHtmlEscaped() + "</b>"));
+            form->addRow(T("Layout:"), layout);
+            form->addRow(T("Size ratio:"), ratio);
+            screens.append({console[0].toString(), layout, ratio});
         }
-        layout->setCurrentIndex(std::max(0, layout->findData(before["layout"].toString())));
-        for (const QJsonValue &one : before["ratios"].toArray())
-            ratio->addItem(one.toString());
-        ratio->setCurrentIndex(std::max(0, ratio->findText(before["ratio"].toString())));
-        ratio->setToolTip(T("Size of the console's upper screen to its lower one"));
-        auto fits = [layout, ratio, all = before["with ratio"].toArray()] {
-            ratio->setEnabled(all.contains(layout->currentData().toString()));
-            layout->setToolTip(layout->currentData(Qt::ToolTipRole).toString());
-        };
-        connect(layout, &QComboBox::currentIndexChanged, ratio, fits);
-        fits();
-        form->addRow(new QLabel("<b>" + QString(T("Dual Screen")) + "</b>"));
-        form->addRow(T("Layout:"), layout);
-        form->addRow(T("Size ratio:"), ratio);
         form->addRow(new QLabel("<b>" + QString(T("Play")) + "</b>"));
         auto *far = new QSpinBox;
         far->setRange(5, 95);
@@ -2081,10 +2086,13 @@ public:
             }
             if (scan->isChecked() != scanAtStart)
                 newScanAtStart = scanAtStart = scan->isChecked();
+            QJsonObject placed;
+            for (const auto &[console, layout, ratio] : screens)
+                placed[console] = QJsonArray{layout->currentData().toString(), ratio->currentText()};
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
                             {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"popping", popping->isChecked()},
-                            {"check updates", updates->isChecked()}, {"layout", layout->currentData().toString()}, {"ratio", ratio->currentText()}, {"dead zone", far->value()},
+                            {"check updates", updates->isChecked()}, {"dual screens", placed}, {"dead zone", far->value()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
                             {"web", webNow()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())

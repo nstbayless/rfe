@@ -188,14 +188,14 @@ impl Qt {
         let mut recipe = self.recipe(system);
         change(&mut recipe);
         if recipe.len() == 0 {
-            self.use_shader(None)?;
+            self.use_shader(system, None)?;
             return self.settings.set_shader(system, None);
         }
         let id = format!("{CUSTOM}{}", if self.settings.game_with_shader().is_some() { game } else { system });
         let file = self.shaders.file(&id);
         let before = std::fs::read(&file).ok();
         self.shaders.save(&id, &recipe)?;
-        if let Err(e) = self.use_shader(Some(&id)) {
+        if let Err(e) = self.use_shader(system, Some(&id)) {
             match before {
                 Some(before) => crate::cores::write_atomic(&file, &before).map_err(|e| e.to_string())?,
                 None => drop(std::fs::remove_file(&file)),
@@ -204,16 +204,16 @@ impl Qt {
             return Err(short(e));
         }
         if old.as_ref() != Some(&id) {
-            let new = old.map(|o| self.settings.parameters(&o)).unwrap_or_default();
-            self.replace_parameters(&id, &new)?;
+            let new = old.map(|o| self.settings.parameters(system, &o)).unwrap_or_default();
+            self.replace_parameters(system, &id, &new)?;
         }
         self.settings.set_shader(system, Some(&id))?;
-        self.use_shader(Some(&id)).map_err(short)
+        self.use_shader(system, Some(&id)).map_err(short)
     }
 
-    fn replace_parameters(&self, id: &str, new: &HashMap<String, f32>) -> Result<(), String> {
-        self.settings.parameters(id).keys().filter(|k| !new.contains_key(*k)).try_for_each(|k| self.settings.set_parameter(id, k, None))?;
-        new.iter().try_for_each(|(k, v)| self.settings.set_parameter(id, k, Some(*v)))
+    fn replace_parameters(&self, system: &str, id: &str, new: &HashMap<String, f32>) -> Result<(), String> {
+        self.settings.parameters(system, id).keys().filter(|k| !new.contains_key(*k)).try_for_each(|k| self.settings.set_parameter(system, id, k, None))?;
+        new.iter().try_for_each(|(k, v)| self.settings.set_parameter(system, id, k, Some(*v)))
     }
 
     /// Asks for a name. None: the user gave up.
@@ -234,9 +234,9 @@ impl Qt {
                 let mut recipe = self.recipe(system);
                 recipe.bake(self.screen().parameters());
                 self.shaders.save(&name, &recipe)?;
-                self.replace_parameters(&name, &HashMap::new())?;
+                self.replace_parameters(system, &name, &HashMap::new())?;
                 self.settings.set_shader(system, Some(&name))?;
-                self.use_shader(Some(&name)).map_err(short)?;
+                self.use_shader(system, Some(&name)).map_err(short)?;
                 return Ok(Some(name));
             };
             typed = Some(name);
@@ -252,7 +252,7 @@ impl Qt {
                 let Some(p) = self.screen().parameters().get_mut(i) else { return Ok(()) };
                 p.value = p.usual;
                 // As with all of them, below
-                settings.set_parameter(&id, &p.id, settings.game_with_shader().is_some().then_some(p.usual))
+                settings.set_parameter(system, &id, &p.id, settings.game_with_shader().is_some().then_some(p.usual))
             }
             Some(Do::Linear(i)) => self.change_passes(game, system, |r| r.set_linear(i, None)),
             Some(Do::Scale(i)) => self.change_passes(game, system, |r| r.set_scale(i, None)),
@@ -279,7 +279,7 @@ impl Qt {
                 return Ok(Step::Show(Place::Shaders(next), at));
             }
             Do::Use(id) => {
-                if let Err(e) = self.use_shader(id.as_deref()) {
+                if let Err(e) = self.use_shader(system, id.as_deref()) {
                     self.start_with_shader(system);
                     return Err(short(e));
                 }
@@ -306,7 +306,7 @@ impl Qt {
                 if let Some(p) = self.screen().parameters().get_mut(i) {
                     // Choosing goes round the end; turning stops there.
                     if turn.is_none() && p.value >= p.most { p.value = p.least } else { p.turn(up) }
-                    settings.set_parameter(&id, &p.id, Some(p.value))?;
+                    settings.set_parameter(system, &id, &p.id, Some(p.value))?;
                 }
             }
             Do::Defaults => {
@@ -316,7 +316,7 @@ impl Qt {
                 let own = settings.game_with_shader().is_some();
                 for p in self.screen().parameters() {
                     p.value = p.usual;
-                    settings.set_parameter(&id, &p.id, own.then_some(p.usual))?;
+                    settings.set_parameter(system, &id, &p.id, own.then_some(p.usual))?;
                 }
             }
             Do::Linear(i) => self.change_passes(game, system, |r| r.set_linear(i, next(&[None, Some(true), Some(false)], r.linear(i), up)))?,
@@ -340,10 +340,12 @@ impl Qt {
             Do::Apply(scope) => {
                 let now = self.settings.shader(system);
                 // The values that are seen stay with it.
-                let values = now.as_ref().map(|id| self.settings.parameters(id)).unwrap_or_default();
+                let values = now.as_ref().map(|id| self.settings.parameters(system, id)).unwrap_or_default();
                 self.set_shader_for(system, scope, Some(now.as_deref()))?;
-                if let Some(id) = now.filter(|_| scope == Scope::Game) {
-                    self.replace_parameters(&id, &values)?;
+                match (now, scope) {
+                    (Some(id), Scope::Game) => self.replace_parameters(system, &id, &values)?,
+                    (Some(id), Scope::All) => self.settings.set_general_parameters(&id, &values)?,
+                    _ => {}
                 }
             }
             Do::Forget(scope) => {

@@ -26,6 +26,13 @@ pub fn settings_name(system: &str) -> Option<&'static str> {
     console(system).map(|c| if c.screens > 2 { t!("Multi-screen settings") } else { t!("Dual-screen settings") })
 }
 
+/// The systems with more than one, always in the same order
+pub fn systems() -> Vec<&'static str> {
+    let mut all: Vec<_> = DATA.0.keys().map(String::as_str).collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all
+}
+
 /// None: it has only one screen.
 pub fn console(system: &str) -> Option<&'static Console> {
     DATA.0.get(system)

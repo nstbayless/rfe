@@ -353,8 +353,8 @@ extern "C" fn rfe_options() -> *mut c_char {
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
         "check updates": settings.checks_updates(), "no updates": crate::releases::may_replace().err(), "version": crate::releases::VERSION,
-        "layout": settings.dual_screen().layout.id(), "layouts": Layout::all().map(|l| [l.id(), l.name(), l.about()]).collect::<Vec<_>>(), "with ratio": Layout::all().filter(|l| l.has_ratio()).map(Layout::id).collect::<Vec<_>>(),
-        "ratio": settings.dual_screen().ratio.to_string(), "ratios": Ratio::all().map(|r| r.to_string()).collect::<Vec<_>>(), "dead zone": settings.dead_zone(),
+        "dual screens": crate::dual::systems().into_iter().map(|s| (s, settings.dual_screen(s))).map(|(s, how)| [s.into(), crate::detect::named(s).name, how.layout.id().into(), how.ratio.to_string()]).collect::<Vec<_>>(), "layouts": Layout::all().map(|l| [l.id(), l.name(), l.about()]).collect::<Vec<_>>(), "with ratio": Layout::all().filter(|l| l.has_ratio()).map(Layout::id).collect::<Vec<_>>(),
+        "ratios": Ratio::all().map(|r| r.to_string()).collect::<Vec<_>>(), "dead zone": settings.dead_zone(),
         "fps": settings.shows_fps(), "popping": settings.masks_popping(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
         "web": web_json(&settings.web()),
@@ -450,10 +450,13 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         if is("check updates") != settings.checks_updates() {
             settings.set_checks_updates(is("check updates"))?;
         }
-        let word = |name: &str| all[name].as_str().unwrap_or_default();
-        let how = Arrangement { layout: Layout::from_id(word("layout")), ratio: Ratio::read(word("ratio")) };
-        if how != settings.dual_screen() {
-            settings.set_dual_screen(how)?;
+        for system in crate::dual::systems() {
+            // Its layout and its ratio
+            let Some([layout, ratio]) = all["dual screens"][system].as_array().map(|s| [0, 1].map(|i| s.get(i).and_then(|v| v.as_str()).unwrap_or_default())) else { continue };
+            let how = Arrangement { layout: Layout::from_id(layout), ratio: Ratio::read(ratio) };
+            if how != settings.dual_screen(system) {
+                settings.set_dual_screen(system, how)?;
+            }
         }
         let far = all["dead zone"].as_u64().map_or(settings.dead_zone(), |n| n as u32);
         if far != settings.dead_zone() {

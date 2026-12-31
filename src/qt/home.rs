@@ -97,7 +97,8 @@ enum Setting {
     MaskPopping,
     DeadZone,
     /// A number in `dual_lines`
-    Dual(usize),
+    /// A system with several screens, and a line of `dual_lines`
+    Dual(&'static str, usize),
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -1048,7 +1049,10 @@ impl Qt {
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
             ],
-            Group::DualScreen => super::pause::dual_lines(self.settings.dual_screen()).into_iter().enumerate().map(|(i, l)| line(Setting::Dual(i), &l.name, l.value, &l.note)).collect(),
+            Group::DualScreen => crate::dual::systems().into_iter().flat_map(|system| {
+                let lines = super::pause::dual_lines(self.settings.dual_screen(system));
+                lines.into_iter().enumerate().map(move |(i, l)| (system, i, l))
+            }).map(|(system, i, l)| line(Setting::Dual(system, i), &format!("{}: {}", crate::detect::named(system).name, l.name), l.value, &l.note)).collect(),
             Group::Updates => vec![
                 #[cfg(target_os = "android")]
                 line(Setting::CheckUpdates, t!("Check on startup"), on_off(self.settings.checks_updates()), t!("Asks before anything is installed, unless that is automatic")),
@@ -1196,7 +1200,7 @@ impl Qt {
             #[cfg(target_os = "android")]
             Setting::InstallUpdates => settings.set_installs_updates(!settings.installs_updates()),
             Setting::CheckUpdates => settings.set_checks_updates(!settings.checks_updates()),
-            Setting::Dual(line) => self.turn_dual(line, up),
+            Setting::Dual(system, line) => self.turn_dual(system, line, up),
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
@@ -1292,7 +1296,7 @@ impl Qt {
             #[cfg(target_os = "android")]
             Setting::InstallUpdates => settings.set_installs_updates(usual.installs_updates()),
             Setting::CheckUpdates => settings.set_checks_updates(usual.checks_updates()),
-            Setting::Dual(line) => self.reset_dual(line),
+            Setting::Dual(system, line) => self.reset_dual(system, line),
             Setting::LookForUpdate | Setting::DiscardUpdate => Ok(()),
             Setting::Boxes => settings.set_boxes(usual.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(usual.scans_at_start()),
@@ -1367,8 +1371,8 @@ impl Qt {
         // Of the same lines: does it work? And is there something else behind it than values?
         let mut works: Vec<(Option<bool>, bool)> = Vec::new();
         let mut resets: Vec<bool> = Vec::new();
-        // The one that does not work now
-        let mut off = None;
+        // Those that do not work now
+        let mut off: Vec<usize> = Vec::new();
         let subtitle: &str;
         let mut text = String::new();
         match page {
@@ -1381,7 +1385,13 @@ impl Qt {
                     Group::Pause => t!("User Interface: suspend menu"),
                     group => group.name(),
                 };
-                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android") || l.setting == Setting::Dual(1) && !self.settings.dual_screen().layout.has_ratio());
+                let is_off = |setting| match setting {
+                    Setting::Stress => self.netplay.is_some(),
+                    Setting::Open(Group::Web) => cfg!(target_os = "android"),
+                    Setting::Dual(system, 1) => !self.settings.dual_screen(system).layout.has_ratio(),
+                    _ => false,
+                };
+                off = (0..list.len()).filter(|i| is_off(list[*i].setting)).collect();
                 resets = list.iter().map(|l| Qt::resets(l.setting)).collect();
                 works = list.iter().map(|l| (l.works, matches!(l.setting, Setting::Web(Web::Port | Web::Host)))).collect();
                 if *group == Group::Web {
@@ -1487,7 +1497,7 @@ impl Qt {
         let fixed = |i: usize| own.get(i).is_some_and(|o| *o) || matches!(page, Shown::Disk if !disk::KINDS[i].0.has_list());
         let items = lines.iter().enumerate().map(|(i, (name, value, note))| {
             let (swatch, level, mark) = looks.get(i).copied().unwrap_or_default();
-            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), works: works.get(i).and_then(|w| w.0), still: works.get(i).is_some_and(|w| w.1), resets: resets.get(i).is_some_and(|r| *r), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off.contains(&i), grey: off.contains(&i), works: works.get(i).and_then(|w| w.0), still: works.get(i).is_some_and(|w| w.1), resets: resets.get(i).is_some_and(|r| *r), ..Default::default() }
         }).collect();
         // Only where something has a value
         let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations | Group::Service(_)));

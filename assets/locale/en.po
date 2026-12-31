@@ -3143,8 +3143,8 @@ msgstr "Remove"
 
 #: src/qt/game_page.rs
 #, fuzzy
-msgid "For all games of consoles with more than one screen"
-msgstr "For all games of consoles with more than one screen"
+msgid "For all games of this console"
+msgstr "For all games of this console"
 
 #: src/qt/game_page.rs
 #, fuzzy

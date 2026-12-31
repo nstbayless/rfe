@@ -106,18 +106,18 @@ extern "C" fn rfe_screens_of(game: *const c_char) -> *mut c_char {
 }
 
 impl Qt {
-    /// Where its screens are shown: the same for all games with two
+    /// Where its screens are shown: the same for all games of the system
     fn show_dual(&mut self, system: &str) {
         let Some(name) = crate::dual::settings_name(system) else { return };
         let (mut at, mut problem) = (0, String::new());
         loop {
-            let how = self.settings.dual_screen();
+            let how = self.settings.dual_screen(system);
             let lines = super::pause::dual_lines(how).into_iter().map(|l| (l.name, l.value, l.note, !l.fixed)).collect();
-            let text = if problem.is_empty() { t!("For all games of consoles with more than one screen").to_string() } else { problem };
+            let text = if problem.is_empty() { t!("For all games of this console").to_string() } else { problem };
             let page = super::netplay_pages::Shown { title: name.into(), text, lines, resets: true, ..Default::default() };
             let Some((line, how)) = self.pick_or_alt(&page, at) else { return };
             at = line;
-            problem = if how == How::Alt { self.reset_dual(line) } else { self.turn_dual(line, how.turn()) }.err().unwrap_or_default();
+            problem = if how == How::Alt { self.reset_dual(system, line) } else { self.turn_dual(system, line, how.turn()) }.err().unwrap_or_default();
         }
     }
 

@@ -1766,7 +1766,7 @@ impl Ui for Qt {
     }
 
     fn open_screen(&mut self, title: &str, system: &str, aspect: f32, hw: Option<&HwRender>) -> Result<(), String> {
-        let (console, how) = (crate::dual::console(system), self.settings.dual_screen());
+        let (console, how) = (crate::dual::console(system), self.settings.dual_screen(system));
         // The window is to suit how its screens are placed.
         let aspect = console.and_then(|c| c.shape(how)).unwrap_or(aspect);
         let request = GlRequest::new(hw);
