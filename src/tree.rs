@@ -392,6 +392,13 @@ impl Tags {
 pub mod tests {
     use super::*;
 
+    #[test]
+    fn accents() {
+        for (with, without) in [("Pokémon", "pokemon"), ("POKE\u{301}MON", "pokemon"), ("Señor Ünïcödé", "senorunicode"), ("Façade", "facade"), ("Škoda Žluťoučký", "skodazlutoucky"), ("Łódź", "lodz"), ("Straße Ærø", "strasseaero"), ("Đường đua", "duongdua")] {
+            assert_eq!(plain(with), without);
+        }
+    }
+
     pub fn game(title: &str, console: &str) -> Tags {
         Tags { title: title.into(), console: console.into(), ..Default::default() }
     }

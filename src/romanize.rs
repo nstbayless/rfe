@@ -1,5 +1,5 @@
 //! Finds titles in other scripts by how they are said, or spelled in Latin letters: "yayuyo" is in やゆよ, "densetsu" in 伝説,
-//! "sanguo" in 三国, "tetris" in Тетрис and Τέτρις, "mario" in ماريو. (Vietnamese is in Latin letters: see `tree::plain`.)
+//! "sanguo" in 三国, "tetris" in Тетрис and Τέτρις, "mario" in ماريو, "hanguk" in 한국. (Vietnamese is in Latin letters: see `tree::plain`.)
 //! All that a kanji or hanzi can be read as is tried, whether it is read so there or not. Words that are not read as their kanji are
 //! (大人, "otona") are not found.
 //! Japanese is brought to one spelling: "shi" and "si", "ji" and "zi", "l" and "r" are the same, and so are long vowels and short ones.
@@ -135,6 +135,24 @@ const ARABIC: &str = "\
     ع a i u e o -|غ gh g|ف f v|ق q k g|ك k c|ل l|م m|ن n|ه h -|ة a ah at eh e -|و w u o v|ي y i e|ى a i y|ء -|ئ i y e -|ؤ u o w -|\
     پ p|چ ch|ژ zh j|گ g|ک k c|ی y i e|ہ h -|ھ h|ے e y|ٹ t|ڈ d|ڑ r|ں n -";
 
+/// What a syllable of hangul is made of, in the order of Unicode. How its end is said depends on what comes next.
+const HANGUL: [&str; 3] = [
+    "g k kk|kk gg k|n l|d t|tt dd t|r l n|m|b p v|pp bb p|s sh|ss s|-|j ch z|jj j tch|ch|k c|t|p f|h f -",
+    "a ah|ae e ai|ya ia a|yae ye|eo o u|e ae|yeo yo yu you eo|ye e|o oh|wa oa|wae we|oe we oi|yo o|u oo woo ou|wo weo|we|wi ui|yu you u|eu u oo|ui eui i e|i ee yi",
+    "-|k g ng|k kk g ng|k ks gs ng|n l|n nj|n nh|t d n j|l r n|k g lg rg l ng|m lm|l lb p|l ls|l lt|p lp|l lh r|m|p b m|p ps bs m|t s n d -|t ss s n|ng|t j n|t ch n|k ng|t ch n|p m|- h t",
+];
+
+/// None: it is not a syllable of hangul.
+fn hangul(c: char) -> Option<Vec<String>> {
+    let n = (c as usize).checked_sub('가' as usize).filter(|_| c <= '힣')?;
+    let mut ways = vec![String::new()];
+    for (which, part) in HANGUL.iter().zip([n / 588, n % 588 / 28, n % 28]) {
+        let said: Vec<&str> = which.split('|').nth(part)?.split(' ').map(|w| if w == "-" { "" } else { w }).collect();
+        ways = ways.iter().flat_map(|w| said.iter().map(move |s| format!("{w}{s}"))).collect();
+    }
+    Some(ways)
+}
+
 fn table(all: &'static str) -> HashMap<&'static str, Vec<&'static str>> {
     let spellings = |ways: &'static str| ways.split(' ').map(|w| if w == "-" { "" } else { w }).collect();
     all.split('|').filter_map(|l| l.trim().split_once(' ')).map(|(letter, ways)| (letter, spellings(ways))).collect()
@@ -172,6 +190,8 @@ fn letters(text: &str, chinese: bool) -> Option<Vec<Part>> {
             let twice = spelled.iter().filter(|s| !s.is_empty()).map(|s| format!("{s}{s}"));
             let said: Vec<String> = spelled.iter().map(|s| s.to_string()).chain(twice).collect();
             (said.iter().flat_map(|s| vowels.map(|v| format!("{s}{v}"))).collect(), true)
+        } else if let Some(ways) = hangul(c) {
+            (ways, false)
         } else if let Some(read) = c.to_pinyin_multi().filter(|_| chinese) {
             let read = read.into_iter().map(|p| p.plain());
             (read.flat_map(|p| if p.contains('ü') { vec![p.replace('ü', "u"), p.replace('ü', "v")] } else { vec![p.to_string()] }).collect(), true)
@@ -392,6 +412,18 @@ mod tests {
             ("Μπάτμαν", &["batman", "mpatman"]),
             ("Ευτυχία", &["eftychia", "eutuxia", "eftihia"]),
             ("Παίκτης ΟΥΡΑΝΟΣ", &["pektis", "paiktis", "ouranos", "uranos"]),
+            ("한국", &["hanguk", "hankook", "han"]),
+            ("한국말", &["hangungmal", "hangukmal"]),
+            ("슈퍼 마리오", &["syupeo mario", "shupeo", "mario"]),
+            ("포켓몬스터", &["pokemon", "poketmonseuteo"]),
+            ("젤다의 전설", &["jelda", "zelda", "jeonseol", "chonsol", "jeldaui"]),
+            ("음악", &["eumak"]),
+            ("바람의 나라", &["baramui nara", "baram"]),
+            ("리니지", &["riniji", "liniji"]),
+            ("창세기전", &["changsegijeon"]),
+            ("독립", &["dongnip"]),
+            ("신라", &["silla", "shilla"]),
+            ("서울 부산", &["seoul busan", "pusan"]),
             ("سوبر ماريو", &["super mario", "suber", "mario"]),
             ("زيلدا", &["zelda"]),
             ("محمد", &["mohammed", "muhammad", "mohamed"]),
@@ -406,9 +438,10 @@ mod tests {
             }
         }
         assert!(missed.is_empty(), "{missed:?}");
-        for (title, term) in [("三国", "sankuo"), ("Тетрис", "tetrix"), ("ماريو", "luigi"), ("زيلدا", "zorro"), ("やゆよ三", "yusan yao")] {
+        for (title, term) in [("三国", "sankuo"), ("Тетрис", "tetrix"), ("ماريو", "luigi"), ("한국", "hangup"), ("포켓몬", "digimon"), ("زيلدا", "zorro"), ("やゆよ三", "yusan yao")] {
             assert!(!has(title, term), "{title}: {term}");
         }
+        assert_eq!(HANGUL.map(|h| h.split('|').count()), [19, 21, 28]);
         assert_eq!(table(LETTERS).len() + table(ARABIC).len(), LETTERS.split('|').count() + ARABIC.split('|').count());
     }
 
