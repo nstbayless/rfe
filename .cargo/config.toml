@@ -3,3 +3,6 @@
 [env]
 CFLAGS_aarch64_linux_android = "-DJNI_OnLoad=rfe_sdl_JNI_OnLoad"
 CFLAGS_x86_64_linux_android = "-DJNI_OnLoad=rfe_sdl_JNI_OnLoad"
+# What SDL is built without on a PC
+CMAKE_TOOLCHAIN_FILE_x86_64-unknown-linux-gnu = { value = ".cargo/sdl.cmake", relative = true }
+CMAKE_TOOLCHAIN_FILE_aarch64-unknown-linux-gnu = { value = ".cargo/sdl.cmake", relative = true }

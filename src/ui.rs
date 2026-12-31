@@ -24,6 +24,8 @@ pub struct Events {
     /// These two are the current state.
     pub paused: bool,
     pub input: Input,
+    /// What the players should know: what happened, and to whom
+    pub news: Vec<(String, String)>,
 }
 
 /// A page about shaders, in the pause menu

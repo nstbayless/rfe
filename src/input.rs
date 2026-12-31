@@ -1273,6 +1273,12 @@ impl Pads {
         input
     }
 
+    /// Where the left sticks of those who play are
+    pub fn left_sticks(&self) -> Vec<(i16, i16)> {
+        let plays = |h: &Host| self.players.iter().any(|p| p.host.id == h.id);
+        self.connected.iter().filter(|c| plays(&c.0)).map(|(_, pad)| (pad.axis(Axis::LeftX), pad.axis(Axis::LeftY))).collect()
+    }
+
     /// Is any button of any gamepad down?
     pub fn any_button(&self) -> bool {
         self.connected.iter().any(|(_, pad)| {

@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 #[path = "qt/pause.rs"]
 mod pause;
+#[path = "qt/guest.rs"]
+mod guest_pages;
 mod shading;
 #[path = "qt/dns.rs"]
 mod dns_pages;
@@ -97,6 +99,7 @@ extern "C" {
     fn rfq_select(line: c_int);
     fn rfq_selected() -> c_int;
     fn rfq_turns(on: bool);
+    fn rfq_screens(name: *const c_char);
     fn rfq_checks(on: *const c_char, movable: bool, add: *const c_char);
     fn rfq_places(folders: *const c_char);
     fn rfq_check(line: c_int, on: bool);
@@ -297,7 +300,11 @@ enum Mode {
     Home,
     /// A manual, as `book`
     Book,
+    /// Another rfe's game, or the camera, as `view`
+    View,
 }
+
+pub use guest_pages::OPTION as GAMEPAD_OF;
 
 pub struct Qt {
     /// The gamepad or keyboard that was used last
@@ -312,6 +319,9 @@ pub struct Qt {
     shape: f32,
     /// Only in big picture mode.
     menu: Option<Menu>,
+    view: Option<crate::webpad::View>,
+    /// While there is a page to be read instead of it
+    shows_words: bool,
     /// The main screen, while a game is chosen there
     home: Option<crate::home::Home>,
     folders_changed: bool,
@@ -342,6 +352,8 @@ pub struct Qt {
     over_lobby: bool,
     /// What happened there last, for the desktop window
     said: Option<(String, Instant)>,
+    /// For whoever plays, see `Events::news`
+    news: Vec<(String, String)>,
     /// Games that are being downloaded in the background
     fetching: Vec<crate::fetches::Fetch>,
     /// The games with several files, and which of these the user has picked
@@ -580,11 +592,11 @@ impl Qt {
             LAST_USED.lock().map(|mut l| if l.is_empty() { *l = last }).unwrap_or_default();
         }
         Ok(Qt {
-            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, news: Vec::new(), view: None, shows_words: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
-            pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), web: crate::webpad::Web::new(), is_dual: false, sdl,
+            pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), web: crate::webpad::Web::new(dirs), is_dual: false, sdl,
         })
     }
 
@@ -689,6 +701,7 @@ impl Qt {
         };
         let wanted = match self.mode {
             Mode::Menu | Mode::Book => true,
+            Mode::View => false,
             Mode::Pads => self.listing && matches!(held.way, Action::Up | Action::Down),
             // Up and down lead into categories and out again there: one step at a time.
             Mode::Home => matches!(held.way, Action::Left | Action::Right | Action::PageUp | Action::PageDown) || self.home.as_ref().is_some_and(|h| h.is_on_page()),
@@ -732,6 +745,16 @@ impl Qt {
         });
         if let Some(video) = &mut self.video {
             (video.stream, video.elsewhere) = (self.web.stream(), self.web.elsewhere);
+        }
+        self.web.game = if self.video.is_some() { self.title.clone() } else { String::new() };
+        for (came, name) in std::mem::take(&mut self.web.news) {
+            let (title, about) = (t!("HTTP gamepad {name}", name), if came { t!("Connected") } else { t!("Disconnected") });
+            match (&mut self.home, &mut self.menu) {
+                _ if is_playing => self.news.push((title, about.into())),
+                (Some(home), _) if self.mode == Mode::Home => home.hint(format!("{title}: {about}")),
+                (_, Some(menu)) => menu.toast(&title, about),
+                _ => self.said = Some((format!("{title}: {about}"), Instant::now())),
+            }
         }
         home.filter(|_| is_playing)
     }
@@ -810,6 +833,7 @@ impl Qt {
         unsafe { rfq_menu_size(&mut width, &mut height) };
         let drawn = match self.home.as_mut().filter(|_| self.mode == Mode::Home) {
             Some(home) => home.draw((width, height)),
+            None if self.mode == Mode::View && !self.shows_words => self.view.as_mut().and_then(|v| menu.draw_view(v, (width, height))),
             None => match self.book.as_mut().filter(|_| self.mode == Mode::Book) {
                 Some(book) => menu.draw_book(book, (width, height)),
                 None => menu.draw((width, height)),
@@ -1769,6 +1793,10 @@ impl Ui for Qt {
                 seat.host = player.host.clone();
             }
         }
+        // The desktop window's page has no steps.
+        if let Some(id) = self.primary.filter(|_| setup.in_game && self.menu.is_some()) {
+            lobby.opened_by(id);
+        }
         (self.mode, self.over_game) = (Mode::Pads, true);
         lobby.holds_out = seats::with(|_| ()).is_some();
         let choice = if self.menu.is_some() { self.run_lobby(&mut lobby) } else { self.run_table(&mut lobby) };
@@ -1921,6 +1949,7 @@ impl Ui for Qt {
             5 => Some(Place::Shaders(ui::Shading::Main)),
             6 => Some(Place::Achievements),
             7 => Some(Place::Manual),
+            8 => Some(Place::DualScreen),
             _ => None,
         };
         let covered = crate::gamescope::taken() && self.menu.is_some() && by.focus;
@@ -1956,7 +1985,7 @@ impl Ui for Qt {
         }
         Events {
             // Not only once: whoever is told may be deep inside of others.
-            quit: self.closing || closes, retime: e.retime, reset: e.reset, gamepads: e.gamepads, menu, paused: e.paused, input,
+            news: std::mem::take(&mut self.news), quit: self.closing || closes, retime: e.retime, reset: e.reset, gamepads: e.gamepads, menu, paused: e.paused, input,
             open: (!e.open.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(e.open) }.to_bytes()).into()),
         }
     }

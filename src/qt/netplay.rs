@@ -202,7 +202,13 @@ impl Qt {
                 }
                 continue;
             }
-            let medium = self.pick_medium(if at == 0 { t!("Host") } else { t!("Join") });
+            let medium = match self.pick_medium(at == 1) {
+                Some(None) => {
+                    self.join_as_gamepad(dirs);
+                    None
+                }
+                medium => medium.flatten(),
+            };
             if self.closing {
                 return None;
             }
@@ -303,9 +309,13 @@ impl Qt {
         }
     }
 
-    fn pick_medium(&mut self, title: &str) -> Option<Way> {
-        let lines = Way::ALL.map(|way| (way.name().to_string(), String::new(), about(way).to_string(), true));
-        self.pick_netplay(title, t!("Connection"), lines.into(), 0).map(|(n, _)| Way::ALL[n])
+    /// Some(None): as an HTTP gamepad, which is not netplay
+    fn pick_medium(&mut self, joins: bool) -> Option<Option<Way>> {
+        let mut lines = Way::ALL.map(|way| (way.name().to_string(), String::new(), about(way).to_string(), true)).to_vec();
+        if joins {
+            lines.push((super::guest_pages::NAME.into(), String::new(), t!("Be a gamepad and screen for a game that another device runs").into(), true));
+        }
+        self.pick_netplay(if joins { t!("Join") } else { t!("Host") }, t!("Connection"), lines, 0).map(|(n, _)| Way::ALL.get(n).copied())
     }
 
     /// Hosts where there is no network yet.

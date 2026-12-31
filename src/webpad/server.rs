@@ -4,7 +4,8 @@
 //! What a page says, as JSON: {"t": "size", "w", "h"}, {"t": "show", "what", "buttons"}, {"t": "down" | "move" | "up", "i", "x", "y"},
 //! {"t": "off"} (no finger is left), {"t": "got", "d"} (a picture was drawn), {"t": "here"}. Of gamepads that are connected
 //! there (see `pads`): {"t": "pads", "l": [{"key", "id", "standard", "buttons", "axes", "own"}, ...]}, {"t": "held", "v"} (how far
-//! each of `input::TARGETS` is pressed, by all of them), {"t": "guide"}.
+//! each of `input::TARGETS` is pressed, by all of them), {"t": "guide"}. Another rfe says {"t": "native"} (it is no page, see `guest`)
+//! and {"t": "home"} (its user wants the suspend menu).
 //! What it is told: {"t": "scene", ...}, {"t": "maps", ...} (what gamepads' buttons do), {"t": "keys", "l": [[picture, left, top], ...]}, {"t": "here"}, {"t": "replaced"}; and
 //! as bytes: 1, a number (little endian) and a button's picture (PNG), or 2, a display and its picture (JPEG).
 use super::stream::{Encoded, Stream, DISPLAYS};
@@ -12,6 +13,9 @@ use super::pads::{self, Pad};
 use super::{Config, SELF};
 use crate::input::TARGETS;
 use crate::dual::{self, Area, Arrangement, Console, Layout, Placed};
+use crate::cores::Dirs;
+use crate::netplay::find::{self, Notice};
+use crate::netplay::identity;
 use crate::sdl::Virtual;
 use crate::settings::Settings;
 use crate::setup::PadType;
@@ -19,7 +23,7 @@ use crate::touchpad::{self, lay_out, Face, Touchpad};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -39,6 +43,10 @@ const MESSAGE: usize = 8 << 10;
 const SILENCE: Duration = Duration::from_millis(4000);
 /// A gamepad whose connection was lost stays for this long: it may be back at once, and the game goes on.
 const GRACE: Duration = Duration::from_millis(1500);
+/// Whoever comes so soon after this began was there before.
+const BACK: Duration = Duration::from_millis(4000);
+/// To be raised if other versions of rfe could not be a gamepad any more
+const PROTOCOL: u64 = 1;
 /// The stylus is down for at least this long.
 const TAP: Duration = Duration::from_millis(70);
 /// So many pictures of a display may be on their way.
@@ -160,6 +168,8 @@ struct State {
     held: [f32; TARGETS],
     fresh: u32,
     guide: bool,
+    /// It is another rfe, which wants to know what is played, whatever is connected there.
+    native: bool,
     window: (u32, u32),
     shows: Shows,
     buttons: bool,
@@ -212,7 +222,7 @@ impl State {
 
     /// What the gamepads there do, as that may be something else now
     fn renew_maps(&mut self) {
-        if !self.others.is_empty() {
+        if !self.others.is_empty() || self.native {
             self.maps = Some(pads::maps(&self.others, self.scene.game.as_ref().and_then(|g| g.pad.as_ref())));
         }
     }
@@ -287,6 +297,11 @@ impl State {
                 }
             }
             Some("guide") => self.guide = true,
+            Some("home") => self.touch.home = true,
+            Some("native") => {
+                self.native = true;
+                self.renew_maps();
+            }
             Some("off") => {
                 self.let_go();
                 (self.pen, self.keys) = (None, true);
@@ -643,7 +658,7 @@ impl Shared {
             None if clients.len() >= MOST => return None,
             None => {
                 let state = State {
-                    connection: 0, gone: None, touch: Touchpad::new(), others: Vec::new(), held: [0.0; TARGETS], fresh: 0, guide: false, window: (0, 0), shows: Shows::Hide, buttons: true, scene: Scene::default(), places: Vec::new(), pen: None, tapped: None,
+                    connection: 0, gone: None, touch: Touchpad::new(), others: Vec::new(), held: [0.0; TARGETS], fresh: 0, guide: false, native: false, window: (0, 0), shows: Shows::Hide, buttons: true, scene: Scene::default(), places: Vec::new(), pen: None, tapped: None,
                     news: None, maps: None, keys: false, pictures: Default::default(), ahead: [0; DISPLAYS],
                 };
                 clients.push(Arc::new(Client { id: id.into(), state: Mutex::new(state), wake: Condvar::new() }));
@@ -652,7 +667,7 @@ impl Shared {
         };
         let mut state = lock(&client.state);
         state.let_go();
-        (state.others, state.maps) = (Vec::new(), None);
+        (state.others, state.maps, state.native) = (Vec::new(), None, false);
         // It says anew how large it is and what it shows. Until then that is what it was, or the window would flicker.
         (state.connection, state.gone, state.window, state.places, state.ahead) = (number, None, (0, 0), Vec::new(), [0; DISPLAYS]);
         (state.pen, state.tapped, state.news, state.keys, state.pictures) = (None, None, None, false, Default::default());
@@ -682,6 +697,9 @@ struct Running {
     stop: Option<UnixStream>,
     listener: Option<JoinHandle<()>>,
     encoder: Option<JoinHandle<()>>,
+    since: Instant,
+    /// Where others ask who is there, as for netplay, and when that was tried last: the process before this one may have it.
+    asked: (Option<UdpSocket>, Option<Instant>),
 }
 
 impl Running {
@@ -694,7 +712,26 @@ impl Running {
         let listener = std::thread::Builder::new().name("http".into()).spawn(move || listen(own, port, theirs))?;
         let own = shared.clone();
         let encoder = std::thread::Builder::new().name("http pictures".into()).spawn(move || own.stream.run(|d, p| own.give(d, p)))?;
-        Ok(Running { shared, stop: Some(stop), listener: Some(listener), encoder: Some(encoder) })
+        Ok(Running { shared, stop: Some(stop), listener: Some(listener), encoder: Some(encoder), since: Instant::now(), asked: (None, None) })
+    }
+
+    /// Tells whoever looks for hosts of HTTP gamepads.
+    fn answer(&mut self, notice: impl Fn() -> Notice) {
+        let (socket, tried) = &mut self.asked;
+        if socket.is_none() && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            *tried = Some(Instant::now());
+            let open = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, super::PORT)).or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, super::PORT)));
+            *socket = open.ok().filter(|s| s.set_nonblocking(true).is_ok());
+        }
+        let Some(socket) = socket else { return };
+        let mut data = [0; 256];
+        // Not for ever, whoever sends what
+        for _ in 0..16 {
+            let Ok((n, from)) = socket.recv_from(&mut data) else { return };
+            if let Some(answer) = find::answer(&data[..n], &notice) {
+                let _ = socket.send_to(&answer, from);
+            }
+        }
     }
 }
 
@@ -719,13 +756,18 @@ pub struct Web {
     /// What the gamepad setup shows, and since when that is known: the address may change
     sign: Option<(Instant, Option<super::Sign>)>,
     pads: Vec<(Arc<Client>, Virtual)>,
+    /// Those that came (true) and went, for the user to know
+    pub news: Vec<(bool, String)>,
+    /// What is said to those that look for hosts: its name, and what is played
+    dirs: Dirs,
+    pub game: String,
     /// The screen of a DS or 3DS that only pages show: the upper one?
     pub elsewhere: Option<bool>,
 }
 
 impl Web {
-    pub fn new() -> Web {
-        Web { config: Config::default(), changes: None, running: None, sign: None, pads: Vec::new(), elsewhere: None }
+    pub fn new(dirs: &Dirs) -> Web {
+        Web { config: Config::default(), changes: None, running: None, sign: None, pads: Vec::new(), news: Vec::new(), dirs: dirs.clone(), game: String::new(), elsewhere: None }
     }
 
     /// Follows the settings, and has gamepads come and go. `scene`: what the one with this number is to show. Returns who
@@ -733,20 +775,36 @@ impl Web {
     pub fn tend(&mut self, settings: &Settings, scene: impl Fn(u32) -> Scene) -> Option<u32> {
         self.follow(settings);
         self.elsewhere = None;
-        let shared = &self.running.as_ref()?.shared;
+        let running = self.running.as_mut()?;
+        running.answer(|| Notice { lobby: super::number(), host: identity::own(&self.dirs).name, game: self.game.clone(), players: self.pads.len(), tcp: true, port: self.config.port, protocol: PROTOCOL });
+        let running = &*running;
+        let shared = &running.shared;
         let clients = {
             let mut all = lock(&shared.clients);
             all.retain(|c| lock(&c.state).gone.is_none_or(|t| t.elapsed() < GRACE));
             all.clone()
         };
-        self.pads.retain(|(c, pad)| pad.is_there() && clients.iter().any(|o| Arc::ptr_eq(o, c)));
+        let news = &mut self.news;
+        self.pads.retain(|(c, pad)| {
+            let there = clients.iter().any(|o| Arc::ptr_eq(o, c));
+            if !there {
+                news.push((false, c.name()));
+            }
+            pad.is_there() && there
+        });
         let mut home = None;
         let mut wanted = 0;
         let mut shows = Vec::new();
         for client in &clients {
             if !self.pads.iter().any(|p| Arc::ptr_eq(&p.0, client)) {
                 match Virtual::attach(&client.name(), touchpad::WEB_IDS) {
-                    Ok(pad) => self.pads.push((client.clone(), pad)),
+                    Ok(pad) => {
+                        // Each game is a new process, and whoever was there before is back at once.
+                        if running.since.elapsed() > BACK {
+                            self.news.push((true, client.name()));
+                        }
+                        self.pads.push((client.clone(), pad));
+                    }
                     Err(e) => {
                         eprintln!("rfe: HTTP gamepad: {e}");
                         continue;
@@ -790,7 +848,8 @@ impl Web {
         // Not for Android yet, where rfe does not go on in the background.
         let config = Config { on: config.on && !cfg!(target_os = "android"), ..config };
         if !config.on || config.port != self.config.port {
-            self.pads.clear();
+            // Everyone is disconnected and the port is free, at once.
+            self.news.extend(self.pads.drain(..).map(|(c, _)| (false, c.name())));
             self.running = None;
             *lock(&PROBLEM) = None;
         }

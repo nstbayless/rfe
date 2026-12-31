@@ -1223,6 +1223,16 @@ msgstr "odd on right"
 msgid "{file}: cannot read PDF"
 msgstr "{file}: cannot read PDF"
 
+#: src/camera.rs
+#, fuzzy
+msgid "No camera was found."
+msgstr "No camera was found."
+
+#: src/camera.rs
+#, fuzzy
+msgid "The camera may not be used. Allow it in the system's settings."
+msgstr "The camera may not be used. Allow it in the system's settings."
+
 #: src/catalog.rs
 #, fuzzy
 msgid "no cores available for {os} {arch}"
@@ -1542,6 +1552,16 @@ msgstr "{free} free ({folder})"
 #, fuzzy
 msgid "never played"
 msgstr "never played"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Multi-screen settings"
+msgstr "Multi-screen settings"
+
+#: src/dual.rs
+#, fuzzy
+msgid "Dual-screen settings"
+msgstr "Dual-screen settings"
 
 #: src/dual.rs src/qt/home.rs src/setup.rs src/webpad.rs
 #, fuzzy
@@ -1919,6 +1939,7 @@ msgstr "Black"
 #, fuzzy
 msgid ""
 "usage: rfe [--qt | --big-picture] [ROM | URL]\n"
+"       rfe --http-gamepad URL\n"
 "       rfe --mappings\n"
 "       rfe --scan\n"
 "       rfe --update-databases\n"
@@ -1929,6 +1950,7 @@ msgid ""
 "  --qt                desktop window (default)\n"
 "  --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);\n"
 "                      without a ROM, shows the library\n"
+"  --http-gamepad URL  be a gamepad and screen of another rfe, which shows this URL\n"
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
@@ -1951,6 +1973,7 @@ msgid ""
 "RFE_VERBOSE=1 prints the core's log and frame timing."
 msgstr ""
 "usage: rfe [--qt | --big-picture] [ROM | URL]\n"
+"       rfe --http-gamepad URL\n"
 "       rfe --mappings\n"
 "       rfe --scan\n"
 "       rfe --update-databases\n"
@@ -1961,6 +1984,7 @@ msgstr ""
 "  --qt                desktop window (default)\n"
 "  --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);\n"
 "                      without a ROM, shows the library\n"
+"  --http-gamepad URL  be a gamepad and screen of another rfe, which shows this URL\n"
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
@@ -1984,6 +2008,11 @@ msgstr ""
 
 #: src/main.rs
 #, fuzzy
+msgid "{option} needs an address"
+msgstr "{option} needs an address"
+
+#: src/main.rs
+#, fuzzy
 msgid "unknown option {option}"
 msgstr "unknown option {option}"
 
@@ -1994,6 +2023,11 @@ msgstr "only one game can be specified"
 
 #: src/main.rs
 #, fuzzy
+msgid "cannot create data folders: {e}"
+msgstr "cannot create data folders: {e}"
+
+#: src/main.rs
+#, fuzzy
 msgid "cannot start {game}: {e}"
 msgstr "cannot start {game}: {e}"
 
@@ -2001,11 +2035,6 @@ msgstr "cannot start {game}: {e}"
 #, fuzzy
 msgid "{game} ended unexpectedly."
 msgstr "{game} ended unexpectedly."
-
-#: src/main.rs
-#, fuzzy
-msgid "cannot create data folders: {e}"
-msgstr "cannot create data folders: {e}"
 
 #: src/main.rs
 #, fuzzy
@@ -2291,7 +2320,7 @@ msgstr "done"
 msgid "cancel"
 msgstr "cancel"
 
-#: src/menu.rs src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp src/qt.rs
+#: src/menu.rs src/qt/achievements.rs src/qt/game_page.rs src/qt/guest.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp src/qt.rs
 #, fuzzy
 msgid "OK"
 msgstr "OK"
@@ -2466,7 +2495,7 @@ msgstr "{core} does not support wireless play."
 msgid "{core} does not take that many clients."
 msgstr "{core} does not take that many clients."
 
-#: src/netplay/find.rs
+#: src/netplay/find.rs src/webpad/guest.rs
 #, fuzzy
 msgid "Invalid address: {address}"
 msgstr "Invalid address: {address}"
@@ -2828,7 +2857,7 @@ msgstr "{percent}% of players"
 msgid "Unavailable"
 msgstr "Unavailable"
 
-#: src/qt/achievements.rs
+#: src/qt/achievements.rs src/qt/guest.rs
 #, fuzzy
 msgid "Connecting..."
 msgstr "Connecting..."
@@ -3080,6 +3109,11 @@ msgstr "Remove"
 
 #: src/qt/game_page.rs
 #, fuzzy
+msgid "For all games of consoles with more than one screen"
+msgstr "For all games of consoles with more than one screen"
+
+#: src/qt/game_page.rs
+#, fuzzy
 msgid "Launch (Netplay)"
 msgstr "Launch (Netplay)"
 
@@ -3207,6 +3241,11 @@ msgstr "Settings..."
 #, fuzzy
 msgid "Settings for this game only"
 msgstr "Settings for this game only"
+
+#: src/qt/game_page.rs src/qt/pause.rs
+#, fuzzy
+msgid "Where the console's screens are shown"
+msgstr "Where the console's screens are shown"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -3422,6 +3461,177 @@ msgstr "Reset all"
 #, fuzzy
 msgid "Metadata"
 msgstr "Metadata"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Enter URL..."
+msgstr "Enter URL..."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "As shown on the host's gamepad screen"
+msgstr "As shown on the host's gamepad screen"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Scan QR Code..."
+msgstr "Scan QR Code..."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "With this device's camera"
+msgstr "With this device's camera"
+
+#: src/qt/guest.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Rescan Local Area Network..."
+msgstr "Rescan Local Area Network..."
+
+#: src/qt/guest.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Tailscale devices too"
+msgstr "Tailscale devices too"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "{n} HTTP gamepad"
+msgid_plural "{n} HTTP gamepads"
+msgstr[0] "{n} HTTP gamepad"
+msgstr[1] "{n} HTTP gamepads"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Searching..."
+msgstr "Searching..."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "None found. HTTP Gamepad must be on in the host's settings."
+msgstr "None found. HTTP Gamepad must be on in the host's settings."
+
+#: src/qt/guest.rs src/qt/netplay.rs
+#, fuzzy
+msgid "Join"
+msgstr "Join"
+
+#: src/qt/guest.rs src/webpad.rs
+#, fuzzy
+msgid "URL"
+msgstr "URL"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "For example {url}"
+msgstr "For example {url}"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Point the camera at the QR code"
+msgstr "Point the camera at the QR code"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "That QR code has no address of an HTTP gamepad."
+msgstr "That QR code has no address of an HTTP gamepad."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "This gamepad is used by another window now."
+msgstr "This gamepad is used by another window now."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid ""
+"Cannot connect: {e}\n"
+"Trying again..."
+msgstr ""
+"Cannot connect: {e}\n"
+"Trying again..."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Connection lost. Reconnecting..."
+msgstr "Connection lost. Reconnecting..."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Connected. The host shows a menu on its screen: the gamepads here work there."
+msgstr "Connected. The host shows a menu on its screen: the gamepads here work there."
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "The game is on the host's screen."
+msgstr "The game is on the host's screen."
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Top"
+msgstr "Top"
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Bottom"
+msgstr "Bottom"
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Both"
+msgstr "Both"
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Hide"
+msgstr "Hide"
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Show"
+msgstr "Show"
+
+#: src/qt/guest.rs src/qt/pause.rs
+#, fuzzy
+msgid "Resume"
+msgstr "Resume"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Suspend Menu of the Host"
+msgstr "Suspend Menu of the Host"
+
+#: src/qt/guest.rs src/webpad/server.rs
+#, fuzzy
+msgid "Screen"
+msgstr "Screen"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Which part of the game is shown here"
+msgstr "Which part of the game is shown here"
+
+#: src/qt/guest.rs src/qt.cpp
+#, fuzzy
+msgid "Buttons"
+msgstr "Buttons"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Disconnect"
+msgstr "Disconnect"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Guide"
+msgstr "Guide"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "holding Select and Start"
+msgstr "holding Select and Start"
+
+#: src/qt/guest.rs
+#, fuzzy
+msgid "Menu and disconnecting: {ways}"
+msgstr "Menu and disconnecting: {ways}"
 
 #: src/qt/hacks.rs
 #, fuzzy
@@ -3706,11 +3916,6 @@ msgstr "Server cache"
 #, fuzzy
 msgid "User Interface"
 msgstr "User Interface"
-
-#: src/qt/home.rs src/qt/pause.rs
-#, fuzzy
-msgid "Dual-screen"
-msgstr "Dual-screen"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4022,11 +4227,6 @@ msgstr "Volume of each sound"
 msgid "In-game suspend options"
 msgstr "In-game suspend options"
 
-#: src/qt/home.rs src/qt.cpp
-#, fuzzy
-msgid "Where the two screens of a DS or 3DS are shown"
-msgstr "Where the two screens of a DS or 3DS are shown"
-
 #: src/qt/home.rs src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Show FPS"
@@ -4266,11 +4466,6 @@ msgstr "User Interface: colours"
 #, fuzzy
 msgid "User Interface: sounds"
 msgstr "User Interface: sounds"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "User Interface: dual-screen"
-msgstr "User Interface: dual-screen"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4675,11 +4870,6 @@ msgstr "Others join this device"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Join"
-msgstr "Join"
-
-#: src/qt/netplay.rs
-#, fuzzy
 msgid "Join another device"
 msgstr "Join another device"
 
@@ -4775,6 +4965,11 @@ msgstr "Stress-testing..."
 
 #: src/qt/netplay.rs
 #, fuzzy
+msgid "Be a gamepad and screen for a game that another device runs"
+msgstr "Be a gamepad and screen for a game that another device runs"
+
+#: src/qt/netplay.rs
+#, fuzzy
 msgid "Connection"
 msgstr "Connection"
 
@@ -4850,16 +5045,6 @@ msgstr "Enter the host's address"
 
 #: src/qt/netplay.rs
 #, fuzzy
-msgid "Rescan Local Area Network..."
-msgstr "Rescan Local Area Network..."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "Tailscale devices too"
-msgstr "Tailscale devices too"
-
-#: src/qt/netplay.rs
-#, fuzzy
 msgid "no game selected"
 msgstr "no game selected"
 
@@ -4885,7 +5070,7 @@ msgstr "Direct IP"
 msgid "Address or name of the host, with :port if not 5893"
 msgstr "Address or name of the host, with :port if not 5893"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/webpad/guest.rs
 #, fuzzy
 msgid "Not an address."
 msgstr "Not an address."
@@ -5197,11 +5382,6 @@ msgstr "They cannot join again until hosting stops."
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "Resume"
-msgstr "Resume"
-
-#: src/qt/pause.rs
-#, fuzzy
 msgid "The one with input, picture and sound"
 msgstr "The one with input, picture and sound"
 
@@ -5296,7 +5476,7 @@ msgid_plural "{n} days ago"
 msgstr[0] "{n} day ago"
 msgstr[1] "{n} days ago"
 
-#: src/qt/pause.rs src/qt.cpp
+#: src/qt/pause.rs
 #, fuzzy
 msgid "Size of the console's upper screen to its lower one"
 msgstr "Size of the console's upper screen to its lower one"
@@ -5355,16 +5535,6 @@ msgstr "Some options require restarting the game."
 #, fuzzy
 msgid "No options"
 msgstr "No options"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Dual-screen..."
-msgstr "Dual-screen..."
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Where the console's two screens are shown"
-msgstr "Where the console's two screens are shown"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -6012,11 +6182,6 @@ msgstr "Plugged in"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Buttons"
-msgstr "Buttons"
-
-#: src/qt.cpp
-#, fuzzy
 msgid "Customize…"
 msgstr "Customize…"
 
@@ -6405,16 +6570,6 @@ msgstr "Disk &Usage…"
 
 #: src/qt.cpp
 #, fuzzy
-msgid "Dual-screen:"
-msgstr "Dual-screen:"
-
-#: src/qt.cpp
-#, fuzzy
-msgid "Size ratio:"
-msgstr "Size ratio:"
-
-#: src/qt.cpp
-#, fuzzy
 msgid "Hold Select + Start:"
 msgstr "Hold Select + Start:"
 
@@ -6552,6 +6707,21 @@ msgstr "Not ready"
 #, fuzzy
 msgid "cannot use the OpenGL context"
 msgstr "cannot use the OpenGL context"
+
+#: src/qt.rs
+#, fuzzy
+msgid "HTTP gamepad {name}"
+msgstr "HTTP gamepad {name}"
+
+#: src/qt.rs
+#, fuzzy
+msgid "Connected"
+msgstr "Connected"
+
+#: src/qt.rs
+#, fuzzy
+msgid "Disconnected"
+msgstr "Disconnected"
 
 #: src/qt.rs
 #, fuzzy
@@ -7050,35 +7220,20 @@ msgstr "Not enough disk space: {need} GiB required, {free} GiB available."
 msgid "cannot store the game: {e}"
 msgstr "cannot store the game: {e}"
 
-#: src/webpad/server.rs
+#: src/webpad/guest.rs
 #, fuzzy
-msgid "Show"
-msgstr "Show"
+msgid "HTTPS is not supported here. Use the address that begins with http://"
+msgstr "HTTPS is not supported here. Use the address that begins with http://"
 
-#: src/webpad/server.rs
+#: src/webpad/guest.rs
 #, fuzzy
-msgid "Hide"
-msgstr "Hide"
+msgid "It has too many gamepads."
+msgstr "It has too many gamepads."
 
-#: src/webpad/server.rs
+#: src/webpad/guest.rs
 #, fuzzy
-msgid "Top"
-msgstr "Top"
-
-#: src/webpad/server.rs
-#, fuzzy
-msgid "Bottom"
-msgstr "Bottom"
-
-#: src/webpad/server.rs
-#, fuzzy
-msgid "Both"
-msgstr "Both"
-
-#: src/webpad/server.rs
-#, fuzzy
-msgid "Screen"
-msgstr "Screen"
+msgid "There is no HTTP gamepad of ReallyFriendlyEmulator at this address."
+msgstr "There is no HTTP gamepad of ReallyFriendlyEmulator at this address."
 
 #: src/webpad/server.rs
 #, fuzzy
@@ -7164,11 +7319,6 @@ msgstr "Cannot use port {port}: {e}"
 #, fuzzy
 msgid "QR only"
 msgstr "QR only"
-
-#: src/webpad.rs
-#, fuzzy
-msgid "URL"
-msgstr "URL"
 
 #: src/webpad.rs
 #, fuzzy

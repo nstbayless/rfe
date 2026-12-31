@@ -62,14 +62,16 @@ serde_json = "1"
 # The HTTP gamepad (src/webpad.rs): how phones find it, and the game's picture for them
 qrcodegen = "1.8"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
+# QR codes that are held up to the camera (src/camera.rs)
+rqrr = { version = "0.11.0", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # To ask the system for Wi-Fi (src/netplay/near)
 zbus = "6"
 # Gamepads and sound, built from its source and linked in. A preview, as SDL 3.5 is what tells retro
-# gamepads apart; the window is Qt's, so SDL needs none of its own.
+# gamepads apart. The window is Qt's: its video part is only there as the camera needs it.
 sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
-    "build-from-source-static", "sdl-unix-console-build", "no-sdl-video", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor",
+    "build-from-source-static", "sdl-unix-console-build", "no-sdl-gpu", "no-sdl-render", "no-sdl-sensor",
     "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
 ] }
 # FTP and FTPS (src/remote.rs), built from its source: not every system's has them. It resumes the
@@ -80,7 +82,7 @@ curl-sys = "0.4"
 [target.'cfg(target_os = "android")'.dependencies]
 # On Android SDL also has the window, its Java activity being the app's (android/).
 sdl3-sys = { version = "=0.8.0-pre-0", default-features = false, features = [
-    "build-from-source-static", "no-sdl-gpu", "no-sdl-render", "no-sdl-camera", "no-sdl-sensor", "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
+    "build-from-source-static", "no-sdl-gpu", "no-sdl-render", "no-sdl-sensor", "no-sdl-dialog", "no-sdl-tray", "no-sdl-power",
 ] }
 curl = { version = "0.4", default-features = false, features = ["ssl", "static-curl", "static-ssl", "protocol-ftp"] }
 curl-sys = "0.4"

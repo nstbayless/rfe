@@ -47,6 +47,13 @@ impl Notice {
     }
 }
 
+/// The answer to what came in, if that is a question
+pub fn answer(data: &[u8], notice: &dyn Fn() -> Notice) -> Option<Vec<u8>> {
+    let (message, _) = Message::decode(data, Medium::Udp { key: 0 }).ok().flatten()?;
+    let question = message.parts.into_iter().next().filter(|p| p.kind == QUERY)?;
+    single(LOBBY, notice().answer(&question.data)).encode(Medium::Udp { key: 0 })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub notice: Notice,
@@ -70,6 +77,11 @@ pub struct Finder {
 impl Finder {
     pub fn new() -> Finder {
         Finder::at(PORT)
+    }
+
+    /// Looks for those that have HTTP gamepads instead.
+    pub fn for_gamepads() -> Finder {
+        Finder::at(crate::webpad::PORT)
     }
 
     fn at(port: u16) -> Finder {

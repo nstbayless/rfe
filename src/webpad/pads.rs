@@ -111,7 +111,7 @@ fn to_json(layout: &Layout) -> Value {
 }
 
 /// In rfe's own menus: what the gamepad's buttons do there, as the page's own buttons do it
-fn in_menus(model: Model) -> Layout {
+pub fn in_menus(model: Model) -> Layout {
     let target = |s: &Source| crate::sdl::BUTTONS.iter().position(|b| b.is_some_and(|b| Source::Button(b) == *s));
     let (ours, theirs) = (mappings::ui(Kind::Touch.into()), mappings::ui(model));
     let mut layout = Layout::default();
@@ -156,7 +156,7 @@ pub fn maps(pads: &[Pad], pad: Option<&PadType>) -> String {
         let has_stick = (16..20).any(|t| pad.targets.iter().any(|p| p.0 == t));
         let targets: Vec<Value> = pad.targets.iter().filter(|t| t.0 < TARGETS).map(|t| json!([t.0, t.1])).collect();
         // A stick turns a knob, and without one on the emulated pad moves its cross, if it does nothing else.
-        json!({ "for": setup::section(&pad.system, pad), "dead": crate::input::dead_zone() as f32 / 100.0, "turns": pad.turns, "cross": !has_stick && !pad.aims, "targets": targets })
+        json!({ "system": pad.system, "aims": pad.aims, "melonds": pad.of_melonds, "for": setup::section(&pad.system, pad), "dead": crate::input::dead_zone() as f32 / 100.0, "turns": pad.turns, "cross": !has_stick && !pad.aims, "targets": targets })
     });
     json!({ "t": "maps", "play": play, "l": list }).to_string()
 }

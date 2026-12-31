@@ -307,6 +307,13 @@ impl Lobby {
         !self.setup.in_game && !self.holds_out && !self.is_settled() && (self.seat(id).is_none() || self.seats.len() == 1)
     }
 
+    /// Whoever opens this during a game wants to change their buttons: only they are taken back to that.
+    pub fn opened_by(&mut self, id: u32) {
+        if let Some(seat) = self.seats.iter_mut().find(|s| s.host.id == id && s.step == Step::Ready) {
+            seat.step = Step::Mapping;
+        }
+    }
+
     pub fn press(&mut self, host: &Host, press: Press) -> Outcome {
         let Some(at) = self.seat(host.id) else {
             let at = self.join(host.clone());
@@ -572,6 +579,23 @@ mod tests {
         assert!(!l.is_way_out(1));
         (l.holds_out, l.setup.in_game) = (false, true);
         assert!(!l.is_way_out(1));
+    }
+
+    #[test]
+    fn only_who_opens_it_goes_back() {
+        let mut l = lobby(&[(1, "Gamepad")]);
+        let (a, b) = (host(1, Kind::Xbox360), host(2, Kind::Ps4));
+        l.put_anywhere(&a);
+        l.put_anywhere(&b);
+        let ports: Vec<usize> = l.seats.iter().map(|s| s.port).collect();
+        assert!(l.ready());
+        // Not one that does not play
+        l.opened_by(3);
+        assert!(l.ready());
+        l.opened_by(2);
+        assert_eq!(l.seats.iter().map(|s| s.step).collect::<Vec<_>>(), [Step::Ready, Step::Mapping]);
+        assert_eq!(l.seats.iter().map(|s| s.port).collect::<Vec<_>>(), ports);
+        assert_eq!(run(&mut l, &b, &[Accept, Accept]), Outcome::Start);
     }
 
     #[test]

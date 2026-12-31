@@ -5,7 +5,6 @@ use super::*;
 use super::pause::ago;
 use crate::achievements::{self, Account, Achievement, Kind, Listing, Session, Status};
 use crate::library::{picture_now, picture_there, Entry};
-use crate::dual::{Arrangement, Layout, Ratio};
 use crate::settings::PauseBy;
 use crate::warm::Warm;
 use std::sync::{mpsc, Arc};
@@ -352,8 +351,7 @@ extern "C" fn rfe_options() -> *mut c_char {
     let by = settings.pause_by();
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
-        "fps": settings.shows_fps(), "dual": settings.dual_screen().layout.id(), "ratio": settings.dual_screen().ratio.to_string(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
-        "duals": Layout::all().map(|l| serde_json::json!([l.id(), l.name(), l.has_ratio()])).collect::<Vec<_>>(), "ratios": Ratio::all().iter().map(|r| r.to_string()).collect::<Vec<_>>(),
+        "fps": settings.shows_fps(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
         "web": web_json(&settings.web()),
         "web displays": webpad::Display::all().map(|d| [d.id(), d.name()]).collect::<Vec<_>>(), "web scales": webpad::SCALES.map(|s| serde_json::json!([s, webpad::scale_name(s)])),
@@ -405,11 +403,6 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         }
         if is("fps") != settings.shows_fps() {
             settings.set_shows_fps(is("fps"))?;
-        }
-        let text = |name: &str| all[name].as_str().unwrap_or_default();
-        let how = Arrangement { layout: Layout::from_id(text("dual")), ratio: Ratio::read(text("ratio")) };
-        if how != settings.dual_screen() {
-            settings.set_dual_screen(how)?;
         }
         let web = &all["web"];
         if *web != web_json(&settings.web()) {

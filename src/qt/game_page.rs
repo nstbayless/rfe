@@ -30,11 +30,13 @@ pub enum What {
     Hacks,
     Manual,
     Saves,
+    /// Where the console's screens are shown
+    Dual,
 }
 
 impl What {
     pub fn of(number: c_int) -> Option<What> {
-        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks, What::Manual, What::Saves].into_iter().find(|w| *w as c_int == number)
+        [What::Keep, What::Core, What::Settings, What::Edit, What::Contents, What::Achievements, What::Remove, What::LaunchOld, What::Hacks, What::Manual, What::Saves, What::Dual].into_iter().find(|w| *w as c_int == number)
     }
 }
 
@@ -95,9 +97,34 @@ extern "C" fn rfe_core_of(game: *const c_char) -> *mut c_char {
     core.map_or(std::ptr::null_mut(), |core| c(core.name).into_raw())
 }
 
+/// What the page about its console's screens is called. For `rfe_free`; null if it has only one
+#[no_mangle]
+extern "C" fn rfe_screens_of(game: *const c_char) -> *mut c_char {
+    let path = Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(game) }.to_bytes()));
+    let name = crate::disk::state().and_then(|(_, games)| crate::dual::settings_name(&games.iter().find(|g| g.path == path)?.system));
+    name.map_or(std::ptr::null_mut(), |name| c(name).into_raw())
+}
+
 impl Qt {
+    /// Where its screens are shown: the same for all games with two
+    fn show_dual(&mut self, system: &str) {
+        let Some(name) = crate::dual::settings_name(system) else { return };
+        let (mut at, mut problem) = (0, String::new());
+        loop {
+            let how = self.settings.dual_screen();
+            let lines = super::pause::dual_lines(how).into_iter().map(|l| (l.name, l.value, l.note, !l.fixed)).collect();
+            let text = if problem.is_empty() { t!("For all games of consoles with more than one screen").to_string() } else { problem };
+            let page = super::netplay_pages::Shown { title: name.into(), text, lines, resets: true, ..Default::default() };
+            let Some((line, how)) = self.pick_or_alt(&page, at) else { return };
+            at = line;
+            problem = if how == How::Alt { self.reset_dual(line) } else { self.turn_dual(line, how.turn()) }.err().unwrap_or_default();
+        }
+    }
+
     /// The game that is about to be played: what is set for it alone counts now.
     pub fn plays(&mut self, key: String) {
+        let name = key.split('/').next().and_then(crate::dual::settings_name).unwrap_or_default();
+        unsafe { rfq_screens(c(name).as_ptr()) };
         self.settings.game = Some(key);
     }
 
@@ -158,6 +185,9 @@ impl Qt {
         let core = self.core_of(dirs, game);
         lines.extend(starts.is_ok().then(|| line(What::Core, if core.is_some() { t!("Core...") } else { t!("Set Core...") }, core.map_or(String::new(), |c| c.name.into()), t!("Emulator core for this game"))));
         lines.push(line(What::Settings, t!("Settings..."), String::new(), t!("Settings for this game only")));
+        if let Some(name) = crate::dual::settings_name(&game.system) {
+            lines.push(line(What::Dual, &format!("{name}..."), String::new(), t!("Where the console's screens are shown")));
+        }
         if crate::hacks::has_any(&game.system) {
             let mut hacks = line(What::Hacks, t!("Cheats, Hacks, & Patches..."), String::new(), t!("Romhacks, Game Genie, Action Replay"));
             let all = crate::hacks::all(&self.settings, dirs, &game.system, &game.path, &[]);
@@ -372,6 +402,10 @@ impl Qt {
             What::Core => self.set_core(dirs, game).map(|()| Done::Nothing),
             What::Hacks => self.show_hacks(dirs, game).map(|()| Done::Nothing),
             What::Settings => self.set_up_game(dirs, game).map(|()| Done::Nothing),
+            What::Dual => {
+                self.show_dual(&game.system);
+                Ok(Done::Nothing)
+            }
             What::Manual => self.show_manual(dirs, &self.title_of(game), &game.system, &game.path).map(|()| Done::Nothing),
             What::Saves => self.show_saves(dirs, game),
             What::Edit => self.edit(dirs, game),

@@ -49,6 +49,7 @@ extern "C" void rfe_free(char *text);
 extern "C" char *rfe_saves(void);
 /* Null if there is none */
 extern "C" char *rfe_core_of(const char *path);
+extern "C" char *rfe_screens_of(const char *path);
 extern "C" char *rfe_saves_of(const char *path);
 extern "C" char *rfe_saves_change(bool state, int group, int line, int to_group, int to_line);
 extern "C" int rfe_hacks(const char *path, int *all);
@@ -64,8 +65,8 @@ namespace {
 QJsonObject storedOptions();
 
 enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
-enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL, DO_SAVES }; /* as in game_page.rs */
-enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL };
+enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL, DO_SAVES, DO_DUAL }; /* as in game_page.rs */
+enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL, PAGE_DUAL };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
 std::vector<KeyUse> keys;
@@ -775,6 +776,10 @@ private:
         } else
             add("cpu", T("Set &Core…"), DO_CORE);
         add("configure", T("&Settings…"), DO_SETTINGS);
+        if (char *name = rfe_screens_of(path.constData())) {
+            add("video-display", QString::fromUtf8(name) + "…", DO_DUAL);
+            rfe_free(name);
+        }
         int all = 0;
         if (int hacks = rfe_hacks(path.constData(), &all); hacks >= 0) {
             QAction *a = add("", T("Cheats, &Hacks, && Patches…"), DO_HACKS);
@@ -1142,6 +1147,13 @@ public:
             answer = row + (what == Left ? TURN_LEFT : TURN_RIGHT);
     }
 
+    /* What the page about the console's screens is called; empty: it has one */
+    void screens(const QString &name)
+    {
+        dual->setText(name + "…");
+        dual->setVisible(!name.isEmpty());
+    }
+
     void inGame(bool yes)
     {
         for (QAction *a : pausePages)
@@ -1361,6 +1373,9 @@ private:
         game->addSeparator();
         page("configure", T("&Core Options…"), "", PAGE_OPTIONS);
         page("video-display", T("S&hader…"), "", PAGE_SHADERS);
+        page("video-display", "", "", PAGE_DUAL);
+        dual = pausePages.last();
+        dual->setVisible(false);
         page("games-achievements", T("&Achievements…"), "", PAGE_ACHIEVEMENTS);
         QAction *achievements = pausePages.last();
         connect(game, &QMenu::aboutToShow, achievements, [achievements] {
@@ -1796,24 +1811,6 @@ public:
             return box;
         };
         auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
-        auto *dual = new QComboBox;
-        QList<bool> ratioCounts;
-        for (const QJsonValue &one : before["duals"].toArray()) {
-            dual->addItem(one[1].toString(), one[0].toString());
-            ratioCounts << one[2].toBool();
-        }
-        dual->setCurrentIndex(qMax(0, dual->findData(before["dual"].toString())));
-        dual->setToolTip(T("Where the two screens of a DS or 3DS are shown"));
-        form->addRow(T("Dual-screen:"), dual);
-        auto *ratio = new QComboBox;
-        for (const QJsonValue &one : before["ratios"].toArray())
-            ratio->addItem(one.toString());
-        ratio->setCurrentText(before["ratio"].toString());
-        ratio->setToolTip(T("Size of the console's upper screen to its lower one"));
-        auto counts = [=] { ratio->setEnabled(ratioCounts.value(dual->currentIndex())); };
-        connect(dual, &QComboBox::currentIndexChanged, ratio, counts);
-        counts();
-        form->addRow(T("Size ratio:"), ratio);
         form = tab(T("Suspend Menu"));
         auto *hold = new QComboBox;
         for (int seconds : {0, 1, 2, 3, 5})
@@ -1975,7 +1972,7 @@ public:
                 newScanAtStart = scanAtStart = scan->isChecked();
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"dual", dual->currentData().toString()}, {"ratio", ratio->currentText()},
+                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
                             {"web", webNow()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
@@ -2002,6 +1999,7 @@ private:
 public:
     QString biosFolder, lastFolder, buttonText;
     QList<QAction *> pausePages;
+    QAction *dual; /* only there for consoles with several screens */
 };
 
 MainWindow *window;
@@ -2172,6 +2170,12 @@ int rfq_selected(void) { return window->list->currentRow(); }
 
 /* For what rfq_ask shows, until its next call */
 void rfq_turns(bool on) { turns = on; }
+
+void rfq_screens(const char *name)
+{
+    if (window)
+        window->screens(name);
+}
 /* on: '1' for each line that is ticked, '-' for those without a box. add: what a button for more is called, if there is one */
 void rfq_checks(const char *on, bool movable, const char *add)
 {

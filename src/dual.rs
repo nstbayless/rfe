@@ -9,7 +9,7 @@ static DATA: LazyLock<(HashMap<String, Console>, HashMap<String, Rules>)> = Lazy
     let all: Value = serde_json::from_str(include_str!("../assets/dual-screen.json")).expect("it is checked by a test");
     let entries = |key: &str| all[key].as_object().cloned().unwrap_or_default().into_iter();
     let size = |v: &Value| (v[0].as_f64().expect("a width") as f32, v[1].as_f64().expect("a height") as f32);
-    (entries("consoles").map(|(k, v)| (k, Console { top: size(&v["top"]), bottom: size(&v["bottom"]) })).collect(), entries("cores").map(|(k, v)| (k, Rules::read(&v))).collect())
+    (entries("consoles").map(|(k, v)| (k, Console { top: size(&v["top"]), bottom: size(&v["bottom"]), screens: v["screens"].as_u64().unwrap_or(2) as usize })).collect(), entries("cores").map(|(k, v)| (k, Rules::read(&v))).collect())
 });
 
 /// How large its screens are, in its own pixels
@@ -17,6 +17,13 @@ static DATA: LazyLock<(HashMap<String, Console>, HashMap<String, Rules>)> = Lazy
 pub struct Console {
     pub top: (f32, f32),
     pub bottom: (f32, f32),
+    /// How many it has. Only two are placed.
+    pub screens: usize,
+}
+
+/// What the page about its screens is called, for the user
+pub fn settings_name(system: &str) -> Option<&'static str> {
+    console(system).map(|c| if c.screens > 2 { t!("Multi-screen settings") } else { t!("Dual-screen settings") })
 }
 
 /// None: it has only one screen.
@@ -114,10 +121,6 @@ const LAYOUTS: [(Layout, &str, &str); 7] = [
 ];
 
 impl Layout {
-    pub fn all() -> impl Iterator<Item = Layout> {
-        LAYOUTS.iter().map(|l| l.0)
-    }
-
     pub fn id(self) -> &'static str {
         LAYOUTS[self as usize].1
     }
@@ -178,10 +181,6 @@ static RATIOS: LazyLock<Vec<Ratio>> = LazyLock::new(|| {
 });
 
 impl Ratio {
-    pub fn all() -> &'static [Ratio] {
-        &RATIOS
-    }
-
     fn value(self) -> f32 {
         self.0 as f32 / self.1 as f32
     }
@@ -392,7 +391,7 @@ mod tests {
 
     #[test]
     fn ratios() {
-        let all: Vec<String> = Ratio::all().iter().map(|r| r.to_string()).collect();
+        let all: Vec<String> = RATIOS.iter().map(|r| r.to_string()).collect();
         assert_eq!((all[0].as_str(), all[all.len() - 1].as_str(), all.len()), ("1:8", "8:1", 61));
         let middle = all.iter().position(|r| r == "1:1").unwrap();
         assert_eq!(all[middle - 3..middle + 10].join(" "), "3:4 4:5 5:6 1:1 6:5 5:4 4:3 7:5 3:2 8:5 5:3 7:4 9:5");

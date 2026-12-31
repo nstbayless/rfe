@@ -2,7 +2,7 @@
   "about": [
     "Consoles with two screens. rfe itself places the two (src/dual.rs), so their cores always have to draw the upper one right",
     "above the lower one, and whatever would change that is kept from the user and from the core.",
-    "consoles: how wide and high the screens are. The narrower one is in the middle.",
+    "consoles: how wide and high the screens are. The narrower one is in the middle. screens: how many there are, if more than two.",
     "cores, options: what these are always set to; null: to what is usual. They are not shown. Unknown ones do not matter.",
     "withheld: buttons that only change the layout, by libretro's numbers. The core is never told of them.",
     "swaps: a button that the console has, but which also changes the layout. While it is held the option has this value, which",

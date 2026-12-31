@@ -2,6 +2,7 @@
 //! CSS engine. Everything seen and heard is materia-ui's own; the markup is what its React
 //! components produce, and this does what their scripts would.
 use crate::booklet::Booklet;
+use crate::webpad::View;
 use crate::look;
 use crate::glyphs::{self, Glyph};
 use crate::input::Bus;
@@ -513,6 +514,8 @@ pub struct Menu {
     /// For a booklet: what it lies on, and the prompts over it
     desk: Vec<u8>,
     over: Vec<u8>,
+    /// `open_view` said something that belongs over the pictures.
+    captioned: bool,
     started: Instant,
     sounds: Option<Sounds>,
 }
@@ -1271,7 +1274,7 @@ impl Menu {
             about_height: 0.0,
             pulled: None,
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), resets: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), resets: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), captioned: false, started: Instant::now(), sounds,
         }
     }
 
@@ -1481,6 +1484,7 @@ impl Menu {
     }
 
     pub fn show(&mut self, page: &Page) {
+        self.captioned = false;
         (self.pads, self.bar) = (None, Bar::default());
         (self.columns, self.turns, self.volumes, self.beside, self.actions, self.below) = (page.columns.max(1), page.turns, page.volumes, page.beside, page.actions, page.below);
         (self.alt, self.now) = (page.background.is_some() || page.alt.is_some(), page.now.is_some());
@@ -2112,6 +2116,48 @@ impl Menu {
         self.zoom = 1.0;
         self.desk.clear();
         self.update_prompts();
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// For pictures that are not a page: only what this says is over them, and how to go back.
+    pub fn open_view(&mut self, words: &str) {
+        self.show(&Page::default());
+        let page = format!(r#"<main class="book"><footer>{}<span class="mako-badge">{}</span></footer></main>"#, badge(&["back"], t!("back")), escape(words));
+        self.doc = open(&document(&page, "background: transparent", None), &self.fonts, self.size);
+        self.zoom = 1.0;
+        (self.captioned, self.drawn) = (true, None);
+        self.update_prompts();
+    }
+
+    /// The same as RGBA, when something is new
+    pub fn draw_view<'a>(&mut self, view: &'a mut View, size: (u32, u32)) -> Option<&'a [u8]> {
+        let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
+        if self.size != size {
+            (self.size, self.renderer, self.drawn) = (size, VelloCpuImageRenderer::new(size.0, size.1), None);
+            let now = self.view(size);
+            self.doc.set_viewport(now);
+        }
+        if self.captioned && self.drawn.is_none() {
+            self.doc.resolve(0.0);
+            self.renderer.reset();
+            let (scale, doc) = (self.view(size).scale_f64(), &mut *self.doc);
+            self.renderer.render_to_vec(|scene| blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0), &mut self.over);
+            self.drawn = Some(Instant::now());
+            view.renew();
+        }
+        let scale = self.view(size).scale_f64();
+        let pixels = view.draw(size)?;
+        if self.captioned {
+            let from = pixels.len() - pixels.len().min((130.0 * scale) as usize * size.0 as usize * 4);
+            for (under, over) in pixels[from..].chunks_exact_mut(4).zip(self.over[from..].chunks_exact(4)).filter(|p| p.1[3] > 0) {
+                let through = 255 - over[3] as u32;
+                (0..3).for_each(|i| under[i] = (over[i] as u32 + under[i] as u32 * through / 255).min(255) as u8);
+            }
+        }
+        Some(pixels)
     }
 
     /// Where in the booklet that is

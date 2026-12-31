@@ -282,7 +282,7 @@ impl Qt {
                 lines
             }
             Place::DualScreen => {
-                ((subtitle, turns), beside) = ((t!("Dual-screen").into(), true), true);
+                ((subtitle, turns), beside) = ((crate::dual::settings_name(&system).unwrap_or_default().into(), true), true);
                 dual_lines(self.settings.dual_screen()).into()
             }
             Place::HttpGamepad => {
@@ -295,7 +295,7 @@ impl Qt {
                 let note = game.overrides().setting(SHOW_FPS).map_or_else(|| t!("Frames per second during play").into(), |o| o.about());
                 let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note).that_resets();
                 let more = further(&system, game.tuning().is_some()).into_iter().map(|page| match page {
-                    Place::DualScreen => Line::new(t!("Dual-screen..."), "", t!("Where the console's two screens are shown")),
+                    Place::DualScreen => Line::new(format!("{}...", crate::dual::settings_name(&system).unwrap_or_default()), "", t!("Where the console's screens are shown")),
                     Place::HttpGamepad => Line::new(t!("HTTP Gamepad..."), "", t!("Streaming quality, connection display")),
                     _ => Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")),
                 });

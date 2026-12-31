@@ -22,7 +22,6 @@ pub(super) enum Group {
     Cache,
     Netplay,
     Interface,
-    DualScreen,
     Colours,
     Sounds,
     /// What opens the suspend menu
@@ -55,7 +54,6 @@ impl Group {
             Group::Cache => t!("Server cache"),
             Group::Netplay => t!("Netplay"),
             Group::Interface => t!("User Interface"),
-            Group::DualScreen => t!("Dual-screen"),
             Group::Colours => t!("Colours"),
             Group::Sounds => t!("Sounds"),
             Group::Pause => t!("Suspend Menu"),
@@ -70,7 +68,7 @@ impl Group {
     fn parent(self) -> Group {
         match self {
             Group::Cache => Group::Library,
-            Group::DualScreen | Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
+            Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
             Group::RetroAchievements | Group::Service(_) => Group::Integrations,
             _ => Group::Main,
         }
@@ -89,8 +87,6 @@ enum Setting {
     ShowScan,
     ShowFps,
     DeadZone,
-    /// A line of `pause::dual_lines`
-    Dual(usize),
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -987,7 +983,6 @@ impl Qt {
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
-                open(Group::DualScreen, t!("Where the two screens of a DS or 3DS are shown")),
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
                 #[cfg(target_os = "android")]
@@ -997,7 +992,6 @@ impl Qt {
                     _ => t!("Automatic"),
                 }.into(), t!("For the menus and all games")),
             ],
-            Group::DualScreen => super::pause::dual_lines(self.settings.dual_screen()).into_iter().enumerate().map(|(i, l)| line(Setting::Dual(i), &l.name, l.value, &l.note)).collect(),
             Group::Cache => {
                 let (reserve, small) = self.settings.small_games();
                 let sizes = self.home.as_ref().map(Home::cached_sizes).unwrap_or_default();
@@ -1103,9 +1097,6 @@ impl Qt {
 
     /// Changes one that has a value. `up`: to the right or left; None: it was chosen.
     fn change_setting(&mut self, setting: Setting, up: Option<bool>) -> Result<(), String> {
-        if let Setting::Dual(line) = setting {
-            return self.turn_dual(line, up);
-        }
         if let Setting::Web(what) = setting {
             return self.change_web(what, up);
         }
@@ -1205,7 +1196,6 @@ impl Qt {
     fn reset_setting(&mut self, setting: Setting) -> Result<(), String> {
         let (settings, usual) = (&self.settings, Settings::usual());
         match setting {
-            Setting::Dual(line) => self.reset_dual(line),
             Setting::RetroAchievements(what) => self.reset_ra(what),
             Setting::Web(what) => self.reset_web(what),
             Setting::Username | Setting::OwnColour => {
@@ -1296,12 +1286,10 @@ impl Qt {
                     Group::Cache => t!("Library: server cache"),
                     Group::Colours => t!("User Interface: colours"),
                     Group::Sounds => t!("User Interface: sounds"),
-                    Group::DualScreen => t!("User Interface: dual-screen"),
                     Group::Pause => t!("User Interface: suspend menu"),
                     group => group.name(),
                 };
-                let single = !self.settings.dual_screen().layout.has_ratio();
-                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Dual(1) && single || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android"));
+                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android"));
                 resets = list.iter().map(|l| Qt::resets(l.setting)).collect();
                 works = list.iter().map(|l| (l.works, matches!(l.setting, Setting::Web(Web::Port | Web::Host)))).collect();
                 if *group == Group::Web {

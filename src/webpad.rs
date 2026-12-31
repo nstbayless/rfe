@@ -4,10 +4,13 @@
 //! only draws, and says where its fingers are.
 //!
 //! This has what the settings are and how others get here; `server` has the connections, `stream` the pictures.
+mod guest;
 mod pads;
 mod server;
 pub mod stream;
 
+pub use guest::{parse, Guest, Image, Seen, View};
+pub use pads::in_menus;
 pub use server::{problem, Game, Pictures, Scene, Web};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{LazyLock, Mutex};
@@ -287,6 +290,11 @@ static SELF: LazyLock<String> = LazyLock::new(|| {
     use std::hash::{BuildHasher, Hasher};
     format!("rfe {:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())
 });
+
+/// The same as a number, for those that look for HTTP gamepads' hosts
+pub fn number() -> u64 {
+    SELF.rsplit(' ').next().and_then(|n| u64::from_str_radix(n, 16).ok()).unwrap_or_default()
+}
 
 /// Does rfe find itself at this address? None: that is not known yet. It is looked for again after a while.
 pub fn is_reached(url: &str) -> Option<bool> {

@@ -543,6 +543,8 @@ struct Window {
     touch: Option<Touch>,
     /// What it is in the game, and when it was last found out whether it is needed
     face: Face,
+    /// See `wear`.
+    worn: Option<Face>,
     looked: Option<Instant>,
     /// Since when no gamepad was found, and how long that has to be so before there are buttons on the screen
     alone: Option<Instant>,
@@ -728,7 +730,7 @@ impl Window {
     fn lay_out_touchpad(&mut self) {
         let window = self.pixels();
         if let Some(touch) = &mut self.touch {
-            touch.pad.set(if self.in_menu { &Face::Menu } else { &self.face }, window);
+            touch.pad.set(if self.in_menu { self.worn.as_ref().unwrap_or(&Face::Menu) } else { &self.face }, window);
         }
     }
 
@@ -890,8 +892,12 @@ impl Window {
                 sys::SDL_EVENT_FINGER_MOTION => touch.pad.moved(id, at),
                 _ => touch.pad.up(id),
             };
-            if std::mem::take(&mut touch.pad.home) && !self.in_menu {
-                self.events.page = PAGE_MAIN;
+            if std::mem::take(&mut touch.pad.home) {
+                if !self.in_menu {
+                    self.events.page = PAGE_MAIN;
+                } else if self.worn.is_some() {
+                    self.input.push_back((MenuInput::Back, 0, 0));
+                }
             }
             if used {
                 return;
@@ -1077,7 +1083,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, types: None, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
+        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, types: None, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), worn: None, looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),
@@ -1112,6 +1118,16 @@ pub fn touchpad_in_game(face: &Face) -> Option<((i32, i32, u32, u32), Vec<Layer>
         w.lay_out_touchpad();
         let touch = w.touch.as_mut()?;
         Some((touch.pad.pad.room, touch.pad.layers()))
+    })
+}
+
+/// What the gamepad on the screen is instead of the menus' one, while another rfe's game is shown there
+pub fn wear(face: Option<Face>) {
+    with(|w| {
+        if w.worn != face {
+            w.worn = face;
+            w.lay_out_touchpad();
+        }
     })
 }
 
@@ -1392,6 +1408,7 @@ macro_rules! nothing {
 nothing! {
     rfq_select(c_int);
     rfq_turns(bool);
+    rfq_screens(*const c_char);
     rfq_checks(*const c_char, bool, *const c_char);
     rfq_places(*const c_char);
     rfq_check(c_int, bool);

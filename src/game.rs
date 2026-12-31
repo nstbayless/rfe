@@ -834,6 +834,12 @@ fn play_loaded(
             // Without the server it cannot go on. The menu lets the user wait, or leave.
             lost = true;
         }
+        for (title, about) in std::mem::take(&mut events.news) {
+            match &mut achievements {
+                Some(session) => session.say(&title, &about),
+                None => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title, about, ..Default::default() }),
+            }
+        }
         if let Some(done) = crate::stream::news() {
             match &mut achievements {
                 Some(session) => session.say(&done, t!("Download complete")),

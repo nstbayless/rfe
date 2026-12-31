@@ -6,6 +6,7 @@ mod achievements;
 mod android;
 mod audio;
 mod bios;
+mod camera;
 mod content;
 mod core;
 mod artwork;
@@ -76,6 +77,7 @@ use std::process::ExitCode;
 use ui::{Choice, Ui};
 
 const USAGE: &str = mark!("usage: rfe [--qt | --big-picture] [ROM | URL]
+       rfe --http-gamepad URL
        rfe --mappings
        rfe --scan
        rfe --update-databases
@@ -86,6 +88,7 @@ downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
   --qt                desktop window (default)
   --big-picture       fullscreen gamepad interface (default in Steam's Big Picture mode);
                       without a ROM, shows the library
+  --http-gamepad URL  be a gamepad and screen of another rfe, which shows this URL
   --mappings          print all gamepad mappings in the format of mappings.json
   --scan              look through the games folders without opening a window
   --update-databases  download the latest game databases
@@ -112,16 +115,22 @@ struct Args {
     /// None: whatever suits how this was started.
     big_picture: Option<bool>,
     rom: Option<PathBuf>,
+    /// To be an HTTP gamepad: of this address, or "scan" for a QR code
+    gamepad_of: Option<String>,
 }
 
-fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
-    let mut parsed = Args { big_picture: None, rom: None };
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
+    let mut parsed = Args { big_picture: None, rom: None, gamepad_of: None };
     let mut only_files = false;
-    for arg in args {
+    while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--") if !only_files => only_files = true,
             Some("--big-picture") if !only_files => parsed.big_picture = Some(true),
             Some("--qt") if !only_files => parsed.big_picture = Some(false),
+            Some(qt::GAMEPAD_OF) if !only_files => {
+                let of = args.next().ok_or_else(|| t!("{option} needs an address", option = qt::GAMEPAD_OF))?;
+                parsed.gamepad_of = Some(of.to_string_lossy().into_owned());
+            }
             Some(option) if !only_files && option.starts_with('-') => return Err(t!("unknown option {option}", option)),
             _ if parsed.rom.is_some() => return Err(t!("only one game can be specified").into()),
             _ => parsed.rom = Some(arg.into()),
@@ -198,6 +207,15 @@ fn start(args: Vec<OsString>) -> ExitCode {
     let big_picture = args.big_picture.unwrap_or_else(|| ui::steam_big_picture(|name| std::env::var(name).ok()));
     cover::find_menu();
     library::begin();
+    if let Some(of) = args.gamepad_of {
+        return match be_gamepad(&of) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rfe: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let next = run(big_picture, args.rom);
     if cover::has_menu() {
         // Another game takes this one's place; all else is for the main screen, whose process waits.
@@ -243,6 +261,14 @@ fn start(args: Vec<OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A window that is only an HTTP gamepad of another rfe
+fn be_gamepad(of: &str) -> Result<(), String> {
+    let dirs = cores::Dirs::from_env()?;
+    dirs.create().map_err(|e| t!("cannot create data folders: {e}", e))?;
+    qt::Qt::new(&dirs, None, true)?.be_gamepad(&dirs, of);
+    Ok(())
 }
 
 /// Another process of rfe, for what comes next
@@ -561,7 +587,7 @@ mod tests {
     #[test]
     fn arguments() {
         let parse = |args: &[&str]| parse(args.iter().map(OsString::from));
-        let args = |big_picture, rom: Option<&str>| Ok(Args { big_picture, rom: rom.map(PathBuf::from) });
+        let args = |big_picture, rom: Option<&str>| Ok(Args { big_picture, rom: rom.map(PathBuf::from), gamepad_of: None });
         assert_eq!(parse(&[]), args(None, None));
         assert_eq!(parse(&["a.nes"]), args(None, Some("a.nes")));
         assert_eq!(parse(&["--big-picture", "a.nes"]), args(Some(true), Some("a.nes")));
