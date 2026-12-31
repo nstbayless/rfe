@@ -405,6 +405,15 @@ impl Settings {
         self.set(INTERFACE, "play", "fps", on.into())
     }
 
+    /// Is it to be hidden from the sound when a game is too slow?
+    pub fn masks_popping(&self) -> bool {
+        self.section(INTERFACE, "play").get("mask popping").is_none_or(|v| *v != false)
+    }
+
+    pub fn set_masks_popping(&self, on: bool) -> Result<(), String> {
+        self.set(INTERFACE, "play", "mask popping", on.into())
+    }
+
     /// How the two screens of a DS or 3DS are placed
     pub fn dual_screen(&self) -> Arrangement {
         let set = self.section(INTERFACE, "dual screen");
@@ -580,6 +589,7 @@ mod tests {
         assert!(s.scans_at_start() && s.set_scans_at_start(false).is_ok() && !s.scans_at_start());
         assert!(s.dead_zone() == 75 && s.set_dead_zone(60).is_ok() && s.dead_zone() == 60);
         assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
+        assert!(s.masks_popping() && s.set_masks_popping(false).is_ok() && !s.masks_popping());
         let how = Arrangement { layout: Layout::LeftRight, ratio: Ratio(7, 5) };
         assert!(s.dual_screen() == Arrangement::default() && s.set_dual_screen(how).is_ok() && s.dual_screen() == how);
         let by = s.pause_by();

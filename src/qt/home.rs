@@ -86,6 +86,7 @@ enum Setting {
     ScanAtStart,
     ShowScan,
     ShowFps,
+    MaskPopping,
     DeadZone,
     /// How much room copies of games from servers may take
     Cache,
@@ -984,6 +985,7 @@ impl Qt {
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
+                line(Setting::MaskPopping, t!("Mask audio popping"), on_off(self.settings.masks_popping()), t!("Slows the sound slightly when a game lags")),
                 line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
                 #[cfg(target_os = "android")]
                 line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
@@ -1118,6 +1120,7 @@ impl Qt {
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
             Setting::ShowFps => settings.set_shows_fps(!settings.shows_fps()),
+            Setting::MaskPopping => settings.set_masks_popping(!settings.masks_popping()),
             Setting::DeadZone => {
                 settings.set_dead_zone(step(&DEAD_ZONES, settings.dead_zone().into(), up) as u32)?;
                 crate::input::set_dead_zone(settings.dead_zone());
@@ -1208,6 +1211,7 @@ impl Qt {
             Setting::ScanAtStart => settings.set_scans_at_start(usual.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(usual.shows_scan()),
             Setting::ShowFps => settings.set_shows_fps(usual.shows_fps()),
+            Setting::MaskPopping => settings.set_masks_popping(usual.masks_popping()),
             Setting::DeadZone => {
                 settings.set_dead_zone(usual.dead_zone())?;
                 crate::input::set_dead_zone(settings.dead_zone());

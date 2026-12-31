@@ -3,8 +3,10 @@
 //! SDL itself is built by the sdl3-sys crate as it comes. Nothing here second-guesses it; what
 //! rfe knows beyond SDL is in `input::Model`.
 use sdl3_sys::everything as sys;
+use crate::masking::Filler;
+use std::cell::UnsafeCell;
 use std::path::Path;
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::rc::Rc;
 
 fn error() -> String {
@@ -387,12 +389,38 @@ pub struct Queue {
     // In this order: a stream goes before its device.
     stream: Stream,
     _speaker: Speaker,
+    /// Only used while SDL's lock of the stream is held
+    filler: Box<UnsafeCell<Filler>>,
+}
+
+/// On SDL's thread, with its lock: so many bytes more are needed right now.
+unsafe extern "C" fn fill(filler: *mut c_void, stream: *mut sys::SDL_AudioStream, needed: c_int, _: c_int) {
+    let filler = &mut *filler.cast::<Filler>();
+    if needed <= 0 || !filler.on || !filler.has_heard() {
+        return;
+    }
+    let mut out = Vec::new();
+    filler.fill((needed as usize).div_ceil(8), &mut out);
+    sys::SDL_PutAudioStreamData(stream, out.as_ptr().cast(), std::mem::size_of_val(&out[..]) as c_int);
 }
 
 impl Queue {
     pub fn open(sdl: &Sdl) -> Result<Queue, String> {
         let speaker = Speaker::open(sdl)?;
-        Ok(Queue { stream: speaker.stream(spec(sys::SDL_AUDIO_F32, 2, crate::audio::DEVICE_RATE))?, _speaker: speaker })
+        let queue = Queue { stream: speaker.stream(spec(sys::SDL_AUDIO_F32, 2, crate::audio::DEVICE_RATE))?, _speaker: speaker, filler: Default::default() };
+        // The stream goes before the filler.
+        if unsafe { sys::SDL_SetAudioStreamGetCallback(queue.stream.0, Some(fill), queue.filler.get().cast()) } { Ok(queue) } else { Err(error()) }
+    }
+
+    /// `what` is not to call this again. No sound is taken meanwhile.
+    pub fn with_filler<T>(&self, what: impl FnOnce(&mut Filler) -> T) -> T {
+        unsafe {
+            sys::SDL_LockAudioStream(self.stream.0);
+            // SAFETY: whoever else uses it needs the lock for that.
+            let result = what(&mut *self.filler.get());
+            sys::SDL_UnlockAudioStream(self.stream.0);
+            result
+        }
     }
 
     pub fn put(&self, samples: &[f32]) -> Result<(), String> {

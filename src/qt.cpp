@@ -1823,6 +1823,7 @@ public:
             return box;
         };
         auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
+        auto *popping = check("popping", T("Mask audio popping"), T("Slows the sound slightly when a game lags"));
         form = tab(T("Suspend Menu"));
         auto *hold = new QComboBox;
         for (int seconds : {0, 1, 2, 3, 5})
@@ -1984,7 +1985,7 @@ public:
                 newScanAtStart = scanAtStart = scan->isChecked();
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()},
+                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"popping", popping->isChecked()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
                             {"web", webNow()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())

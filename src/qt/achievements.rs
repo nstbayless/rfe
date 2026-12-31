@@ -351,7 +351,7 @@ extern "C" fn rfe_options() -> *mut c_char {
     let by = settings.pause_by();
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
-        "fps": settings.shows_fps(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
+        "fps": settings.shows_fps(), "popping": settings.masks_popping(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
         "web": web_json(&settings.web()),
         "web displays": webpad::Display::all().map(|d| [d.id(), d.name()]).collect::<Vec<_>>(), "web scales": webpad::SCALES.map(|s| serde_json::json!([s, webpad::scale_name(s)])),
@@ -403,6 +403,9 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         }
         if is("fps") != settings.shows_fps() {
             settings.set_shows_fps(is("fps"))?;
+        }
+        if is("popping") != settings.masks_popping() {
+            settings.set_masks_popping(is("popping"))?;
         }
         let web = &all["web"];
         if *web != web_json(&settings.web()) {

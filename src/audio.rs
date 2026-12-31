@@ -1,6 +1,7 @@
 //! Sound output. As in RetroArch, the resampler's ratio is nudged by at most half a percent to
 //! keep the output buffer half full, which absorbs the difference between the display's clock,
 //! the core's and the sound card's ("dynamic rate control").
+use crate::masking::Lag;
 use crate::sdl::{Queue, Sdl};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ pub struct Audio {
     capacity: usize,
     resampler: Resampler,
     out: Vec<f32>,
+    /// If it is to be hidden that the game is too slow
+    lag: Option<Lag>,
 }
 
 impl Audio {
@@ -32,7 +35,7 @@ impl Audio {
     pub fn open(sdl: &Sdl) -> Audio {
         let queue = Queue::open(sdl).map_err(|e| eprintln!("no sound: {e}")).ok();
         let out_rate = DEVICE_RATE as f64;
-        let mut audio = Audio { queue, out_rate, in_rate: out_rate, capacity: 0, resampler: Resampler::new(1.0), out: Vec::new() };
+        let mut audio = Audio { queue, out_rate, in_rate: out_rate, capacity: 0, resampler: Resampler::new(1.0), out: Vec::new(), lag: None };
         audio.set_latency(0);
         audio
     }
@@ -48,6 +51,21 @@ impl Audio {
         }
     }
 
+    /// Hides that the game is too slow, see `masking`.
+    pub fn set_masks(&mut self, on: bool) {
+        if self.lag.is_some() != on {
+            self.lag = on.then(Lag::default);
+            self.with_filler(|f| {
+                f.forget();
+                f.on = on;
+            });
+        }
+    }
+
+    fn with_filler<T>(&self, what: impl FnOnce(&mut crate::masking::Filler) -> T) -> Option<T> {
+        self.queue.as_ref().map(|q| q.with_filler(what))
+    }
+
     fn queued(&self) -> usize {
         self.queue.as_ref().map_or(0, Queue::queued)
     }
@@ -56,7 +74,10 @@ impl Audio {
     pub fn clear(&mut self) -> f64 {
         let left = self.queued() as f64 / self.out_rate;
         if let Some(queue) = &self.queue {
-            queue.clear();
+            queue.with_filler(|f| {
+                queue.clear();
+                f.forget();
+            });
         }
         left
     }
@@ -73,11 +94,21 @@ impl Audio {
         if self.queue.is_none() || samples.is_empty() {
             return false;
         }
-        if self.queued() == 0 {
-            // Starting, or ran dry: begin at the level that rate control aims for.
-            self.push(&vec![0.0; self.capacity / 2 * 2]);
+        let half = self.capacity / 2;
+        let missing = half.saturating_sub(self.queued());
+        // Starting, or ran dry: begin at the level that rate control aims for.
+        if self.with_filler(|f| f.on && (f.fills() || missing == half)) == Some(true) {
+            let mut made = Vec::new();
+            self.with_filler(|f| f.fill(missing, &mut made));
+            self.push(&made);
+        } else if missing == half {
+            self.push(&vec![0.0; half * 2]);
         }
-        let adjust = rate_adjust(self.capacity.saturating_sub(self.queued()), self.capacity);
+        let queued = self.queued();
+        let mut adjust = rate_adjust(self.capacity.saturating_sub(queued), self.capacity);
+        if let Some(lag) = &mut self.lag {
+            adjust += lag.note(Instant::now(), (samples.len() / 2) as f64 / self.in_rate, queued as f64 / half as f64);
+        }
         let mut out = std::mem::take(&mut self.out);
         out.clear();
         self.resampler.process(samples, self.in_rate / (self.out_rate * adjust), &mut out);
@@ -92,7 +123,18 @@ impl Audio {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.push(&out);
+        if self.lag.is_some() {
+            // Nothing may be made up in between.
+            if let Some(Err(e)) = self.queue.as_ref().map(|q| q.with_filler(|f| {
+                f.goes_on(&mut out);
+                q.put(&out)
+            })) {
+                eprintln!("no sound: {e}");
+                self.queue = None;
+            }
+        } else {
+            self.push(&out);
+        }
         self.out = out;
         waited
     }
@@ -204,6 +246,30 @@ mod tests {
                 }
                 assert!(fill > 0.0, "{device_rate}: empty at frame {frame}");
             }
+        }
+    }
+
+    /// What is really heard of a game that is too slow, with a hitch now and then. For a look at the file:
+    ///   SDL_AUDIO_DRIVER=disk SDL_AUDIO_DISK_OUTPUT_FILE=/tmp/x.raw RFE_SOUND="58.5,1,300" cargo test too_slow -- --ignored
+    /// The numbers are frames a second, 1 to mask it, and how long the hitches are (ms, 0: none).
+    #[test]
+    #[ignore = "takes 20 seconds, and is heard"]
+    fn too_slow() {
+        let how: Vec<f64> = std::env::var("RFE_SOUND").unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+        let mut audio = Audio::open(&Sdl::new().unwrap());
+        assert!(audio.queue.is_some());
+        audio.set_masks(how[1] == 1.0);
+        let start = Instant::now();
+        let mut stopped = Duration::ZERO;
+        for frame in 0..(how[0] * 20.0) as usize {
+            let sound: Vec<i16> = (frame * 800..frame * 800 + 800).flat_map(|n| [([220.0, 277.2, 329.6].iter().map(|hz| (n as f64 * hz * std::f64::consts::TAU / 48000.0).sin()).sum::<f64>() * 8000.0) as i16; 2]).collect();
+            audio.write(&sound);
+            if how[2] > 0.0 && frame % 300 == 299 {
+                stopped += Duration::from_secs_f64(how[2] / 1000.0);
+            }
+            // As on a screen with 60 a second
+            let next = ((frame + 1) as f64 * 60.0 / how[0]).floor() / 60.0;
+            std::thread::sleep((start + stopped + Duration::from_secs_f64(next)).saturating_duration_since(Instant::now()));
         }
     }
 

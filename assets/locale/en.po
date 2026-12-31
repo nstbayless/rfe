@@ -4257,6 +4257,16 @@ msgstr "Show FPS"
 msgid "Frames per second during play"
 msgstr "Frames per second during play"
 
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Mask audio popping"
+msgstr "Mask audio popping"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Slows the sound slightly when a game lags"
+msgstr "Slows the sound slightly when a game lags"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Stick deadzone for buttons"
