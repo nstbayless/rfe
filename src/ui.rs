@@ -65,6 +65,10 @@ pub enum Place {
     Main,
     Save,
     Load,
+    /// Whether to save in this slot after all, whose state is old
+    Overwrite(usize),
+    /// Whether to load this slot's state after all, though more was played since
+    LoadAnyway(usize),
     /// Of a category, by its key. None: those outside of any, and the categories
     Options(Option<String>),
     Shaders(Shading),
@@ -105,6 +109,8 @@ pub trait Game {
     /// `picture`: what is seen, as a PNG
     fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String>;
     fn load_state(&mut self, slot: usize) -> Result<(), String>;
+    /// Would loading a state lose more than a little of what was played?
+    fn has_progress(&self) -> bool;
     /// In a stress test: which one is shown, and how many there are
     fn consoles(&self) -> Option<(usize, usize)>;
     /// Shows the next one, or the one before.

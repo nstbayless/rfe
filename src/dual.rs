@@ -39,6 +39,7 @@ pub struct Rules {
     /// A bit for each button
     pub withheld: u16,
     swaps: Option<Swaps>,
+    pub cursor: Option<Cursor>,
     one_picture: BTreeMap<String, Vec<String>>,
 }
 
@@ -48,6 +49,24 @@ struct Swaps {
     option: CString,
     value: CString,
     name: String,
+}
+
+/// The stylus is drawn for whoever moves it with a stick, but not for a mouse or a finger.
+#[derive(Debug)]
+pub struct Cursor {
+    pub option: CString,
+    /// Only if the user has set this
+    pub value: CString,
+    /// What the core is told then
+    pub instead: CString,
+    /// How far the stick has to go
+    far: i64,
+}
+
+impl Cursor {
+    pub fn is_moved(&self, (x, y): (i16, i16)) -> bool {
+        (x as i64).pow(2) + (y as i64).pow(2) > self.far.pow(2)
+    }
 }
 
 impl Rules {
@@ -60,6 +79,7 @@ impl Rules {
             options: entries("options").map(|(k, v)| (k.clone(), v.as_str().map(String::from))).collect(),
             withheld: v["withheld"].as_array().into_iter().flatten().map(|b| 1 << b.as_u64().expect("a button")).sum(),
             swaps: s.is_object().then(|| Swaps { button: s["button"].as_u64().expect("a button") as u32, option: raw(&s["option"]), value: raw(&s["value"]), name: text(&s["name"]) }),
+            cursor: v["cursor"].is_object().then(|| { let c = &v["cursor"]; Cursor { option: raw(&c["option"]), value: raw(&c["value"]), instead: raw(&c["instead"]), far: c["percent"].as_i64().expect("a number") * 0x7fff / 100 } }),
             one_picture: entries("one picture").map(|(k, v)| (k.clone(), v.as_array().into_iter().flatten().map(text).collect())).collect(),
         }
     }

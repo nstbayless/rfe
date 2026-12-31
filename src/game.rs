@@ -70,6 +70,9 @@ impl SaveFile {
     }
 }
 
+/// If the last state was saved or loaded, or the game started or reset, longer ago, a state is only loaded if the user is sure.
+const PROGRESS: Duration = Duration::from_secs(3 * 60);
+
 /// The running game, for the pause menu
 struct Running<'a> {
     core: &'a Core,
@@ -88,6 +91,8 @@ struct Running<'a> {
     /// What is not as in the settings now, and not to be saved
     overrides: &'a mut Overrides,
     settings: &'a Settings,
+    /// See `PROGRESS`.
+    kept: &'a mut Instant,
 }
 
 /// Counts the frames that are shown.
@@ -193,14 +198,22 @@ impl Game for Running<'_> {
     fn save_state(&mut self, slot: usize, picture: Option<Vec<u8>>) -> Result<(), String> {
         let data = self.stress.as_ref().map_or_else(|| self.core.save_state(), |s| s.save_state(self.core))?;
         let progress = self.achievements.as_ref().map(Session::progress).unwrap_or_default();
-        saves::store_state(&saves::state(self.states, slot), &data, &progress, self.slot, picture.as_deref())
+        saves::store_state(&saves::state(self.states, slot), &data, &progress, self.slot, picture.as_deref())?;
+        *self.kept = Instant::now();
+        Ok(())
+    }
+
+    fn has_progress(&self) -> bool {
+        !self.netplay && self.kept.elapsed() > PROGRESS
     }
 
     fn load_state(&mut self, slot: usize) -> Result<(), String> {
         if self.netplay {
             return Err(t!("Not available in netplay.").into());
         }
-        load_state(self.core, self.stress.as_deref_mut(), self.achievements, &saves::state(self.states, slot))
+        load_state(self.core, self.stress.as_deref_mut(), self.achievements, &saves::state(self.states, slot))?;
+        *self.kept = Instant::now();
+        Ok(())
     }
 
     fn consoles(&self) -> Option<(usize, usize)> {
@@ -567,6 +580,7 @@ fn play_loaded(
     let mut samples = Vec::new();
     let (mut catch_up, mut costs) = (CatchUp::default(), Costs::default());
     let mut was_paused = false;
+    let mut kept = Instant::now();
     let secrets = Secrets { path: dirs.secrets.clone() };
     let mut achievements: Option<Session> = None;
     let mut chime = None;
@@ -636,7 +650,7 @@ fn play_loaded(
         if let Some(place) = events.menu {
             save.store(core);
             stress.iter_mut().for_each(Stress::store);
-            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), overrides, settings: &settings };
+            let mut game = Running { core, info, system, rom, dirs, states: &states, slot, achievements: &mut achievements, netplay: netplay.as_ref().is_some_and(|n| !n.is_alone()), stress: stress.as_mut(), overrides, settings: &settings, kept: &mut kept };
             let choice = match &mut netplay {
                 Some(n) => {
                     let before = play::options();
@@ -721,6 +735,7 @@ fn play_loaded(
                 None => core.reset(),
             }
             achievements.iter_mut().for_each(Session::was_reset);
+            kept = Instant::now();
         }
 
         // Rates: at the start, and when the display or the core's timing changes.

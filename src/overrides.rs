@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn usual_options() {
-        assert_eq!((usual("melonds_show_cursor"), usual("melonds_firmware_wfc_dns"), usual("melonds_render_mode")), (Some("disabled"), Some("0.0.0.0"), None));
+        assert_eq!((usual("melonds_show_cursor"), usual("melonds_firmware_wfc_dns"), usual("melonds_render_mode")), (Some("timeout"), Some("0.0.0.0"), None));
     }
 
     #[test]

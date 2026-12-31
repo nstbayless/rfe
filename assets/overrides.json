@@ -8,11 +8,11 @@
     "Circumstances: 'netplay', 'stress test', 'packets' (each device runs its own console, and the core talks to the others),",
     "'per client' (every device runs a console for each client), 'mixed processors' (the devices' are of different kinds).",
     "In netplay the host decides, and all devices do the same.",
-    "usual: what these options of cores are if the user has not set them, instead of what the core says. The stylus is not",
-    "drawn over the game, it is wherever the mouse or a finger is on the lower screen (not moved like a mouse), and the user's rules decide which DNS server is asked (src/dns.rs), not the console."
+    "usual: what these options of cores are if the user has not set them, instead of what the core says. The stylus is",
+    "drawn over the game only for a stick (see dual-screen.json), it is wherever the mouse or a finger is on the lower screen (not moved like a mouse), and the user's rules decide which DNS server is asked (src/dns.rs), not the console."
   ],
   "usual": {
-    "melonds_show_cursor": "disabled",
+    "melonds_show_cursor": "timeout",
     "noods_touchCursor": "disabled",
     "melonds_touch_mode": "Touch",
     "desmume_pointer_type": "touch",

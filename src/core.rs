@@ -323,6 +323,18 @@ pub struct Input {
     pub points: [Point; PORTS],
 }
 
+/// Frames without the mouse or a finger, after which a stick counts
+const RESTED: u32 = 15;
+
+/// Who uses the console's touch screen
+#[derive(Default)]
+struct Stylus {
+    by_stick: bool,
+    /// Where the mouse or finger was
+    at: Option<(i16, i16)>,
+    rested: u32,
+}
+
 pub struct State {
     pub frame: Frame,
     /// Interleaved stereo.
@@ -361,6 +373,8 @@ pub struct State {
     format: PixelFormat,
     options: HashMap<CString, CString>,
     options_changed: bool,
+    /// See `follow_stylus`.
+    stylus: Stylus,
     packets: Option<Packets>,
     /// The player's name, where a console has one. None: whatever is usual there
     pub username: Option<CString>,
@@ -409,7 +423,7 @@ impl State {
             hw: None, hw_target: None, input: Input::default(), frame_time: None, buffer_status: None, min_latency_ms: 0,
             shutdown: false, messages: Vec::new(), descriptors: Vec::new(), controllers: Vec::new(), display_hz: 60.0, gl_functions: None, format: PixelFormat::Rgb1555, options: HashMap::new(),
             memory_maps: (Vec::new(), 0), option_list: Vec::new(), categories: Vec::new(), chosen: HashMap::new(), dual: None, options_display: None,
-            options_changed: false, packets: None, username: None, unseen: false, rolls_back: false, only_software: false, refused: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
+            options_changed: false, stylus: Stylus::default(), packets: None, username: None, unseen: false, rolls_back: false, only_software: false, refused: false, system_dir: CString::default(), save_dir: CString::default(), core_path: CString::default(),
         }
     }
 
@@ -418,6 +432,27 @@ impl State {
             self.messages.remove(0);
         }
         self.messages.push(text);
+    }
+
+    /// Before each frame: was the console's touch screen used by a mouse or a finger, or by a stick?
+    fn follow_stylus(&mut self) {
+        let Some(cursor) = self.dual.and_then(|d| d.cursor.as_ref()) else { return };
+        let (point, stick) = (self.input.points[0], self.input.sticks[0]);
+        let s = &mut self.stylus;
+        let points = point.at.is_some() && (point.left || point.at != s.at);
+        (s.at, s.rested) = (point.at, if points { 0 } else { s.rested.saturating_add(1) });
+        // Each change has the core read all of its options: not all the time, if both are used at once.
+        let by_stick = !points && (s.by_stick || s.rested > RESTED && cursor.is_moved((stick[2], stick[3])));
+        if std::mem::replace(&mut s.by_stick, by_stick) != by_stick && !self.rolls_back && self.options.get(&cursor.option) == Some(&cursor.value) {
+            self.options_changed = true;
+        }
+    }
+
+    /// What the core is told instead of that this option has this value. The user's choice stays what it is.
+    fn hides_cursor(&self, key: &CStr, value: &CStr) -> Option<&'static CStr> {
+        let cursor = self.dual?.cursor.as_ref()?;
+        // In netplay with rollback the core's options must not depend on what was done here.
+        (!self.stylus.by_stick && !self.rolls_back && *key == *cursor.option && *value == *cursor.value).then_some(&*cursor.instead)
     }
 
     fn set_option(&mut self, key: &CStr, value: &CStr) {
@@ -650,6 +685,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             let v = &mut *(data as *mut Variable);
             let value = (!v.key.is_null()).then(|| s.options.get(CStr::from_ptr(v.key))).flatten();
             let held = value.and_then(|_| s.dual?.while_held(CStr::from_ptr(v.key), s.input.buttons[0]));
+            let held = held.or_else(|| value.and_then(|x| s.hides_cursor(CStr::from_ptr(v.key), x)));
             v.value = held.or(value.map(|x| x.as_c_str())).map_or(std::ptr::null(), |x| x.as_ptr());
             value.is_some()
         }
@@ -1060,6 +1096,7 @@ impl Core {
     }
 
     pub fn run(&self) {
+        state().follow_stylus();
         unsafe { (self.api.run)() }
     }
 
@@ -1253,6 +1290,33 @@ mod tests {
         s.define(region);
         assert_eq!((s.option_value("region"), s.option_value("speed"), s.options_changed), ("auto".into(), "fast".into(), true));
         assert_eq!(s.option_list.len(), 2);
+    }
+
+    #[test]
+    fn the_cursor_is_for_sticks() {
+        let mut s = State::new();
+        s.dual = crate::dual::Rules::of(Path::new("melondsds_libretro.so"));
+        s.define(old_option("melonds_show_cursor", "Cursor; disabled|touching|timeout|always").unwrap());
+        let told = |s: &State| s.hides_cursor(c"melonds_show_cursor", &s.options[c"melonds_show_cursor"]).is_none();
+        let mut frame = |s: &mut State, at, left, x| {
+            (s.input.points[0].at, s.input.points[0].left, s.input.sticks[0][2]) = (at, left, x);
+            s.follow_stylus();
+            (told(s), std::mem::take(&mut s.options_changed))
+        };
+        assert_eq!(frame(&mut s, None, false, 0), (false, false));
+        (0..RESTED).for_each(|_| assert_eq!(frame(&mut s, None, false, 8000), (false, false)));
+        // Beyond a quarter, and it stays when the stick is released
+        assert_eq!(frame(&mut s, None, false, 8300), (true, true));
+        assert_eq!(frame(&mut s, None, false, 0), (true, false));
+        assert_eq!(frame(&mut s, Some((5, 5)), true, 0), (false, true));
+        assert_eq!(frame(&mut s, Some((5, 5)), false, 0), (false, false));
+        // A mouse that only lies there does not matter.
+        (0..RESTED).for_each(|_| drop(frame(&mut s, Some((5, 5)), false, 9000)));
+        assert_eq!(frame(&mut s, Some((5, 5)), false, 9000).0, true);
+        assert_eq!(s.option_value("melonds_show_cursor"), "timeout");
+        // What else the user chooses counts as it is.
+        s.choose_option("melonds_show_cursor", Some("touching"));
+        assert_eq!(frame(&mut s, Some((9, 5)), true, 0).0, true);
     }
 
     #[test]

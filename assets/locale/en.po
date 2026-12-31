@@ -5578,6 +5578,26 @@ msgstr "Only the host can change this"
 
 #: src/qt/pause.rs
 #, fuzzy
+msgid "Really overwrite save state from {time}?"
+msgstr "Really overwrite save state from {time}?"
+
+#: src/qt/pause.rs src/qt/saves.rs src/qt.cpp
+#, fuzzy
+msgid "Overwrite"
+msgstr "Overwrite"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Really load state?"
+msgstr "Really load state?"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Unsaved progress will be lost."
+msgstr "Unsaved progress will be lost."
+
+#: src/qt/pause.rs
+#, fuzzy
 msgid "Reset the game?"
 msgstr "Reset the game?"
 
@@ -5585,11 +5605,6 @@ msgstr "Reset the game?"
 #, fuzzy
 msgid "Exit the game?"
 msgstr "Exit the game?"
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Unsaved progress will be lost."
-msgstr "Unsaved progress will be lost."
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -5724,11 +5739,6 @@ msgstr "The save data there is overwritten. This cannot be undone."
 #, fuzzy
 msgid "Overwrite save data?"
 msgstr "Overwrite save data?"
-
-#: src/qt/saves.rs src/qt.cpp
-#, fuzzy
-msgid "Overwrite"
-msgstr "Overwrite"
 
 #: src/qt/saves.rs
 #, fuzzy

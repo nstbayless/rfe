@@ -30,6 +30,13 @@ const MAIN: [(&str, &str); 12] = [
     (mark!("Exit Game"), ""),
 ];
 
+/// A state that is older is only overwritten if the user is sure.
+const OLD: Duration = Duration::from_secs(20 * 60);
+
+fn is_old(state: Option<SystemTime>) -> bool {
+    state.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > OLD)
+}
+
 /// "5 minutes ago"
 pub(super) fn ago(then: SystemTime) -> String {
     let seconds = then.elapsed().unwrap_or_default().as_secs();
@@ -314,6 +321,15 @@ impl Qt {
                     ]
                 })
             }
+            Place::Overwrite(slot) => {
+                let time = game.states().get(*slot).copied().flatten().map_or_else(String::new, |t| ago(t).to_lowercase());
+                subtitle = t!("Really overwrite save state from {time}?", time);
+                vec![Line::new(t!("Cancel"), "", ""), Line::new(t!("Overwrite"), "", "")]
+            }
+            Place::LoadAnyway(_) => {
+                (subtitle, text) = (t!("Really load state?").into(), t!("Unsaved progress will be lost."));
+                vec![Line::new(t!("Cancel"), "", ""), Line::new(t!("Load State"), "", "")]
+            }
             Place::Reset | Place::Exit => {
                 let (question, name) = if *place == Place::Reset { (t!("Reset the game?"), t!("Reset")) } else { (t!("Exit the game?"), t!("Exit Game")) };
                 (subtitle, text) = (question.into(), t!("Unsaved progress will be lost."));
@@ -394,7 +410,10 @@ impl Qt {
                 "Exit Game" => Step::Show(Place::Exit, 0),
                 _ => Step::Leave(After::Resume),
             },
-            Place::Save => {
+            Place::Save if is_old(game.states().get(line).copied().flatten()) => Step::Show(Place::Overwrite(line), 0),
+            Place::Overwrite(_) | Place::LoadAnyway(_) if line == 0 => self.back(&system, place, &Place::Main),
+            Place::Save | Place::Overwrite(_) => {
+                let line = if let Place::Overwrite(slot) = place { *slot } else { line };
                 let picture = self.thumbnail().map_err(|e| eprintln!("{e}")).ok();
                 self.screen().enter_core()?;
                 game.save_state(line, picture)?;
@@ -403,9 +422,13 @@ impl Qt {
                 }
                 Step::Show(Place::Save, line)
             }
-            Place::Load => {
+            Place::Load | Place::LoadAnyway(_) => {
+                let line = if let Place::LoadAnyway(slot) = place { *slot } else { line };
                 if game.states()[line].is_none() {
                     return Err(t!("Slot {n} is empty.", n = line + 1));
+                }
+                if *place == Place::Load && game.has_progress() {
+                    return Ok(Step::Show(Place::LoadAnyway(line), 0));
                 }
                 self.screen().enter_core()?;
                 game.load_state(line)?;
@@ -542,6 +565,8 @@ impl Qt {
             Place::Alone => Step::Show(Place::Main, 0),
             place if place == start || *place == Place::Main => Step::Leave(After::Resume),
             Place::Save => Step::Show(Place::Main, at("Save State")),
+            Place::Overwrite(slot) => Step::Show(Place::Save, *slot),
+            Place::LoadAnyway(slot) => Step::Show(Place::Load, *slot),
             Place::Load => Step::Show(Place::Main, at("Load State")),
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
             Place::Shaders(_) => Step::Show(Place::Main, at("Shader")),
