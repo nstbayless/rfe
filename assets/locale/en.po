@@ -5566,8 +5566,8 @@ msgstr "Emulator settings"
 
 #: src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
-msgid "Shader"
-msgstr "Shader"
+msgid "Visual Effects"
+msgstr "Visual Effects"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -7281,6 +7281,21 @@ msgstr "CRT Royale: shadow mask, soft bloom"
 #, fuzzy
 msgid "CRT Royale: fine aperture grille, bright"
 msgstr "CRT Royale: fine aperture grille, bright"
+
+#: src/shader.rs
+#, fuzzy
+msgid "RF cable waves, sharp monitor with glow"
+msgstr "RF cable waves, sharp monitor with glow"
+
+#: src/shader.rs
+#, fuzzy
+msgid "RF cable waves, scanlines and VGA mask"
+msgstr "RF cable waves, scanlines and VGA mask"
+
+#: src/shader.rs
+#, fuzzy
+msgid "RF cable waves, low GPU load"
+msgstr "RF cable waves, low GPU load"
 
 #: src/shader.rs
 #, fuzzy

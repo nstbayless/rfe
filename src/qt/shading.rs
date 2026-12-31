@@ -68,7 +68,7 @@ impl Qt {
         let now = self.settings.shader(system);
         let name = |id: Option<&str>| id.map_or(t!("None").into(), |id| self.shader_name(id, system));
         let recipe = self.recipe(system);
-        let head = |what: &str| format!("{}: {what}", t!("Shader"));
+        let head = |what: &str| format!("{}: {what}", t!("Visual Effects"));
         match page {
             Shading::Main => {
                 let mut lines = vec![(Do::Show(Shading::Presets(Preset::Use)), Line::new(t!("Preset..."), name(now.as_deref()), t!("Predefined shader combinations")))];
@@ -81,7 +81,7 @@ impl Qt {
                     lines.push((Do::Save, Line::new(t!("Save Preset As..."), "", t!("Passes and parameters, to the shaders folder"))));
                 }
                 lines.push((Do::Show(Shading::Apply), Line::new(t!("Apply To..."), "", t!("Game, system, or all systems"))));
-                (t!("Shader").into(), false, lines)
+                (t!("Visual Effects").into(), false, lines)
             }
             Shading::Presets(what) => {
                 let mut lines = Vec::new();
