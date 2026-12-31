@@ -38,6 +38,7 @@ adapted by hunterk. `crt-royale` is by TroggleMonkey (GPL), with presets from Ba
 ## Data
 
 - [libretro-database](https://github.com/libretro/libretro-database), compiled from No-Intro, Redump, TOSEC and others: which game a file is
+- [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) by the Electronic Dictionary Research and Development Group (CC BY-SA 4.0): how kanji are read, to search for Japanese titles in romaji; `assets/readings`
 - Cheat codes: [libretro-database](https://github.com/libretro/libretro-database) (`cht`), downloaded when first needed
 - [Romhack Plaza](https://romhackplaza.org): hacks and translations, downloaded with the user's own API key; they belong to their authors
 - [ScreenScraper](https://www.screenscraper.fr): game manuals, downloaded when asked for; they belong to their publishers. Its system numbers are as in [ES-DE](https://gitlab.com/es-de/emulationstation-de) (MIT)
@@ -46,6 +47,7 @@ adapted by hunterk. `crt-royale` is by TroggleMonkey (GPL), with presets from Ba
 
 ## Libraries
 
+[pinyin](https://github.com/mozillazg/rust-pinyin) (MIT): how hanzi are read.
 [Qt 6](https://www.qt.io) (LGPL 3), [SDL 3](https://www.libsdl.org) (zlib), [Blitz](https://github.com/DioxusLabs/blitz) and
 [Vello](https://github.com/linebender/vello) (MIT or Apache 2.0), [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL 2.0),
 [hayro](https://github.com/LaurenzV/hayro) (MIT or Apache 2.0). `cargo tree` lists all Rust crates.

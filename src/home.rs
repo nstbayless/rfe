@@ -8,6 +8,7 @@ use crate::glyphs::Glyph;
 use crate::library::{Boxes, Entry};
 use crate::menu::{self, Action, Sprite};
 use crate::look;
+use crate::romanize::{Title, Word};
 use crate::scheme::{self, Scheme};
 use crate::tree::{self, Kind, Node, Tags};
 use crate::bios::Need;
@@ -651,19 +652,24 @@ impl Home {
         }
     }
 
-    /// The games with all these words in their title or in that of one of their hacks
+    /// The games with all these words in their title or in that of one of their hacks, also in another script that is read so
     fn matching(&self, term: &str, entries: &[Entry]) -> Vec<usize> {
-        let words: Vec<String> = term.split_whitespace().map(tree::plain).filter(|w| !w.is_empty()).collect();
-        let is_in = |title: &str| { let title = tree::plain(title); words.iter().all(|w| title.contains(w)) };
-        let mut all: Vec<usize> = (0..entries.len()).filter(|i| !words.is_empty() && (is_in(&entries[*i].tags.title) || self.also.get(&entries[*i].path).is_some_and(|a| a.iter().any(|t| is_in(t))))).collect();
+        let words: Vec<(String, Option<Word>)> = term.split_whitespace().map(|w| (tree::plain(w), Word::new(w))).filter(|w| !w.0.is_empty()).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let is_in = |title: &str| {
+            let (title, read) = (tree::plain(title), Title::new(title));
+            words.iter().all(|(plain, said)| title.contains(plain) || read.as_ref().zip(said.as_ref()).is_some_and(|(t, w)| t.has(w)))
+        };
         // Those that begin with it come first.
-        let start = words.concat();
-        all.sort_by(|a, b| {
-            let [a, b] = [a, b].map(|i| &entries[*i].tags.title);
-            let is_later = |title: &str| !tree::plain(title).starts_with(&start);
-            is_later(a).cmp(&is_later(b)).then_with(|| tree::order(a, b))
-        });
-        all
+        let start: String = words.iter().map(|w| w.0.as_str()).collect();
+        let said = Word::new(&term.split_whitespace().collect::<String>());
+        let is_later = |title: &str| !tree::plain(title).starts_with(&start) && !Title::new(title).zip(said.as_ref()).is_some_and(|(t, w)| t.starts_with(w));
+        let found = entries.iter().enumerate().filter(|(_, e)| is_in(&e.tags.title) || self.also.get(&e.path).is_some_and(|a| a.iter().any(|t| is_in(t))));
+        let mut all: Vec<(bool, usize)> = found.map(|(i, e)| (is_later(&e.tags.title), i)).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| tree::order(&entries[a.1].tags.title, &entries[b.1].tags.title)));
+        all.into_iter().map(|a| a.1).collect()
     }
 
     /// A row of them. None: there are none.
@@ -1761,6 +1767,11 @@ mod tests {
         for (term, first) in [("POKEMON", "Pokémon Red"), ("megaman", "Mega Man"), ("vitality", "Super Metroid"), ("metroid super", "Super Metroid")] {
             assert!(h.search(term) && row(&h) == [first] && h.levels.len() == 2, "{term}");
         }
+        let mut others = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        others.set_games(all(&["Yoshi", "いろは やゆよ", "やゆよ", "ゼルダの伝説", "Đường đua", "三国志"]));
+        assert!(others.search("yaYUYo") && row(&others) == ["やゆよ", "いろは やゆよ"]);
+        assert!(others.search("densetsu zeruda") && row(&others) == ["ゼルダの伝説"]);
+        assert!(others.search("duong dua") && row(&others) == ["Đường đua"] && others.search("sanguo") && row(&others) == ["三国志"]);
         assert!(h.search("metroid"));
         assert_eq!(row(&h), ["Metroid Fusion", "Metroid II", "Super Metroid"]);
         h.handle(Action::Right);

@@ -52,6 +52,7 @@ mod patches;
 mod plaza;
 mod qt;
 mod remote;
+mod romanize;
 mod scheme;
 mod sdl;
 mod saves;

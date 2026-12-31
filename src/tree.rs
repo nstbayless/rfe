@@ -140,7 +140,21 @@ fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
 
 /// For comparisons: without accents, capitals, spaces and punctuation
 pub fn plain(text: &str) -> String {
-    text.nfkd().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    let mut all = String::new();
+    for c in text.nfkd().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase) {
+        match c {
+            // Letters of their own, that others write so
+            'đ' | 'ð' => all.push('d'),
+            'ø' => all.push('o'),
+            'ł' => all.push('l'),
+            'ı' => all.push('i'),
+            'ß' => all += "ss",
+            'æ' => all += "ae",
+            'œ' => all += "oe",
+            c => all.push(c),
+        }
+    }
+    all
 }
 
 /// What the spellings of a category's name have in common. The databases differ: "Pokémon" and "Pokemon",

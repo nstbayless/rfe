@@ -64,6 +64,8 @@ qrcodegen = "1.8"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # QR codes that are held up to the camera (src/camera.rs)
 rqrr = { version = "0.11.0", default-features = false }
+# How hanzi are read (src/romanize.rs)
+pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # To ask the system for Wi-Fi (src/netplay/near)
