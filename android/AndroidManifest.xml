@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.nstbayless.rfe"
-    android:versionCode="1"
-    android:versionName="0.1.0"
     android:installLocation="internalOnly">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
@@ -21,6 +19,9 @@
     <!-- Games folders on the device (Folders.java): rfe and the cores read the files themselves -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Newer versions of rfe itself (Updater.java) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Netplay: finding hosts, and Wi-Fi that does not wait to save power -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />

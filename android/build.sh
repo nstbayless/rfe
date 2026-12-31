@@ -49,24 +49,26 @@ sdl_java="$(dirname "$sdl")/SDL/android-project/app/src/main/java"
 
 # Resources and the manifest, then the code
 "$tools/aapt2" compile --dir android/res -o "$work/res.zip"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+IFS=. read -r major minor patch <<< "$version"
+code=$((major * 1000000 + minor * 1000 + patch))
 debuggable=(); [ $profile = debug ] && debuggable+=(--debug-mode)
 "$tools/aapt2" link -o "$work/unsigned.apk" -I "$platform/android.jar" --manifest android/AndroidManifest.xml \
-    --min-sdk-version $min_sdk "${debuggable[@]}" "$work/res.zip"
+    --min-sdk-version $min_sdk --version-name "$version" --version-code $code "${debuggable[@]}" "$work/res.zip"
 find "$sdl_java" android/java -name '*.java' > "$work/sources"
 javac -nowarn -Xlint:-options --release 17 -classpath "$platform/android.jar" -d "$work/classes" @"$work/sources" 2>&1 \
     | grep -v -E '^Note: |uses or overrides a deprecated|unchecked or unsafe' || true
 "$tools/d8" --release --min-api $min_sdk --lib "$platform/android.jar" --output "$work" $(find "$work/classes" -name '*.class')
 (cd "$work" && zip -q -r unsigned.apk classes.dex lib)
 
-# Signed with a key of this computer's, the same for every build, so that updates install over the
-# app (Android refuses an update signed with another key).
-keystore="${RFE_KEYSTORE:-$HOME/.local/share/rfe-android-build/rfe.keystore}"
-if [ ! -f "$keystore" ]; then
-    mkdir -p "$(dirname "$keystore")"
-    keytool -genkeypair -keystore "$keystore" -storepass rfe-android -keypass rfe-android -alias rfe \
-        -keyalg EC -groupname secp256r1 -validity 10000 -dname "CN=rfe" > /dev/null
+# Always signed with the same key, or it would not install over the app: Android refuses an update
+# signed with another. No key is made here, as nobody would notice that it is another one.
+keys="${RFE_KEYS:-$HOME/pastel/keys}"
+if [ ! -f "$keys/rfe-android.keystore" ] || [ ! -f "$keys/rfe-android.password" ]; then
+    echo "android/build.sh: rfe-android.keystore and rfe-android.password are not in $keys (see android/README.md)" >&2
+    exit 1
 fi
 "$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
-"$tools/apksigner" sign --ks "$keystore" --ks-pass pass:rfe-android --ks-key-alias rfe --out "$out/rfe.apk" "$work/aligned.apk"
+"$tools/apksigner" sign --ks "$keys/rfe-android.keystore" --ks-pass "file:$keys/rfe-android.password" --ks-key-alias rfe --out "$out/rfe.apk" "$work/aligned.apk"
 rm -f "$out/rfe.apk.idsig"
 echo "android/build.sh: $out/rfe.apk ($(du -h "$out/rfe.apk" | cut -f1); ${abis[*]}; $profile)"

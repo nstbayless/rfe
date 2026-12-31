@@ -52,6 +52,8 @@ mod partial;
 mod patches;
 mod plaza;
 mod qt;
+#[cfg(any(target_os = "android", test))]
+mod releases;
 mod remote;
 mod romanize;
 mod scheme;

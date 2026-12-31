@@ -19,9 +19,15 @@ Then
 `android/env.sh` says where the SDK and NDK are (`~/Android/Sdk` and its newest NDK unless
 `ANDROID_HOME` and `ANDROID_NDK_HOME` say otherwise). OpenSSL is built from source and needs Perl's
 FindBin, IPC::Cmd and Time::Piece; env.sh also finds them unpacked in
-`~/.local/share/rfe-android-build/perl`. The APK is signed with
-`~/.local/share/rfe-android-build/rfe.keystore`, made on the first build: keep it, as Android
-installs an update only if its key is the same.
+`~/.local/share/rfe-android-build/perl`.
+
+The APK is signed with `rfe-android.keystore`, whose password is in `rfe-android.password`, both in `~/pastel/keys`
+or `$RFE_KEYS`. Android installs an update only if its key is the same: without this one, everybody would have to
+uninstall rfe first, and lose their saves. For a build of your own, with a key of your own:
+
+    openssl rand -hex 24 > KEYS/rfe-android.password
+    keytool -genkeypair -keystore KEYS/rfe-android.keystore -storepass:file KEYS/rfe-android.password \
+        -alias rfe -keyalg EC -groupname secp256r1 -validity 10000 -dname "CN=rfe"
 
 There is no Gradle: build.sh compiles the library with cargo-ndk (the `rfe_android` example in
 Cargo.toml, which is main.rs as a library), SDL's Java sources from the sdl3-src crate with the few
@@ -76,6 +82,21 @@ pause menu opens, and Gamepads there lets the player join with that.
 The HTTP gamepad (src/webpad.rs), a page that rfe serves for other devices' browsers, uses the same layouts.
 rfe does not serve it on Android yet.
 To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::show_all -- --ignored`
+
+## Releases and updates
+
+`./release.sh VERSION NOTES` in the folder above builds a release, and with `--publish` puts it on GitHub, in the
+public repository `rfe-releases`. The version is the one in Cargo.toml; Android's version code comes from it.
+
+A release has the APK and `update.json`, which names the version, the APK's SHA-256 and what is new, and is signed with
+`rfe-update.pem` (beside the APK's key). rfe has the public half (src/releases.rs), looks at the newest release's once
+a day, and offers it on the main screen (src/qt/releases.rs). Android then installs the APK (Updater.java), asking
+the user first if it wants to, and ends rfe.
+
+To try it, serve `latest/download/update.json` and `download/vVERSION/rfe-VERSION.apk` from a folder, and
+
+    adb reverse tcp:8000 tcp:8000
+    adb shell setprop debug.rfe.releases http://127.0.0.1:8000
 
 ## Two screens
 

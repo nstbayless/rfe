@@ -405,6 +405,28 @@ impl Settings {
         self.set(INTERFACE, "play", "fps", on.into())
     }
 
+    /// Does rfe look for newer versions of itself?
+    #[cfg(target_os = "android")]
+    pub fn checks_updates(&self) -> bool {
+        self.section(INTERFACE, "updates").get("check").is_none_or(|v| *v != false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_checks_updates(&self, on: bool) -> Result<(), String> {
+        self.set(INTERFACE, "updates", "check", on.into())
+    }
+
+    /// The version that the user does not want to hear of
+    #[cfg(target_os = "android")]
+    pub fn skipped_update(&self) -> Option<String> {
+        self.section(INTERFACE, "updates").get("skip").and_then(Value::as_str).map(String::from)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn skip_update(&self, version: &str) -> Result<(), String> {
+        self.set(INTERFACE, "updates", "skip", version.into())
+    }
+
     /// Is it to be hidden from the sound when a game is too slow?
     pub fn masks_popping(&self) -> bool {
         self.section(INTERFACE, "play").get("mask popping").is_none_or(|v| *v != false)

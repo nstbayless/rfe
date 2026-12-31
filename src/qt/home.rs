@@ -32,6 +32,9 @@ pub(super) enum Group {
     /// What only needs a key: a number in `keys`
     Service(usize),
     Web,
+    /// Newer versions of rfe
+    #[cfg(target_os = "android")]
+    Updates,
 }
 
 /// Their names in `secrets`, what they are called, what for and where from
@@ -61,6 +64,8 @@ impl Group {
             Group::Integrations => t!("Integrations"),
             Group::Service(i) => keys()[i].1,
             Group::Web => t!("HTTP Gamepad"),
+            #[cfg(target_os = "android")]
+            Group::Updates => t!("Updates"),
         }
     }
 
@@ -112,6 +117,10 @@ enum Setting {
     /// Only on Android
     #[cfg(target_os = "android")]
     Orientation,
+    #[cfg(target_os = "android")]
+    CheckUpdates,
+    #[cfg(target_os = "android")]
+    LookForUpdate,
     Exit,
 }
 
@@ -512,6 +521,8 @@ impl Qt {
         // What the first download is called
         let mut fetched = String::new();
         let mut waiting = 0;
+        #[cfg(target_os = "android")]
+        let mut updates = super::releases::Watch::new(dirs);
         let chosen = loop {
             let model = self.primary();
             let folders = !self.settings.folders().is_empty();
@@ -604,6 +615,8 @@ impl Qt {
             let mut result = None;
             if !actions.is_empty() {
                 back = None;
+                #[cfg(target_os = "android")]
+                { updates.pressed = Instant::now() }
             }
             for action in actions {
                 let on_page = self.home.as_ref().is_some_and(Home::is_on_page);
@@ -629,6 +642,23 @@ impl Qt {
             }
             if std::mem::take(&mut in_lobby) || self.netplay.as_ref().is_some_and(|n| n.over.is_some()) {
                 result = Some(Outcome::Corner(Corner::Netplay));
+            }
+            #[cfg(target_os = "android")]
+            {
+                let free = result.is_none() && self.netplay.is_none() && !self.home.as_ref().is_some_and(Home::is_on_page);
+                if let Some(release) = updates.news(dirs, &self.settings, free) {
+                    self.mode = Mode::Menu;
+                    let done = self.over_home(|qt| qt.offer_update(dirs, &release));
+                    self.mode = Mode::Home;
+                    self.forget_presses();
+                    if self.closing {
+                        break None;
+                    }
+                    if let Some(home) = &mut self.home {
+                        done.err().into_iter().for_each(|e| home.warn(e));
+                        home.show_again();
+                    }
+                }
             }
             match result {
                 Some(Outcome::Corner(Corner::Netplay)) => {
@@ -968,6 +998,8 @@ impl Qt {
                 open(Group::Netplay, t!("Username, colour, stress test")),
                 open(Group::Web, if cfg!(target_os = "android") { t!("Not supported on Android") } else { t!("Play with a phone's browser as the gamepad") }),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
+                #[cfg(target_os = "android")]
+                open(Group::Updates, &t!("Version {version}", version = crate::releases::VERSION)),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
             Group::Library => vec![
@@ -993,6 +1025,11 @@ impl Qt {
                     Ok("portrait") => t!("Portrait"),
                     _ => t!("Automatic"),
                 }.into(), t!("For the menus and all games")),
+            ],
+            #[cfg(target_os = "android")]
+            Group::Updates => vec![
+                line(Setting::CheckUpdates, t!("Check for updates"), on_off(self.settings.checks_updates()), t!("Once a day, on startup")),
+                line(Setting::LookForUpdate, t!("Check now"), String::new(), &t!("Version {version}", version = crate::releases::VERSION)),
             ],
             Group::Cache => {
                 let (reserve, small) = self.settings.small_games();
@@ -1116,6 +1153,8 @@ impl Qt {
                 let now = all.iter().position(|o| *o == now).unwrap_or(0);
                 crate::android::orientation(Some(all[(now + if up == Some(false) { all.len() - 1 } else { 1 }) % all.len()])).map(drop)
             }
+            #[cfg(target_os = "android")]
+            Setting::CheckUpdates => settings.set_checks_updates(!settings.checks_updates()),
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
@@ -1190,6 +1229,8 @@ impl Qt {
     /// Can Alt set it back to what is usual?
     fn resets(setting: Setting) -> bool {
         match setting {
+            #[cfg(target_os = "android")]
+            Setting::LookForUpdate => false,
             Setting::RetroAchievements(what) => what.turns(),
             Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Stress | Setting::Dns | Setting::Exit => false,
             _ => true,
@@ -1207,6 +1248,10 @@ impl Qt {
             }
             #[cfg(target_os = "android")]
             Setting::Orientation => crate::android::orientation(Some("")).map(drop),
+            #[cfg(target_os = "android")]
+            Setting::CheckUpdates => settings.set_checks_updates(true),
+            #[cfg(target_os = "android")]
+            Setting::LookForUpdate => Ok(()),
             Setting::Boxes => settings.set_boxes(usual.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(usual.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(usual.shows_scan()),
@@ -1616,6 +1661,16 @@ impl Qt {
                                     now.port = port;
                                     self.settings.set_web(&now)
                                 }).err().unwrap_or_default();
+                            }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
+                        #[cfg(target_os = "android")]
+                        Setting::LookForUpdate => {
+                            if let (None, Some((dirs, _))) = (up, disk::state()) {
+                                problem = self.look_for_update(&dirs).err().unwrap_or_default();
                             }
                             if self.closing {
                                 return None;

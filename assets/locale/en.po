@@ -1058,6 +1058,11 @@ msgstr "Block size"
 msgid "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
 msgstr "rfe can only use folders in the device's own storage, on an SD card or on a USB drive."
 
+#: src/android.rs
+#, fuzzy
+msgid "Android did not install the update: {why}"
+msgstr "Android did not install the update: {why}"
+
 #: src/bios.rs
 #, fuzzy
 msgid "present"
@@ -2340,7 +2345,7 @@ msgstr "done"
 msgid "cancel"
 msgstr "cancel"
 
-#: src/menu.rs src/qt/achievements.rs src/qt/game_page.rs src/qt/guest.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp src/qt.rs
+#: src/menu.rs src/qt/achievements.rs src/qt/game_page.rs src/qt/guest.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/releases.rs src/qt/servers.rs src/qt.cpp src/qt.rs
 #, fuzzy
 msgid "OK"
 msgstr "OK"
@@ -2589,6 +2594,11 @@ msgstr "The lobby is locked."
 #, fuzzy
 msgid "The lobby is full."
 msgstr "The lobby is full."
+
+#: src/netplay/lobby.rs
+#, fuzzy
+msgid "The host has another version of ReallyFriendlyEmulator. See Settings > Updates."
+msgstr "The host has another version of ReallyFriendlyEmulator. See Settings > Updates."
 
 #: src/netplay/lobby.rs
 #, fuzzy
@@ -3962,6 +3972,11 @@ msgstr "Integrations"
 msgid "HTTP Gamepad"
 msgstr "HTTP Gamepad"
 
+#: src/qt/home.rs
+#, fuzzy
+msgid "Updates"
+msgstr "Updates"
+
 #: src/qt/home.rs src/qt.cpp src/webpad/server.rs
 #, fuzzy
 msgid "HTTP gamepad"
@@ -4134,6 +4149,11 @@ msgstr "Play with a phone's browser as the gamepad"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Version {version}"
+msgstr "Version {version}"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Exit"
 msgstr "Exit"
 
@@ -4296,6 +4316,21 @@ msgstr "Portrait"
 #, fuzzy
 msgid "For the menus and all games"
 msgstr "For the menus and all games"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Check for updates"
+msgstr "Check for updates"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Once a day, on startup"
+msgstr "Once a day, on startup"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Check now"
+msgstr "Check now"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -4477,7 +4512,7 @@ msgstr "Achievements, account, series and badges"
 msgid "Folder name is not valid UTF-8."
 msgstr "Folder name is not valid UTF-8."
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/releases.rs
 #, fuzzy
 msgid "Waiting for Android"
 msgstr "Waiting for Android"
@@ -5400,7 +5435,7 @@ msgstr "hold to disconnect"
 msgid "press twice to disconnect"
 msgstr "press twice to disconnect"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/releases.rs
 #, fuzzy
 msgid "Update"
 msgstr "Update"
@@ -5655,6 +5690,56 @@ msgstr "Slot {n} is empty."
 #, fuzzy
 msgid "Not allowed in hardcore mode."
 msgstr "Not allowed in hardcore mode."
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid ""
+"Installed: {version}\n"
+"\n"
+"{notes}\n"
+"\n"
+"rfe closes to update: open it again afterwards. Saves and settings are kept."
+msgstr ""
+"Installed: {version}\n"
+"\n"
+"{notes}\n"
+"\n"
+"rfe closes to update: open it again afterwards. Saves and settings are kept."
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Later"
+msgstr "Later"
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Skip this version"
+msgstr "Skip this version"
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Update available: {version}"
+msgstr "Update available: {version}"
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Downloading update"
+msgstr "Downloading update"
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Checking for updates"
+msgstr "Checking for updates"
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "Version {version} is the newest."
+msgstr "Version {version} is the newest."
+
+#: src/qt/releases.rs
+#, fuzzy
+msgid "No updates"
+msgstr "No updates"
 
 #: src/qt/saves.rs
 #, fuzzy
@@ -6912,6 +6997,21 @@ msgstr "Open the folder"
 #, fuzzy
 msgid "cannot create an OpenGL context ({api})"
 msgstr "cannot create an OpenGL context ({api})"
+
+#: src/releases.rs
+#, fuzzy
+msgid "Cannot check for updates: {e}"
+msgstr "Cannot check for updates: {e}"
+
+#: src/releases.rs
+#, fuzzy
+msgid "signature does not match"
+msgstr "signature does not match"
+
+#: src/releases.rs
+#, fuzzy
+msgid "{name} was damaged on the way. Try again later."
+msgstr "{name} was damaged on the way. Try again later."
 
 #: src/remote.rs
 #, fuzzy

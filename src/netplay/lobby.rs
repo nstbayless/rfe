@@ -470,6 +470,7 @@ impl Lobby {
                 let why = match why.as_str() {
                     "locked" => t!("The lobby is locked."),
                     "full" => t!("The lobby is full."),
+                    "version" if cfg!(target_os = "android") => t!("The host has another version of ReallyFriendlyEmulator. See Settings > Updates."),
                     "version" => t!("The host has another version of ReallyFriendlyEmulator."),
                     "playing" => t!("The game has already started."),
                     _ => t!("The host refused."),

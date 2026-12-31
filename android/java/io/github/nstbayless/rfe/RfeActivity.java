@@ -262,6 +262,13 @@ public abstract class RfeActivity extends SDLActivity {
         return folders.ask(what);
     }
 
+    private final Updater updater = new Updater(this);
+
+    /** From rfe, on any thread: see Updater. */
+    public String update(String[] what) {
+        return updater.ask(what);
+    }
+
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
@@ -304,6 +311,7 @@ public abstract class RfeActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         getSystemService(DisplayManager.class).unregisterDisplayListener(displays);
+        updater.close();
         hideSecond();
         super.onDestroy();
         // No process outlives its activity: a core may have been loaded in it. Not System.exit, whose

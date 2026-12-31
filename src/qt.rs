@@ -28,6 +28,9 @@ mod guest_pages;
 mod shading;
 #[path = "qt/dns.rs"]
 mod dns_pages;
+#[cfg(target_os = "android")]
+#[path = "qt/releases.rs"]
+mod releases;
 #[path = "qt/home.rs"]
 mod home_screen;
 #[path = "qt/netplay.rs"]

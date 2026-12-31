@@ -368,6 +368,32 @@ pub fn ask_to_read_folders(stop: &std::sync::atomic::AtomicBool) -> Result<bool,
     Ok(may_read_folders())
 }
 
+/// Has Android install this app, which is a version of rfe, over this one. It ends rfe when it is done,
+/// so this only returns if the user did not want it, or if it failed.
+pub fn install(app: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    let mut answer = ask_activity("update", &["install", &app.to_string_lossy()])?;
+    while answer == "wait" {
+        if stop.load(Relaxed) {
+            answer = ask_activity("update", &["cancel"])?;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        answer = ask_activity("update", &["answer"])?;
+    }
+    match answer.strip_prefix('!') {
+        Some(why) => Err(t!("Android did not install the update: {why}", why)),
+        None => Ok(()),
+    }
+}
+
+/// One of Android's own, as `adb shell setprop` sets them
+pub fn property(name: &str) -> Option<String> {
+    let name = CString::new(name).ok()?;
+    let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+    Some(String::from_utf8_lossy(value.get(..usize::try_from(length).ok()?)?).into_owned()).filter(|v| !v.is_empty())
+}
+
 fn ask_folders(what: &str, stop: &std::sync::atomic::AtomicBool) -> Result<String, String> {
     let mut answer = ask_activity("folders", &[what])?;
     while answer == "wait" && !stop.load(std::sync::atomic::Ordering::Relaxed) {
