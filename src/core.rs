@@ -428,7 +428,10 @@ impl State {
     }
 
     /// Adds one, or replaces it: some cores define theirs again once they know the game.
-    fn define(&mut self, option: CoreOption) {
+    fn define(&mut self, mut option: CoreOption) {
+        if let Some(usual) = crate::overrides::usual(&option.key).filter(|u| option.values.iter().any(|v| v.0 == **u)) {
+            option.usual = usual.into();
+        }
         let known = |v: &&String| option.values.iter().any(|o| o.0 == **v);
         let ours = self.dual.and_then(|d| d.option(&option.key));
         let wanted = match ours {
@@ -455,8 +458,6 @@ impl State {
             (value.clone(), if v.label.is_null() { value } else { string(v.label) })
         }).collect();
         let usual = if usual.is_null() { String::new() } else { CStr::from_ptr(usual).to_string_lossy().into_owned() };
-        // The user's rules decide which server is asked (src/dns.rs), so the console is not to ask one of its own.
-        let usual = if CStr::from_ptr(key) == c"melonds_firmware_wfc_dns" { "0.0.0.0".into() } else { usual };
         let usual = values.iter().find(|v| v.0 == usual).or(values.first()).map(|v| v.0.clone());
         if let Some(usual) = usual {
             let [name, about, category] = names.map(|n| string(n));

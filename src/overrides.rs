@@ -9,6 +9,16 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     all["rules"].as_array().into_iter().flatten().map(|r| Rule::read(r).unwrap_or_else(|| panic!("overrides.json: {r}"))).collect()
 });
 
+static USUAL: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let all: Value = serde_json::from_str(include_str!("../assets/overrides.json")).expect("it is checked by a test");
+    all["usual"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().expect("a text").to_string())).collect()
+});
+
+/// What this option of a core is at first, if that is not for the core to say
+pub fn usual(option: &str) -> Option<&'static str> {
+    USUAL.get(option).map(String::as_str)
+}
+
 /// The frames per second are shown during play.
 pub const SHOW_FPS: &str = "show fps";
 /// Those of rfe's settings that a rule can set
@@ -156,6 +166,11 @@ impl Overrides {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usual_options() {
+        assert_eq!((usual("melonds_show_cursor"), usual("melonds_firmware_wfc_dns"), usual("melonds_render_mode")), (Some("disabled"), Some("0.0.0.0"), None));
+    }
 
     #[test]
     fn what_counts_when() {
