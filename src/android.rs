@@ -1181,6 +1181,14 @@ pub extern "C" fn rfq_menu_held() -> c_int {
 }
 
 #[no_mangle]
+pub extern "C" fn rfq_menu_arrows() -> c_int {
+    match rfq_menu_held() {
+        way @ 0.. => 1 << way,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rfq_menu_alt() -> bool {
     false
 }

@@ -206,6 +206,9 @@ impl Qt {
         if let Some(layout) = self.settings.manual_layout(book.id()).and_then(|l| Layout::from_id(&l)) {
             book.lay_out(layout);
         }
+        if let Some((_, places)) = self.places.take().filter(|p| p.0 == book.id()) {
+            book.places = places;
+        }
         let before = std::mem::replace(&mut self.mode, Mode::Book);
         self.actions.clear();
         self.pressed.clear();
@@ -221,6 +224,7 @@ impl Qt {
             }
             let (Some(book), Some(menu)) = (&mut self.book, &mut self.menu) else { break };
             let mut over = false;
+            let was_zoomed = book.is_zoomed();
             for action in actions {
                 let done = match action {
                     Action::Up => book.go(Way::Up),
@@ -250,11 +254,21 @@ impl Qt {
                     }
                     _ => false,
                 };
+                if book.is_zoomed() != was_zoomed {
+                    // What moved about does not turn pages now.
+                    self.held = None;
+                }
                 menu.rustle(done);
             }
             if over {
                 menu.close_book();
                 break;
+            }
+            if book.is_zoomed() {
+                let keys = unsafe { rfq_menu_arrows() };
+                let key = |way: c_int| (keys >> way & 1) as f32;
+                let (keyed, pushed) = ((key(3) - key(2), key(1) - key(0)), self.pads.push());
+                book.steer(if keyed == (0.0, 0.0) { pushed } else { keyed });
             }
             let now = (book.label(), book.pair(), book.is_zoomed(), book.layout());
             if said.as_ref() != Some(&now) {
@@ -263,7 +277,8 @@ impl Qt {
             }
             std::thread::sleep(Duration::from_millis(3));
         }
-        (self.book, self.mode, self.held) = (None, before, None);
+        self.places = self.book.take().map(|b| (b.id().into(), b.places.clone()));
+        (self.mode, self.held) = (before, None);
         self.actions.clear();
         self.pressed.clear();
         self.answers.clear();

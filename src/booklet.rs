@@ -21,14 +21,29 @@ const FIT: f32 = 0.88;
 const ZOOM: f32 = 2.0;
 /// Pages that are narrower than this for their height, as those of websites, are zoomed to the width that such a one has.
 const NARROW: f32 = 0.6;
-/// One step across a page that is zoomed, in window heights
-const STEP: f32 = 0.23;
+/// How fast one moves about a page that is zoomed, in window heights per second
+const SPEED: f32 = 1.3;
+/// What is seen beside its corner, in page heights
+const MARGIN: f32 = 0.03;
 /// No page is drawn larger, but for one that is higher than usual.
 const MOST: u32 = 4096;
 const HIGHEST: f32 = 16384.0;
 /// So many pages on both sides are kept.
 const NEAR: usize = 7;
 const PAPER: [u8; 3] = [240, 238, 232];
+
+/// Where one was, zoomed, in the pages (and in both that are open): from the left and the middle, in page heights
+pub type Places = HashMap<(usize, bool), (f32, f32)>;
+
+/// What of the book, from where to where, is in the middle of the window. All of it is in the middle if it fits in.
+/// Its edge can be drawn there (`free`), but then goes back until two thirds of the window are covered.
+fn held(at: f32, (from, to): (f32, f32), window: f32, free: bool) -> f32 {
+    if to - from <= window {
+        return (from + to) / 2.0;
+    }
+    let least = if free { 0.0 } else { window / 6.0 };
+    at.clamp(from + least, to - least)
+}
 
 struct Image {
     width: usize,
@@ -226,7 +241,10 @@ pub struct Booklet {
     /// Where two pages are open, both are looked at. This stays until it is changed.
     both: bool,
     zoomed: bool,
-    pan: (f32, f32),
+    /// What is in the middle then, as in `Camera`
+    place: (f32, f32),
+    push: (f32, f32),
+    pub places: Places,
     turn: Option<Turn>,
     camera: Option<Camera>,
     moved: Instant,
@@ -272,7 +290,7 @@ impl Booklet {
     fn with(sizes: Vec<(f32, f32)>, layout: Option<&str>, mirrored: bool, work: Work, done: Receiver<(usize, u32, Image)>) -> Booklet {
         let own = Layout::of(layout, &sizes, mirrored);
         Booklet {
-            id: String::new(), own, layout: own, spreads: spreads(own, &sizes, mirrored), sizes, mirrored, at: 0, late: true, both: false, zoomed: false, pan: (0.0, 0.0), turn: None, camera: None,
+            id: String::new(), own, layout: own, spreads: spreads(own, &sizes, mirrored), sizes, mirrored, at: 0, late: true, both: false, zoomed: false, place: (0.0, 0.0), push: (0.0, 0.0), places: Places::new(), turn: None, camera: None,
             moved: Instant::now(), size: (0, 0), usual: HashMap::new(), exact: HashMap::new(), work, done, dirty: true,
         }.settled()
     }
@@ -303,11 +321,13 @@ impl Booklet {
 
     /// The same page is looked at as before.
     pub fn lay_out(&mut self, layout: Layout) {
+        self.keep_place();
         let page = self.page();
         (self.layout, self.spreads) = (layout, spreads(layout, &self.sizes, self.mirrored));
         self.at = self.spreads.iter().position(|s| s.early == Some(page) || s.late == Some(page)).unwrap_or(0);
         self.late = self.spreads[self.at].late == Some(page);
-        (self.turn, self.camera, self.pan, self.dirty) = (None, None, (0.0, 0.0), true);
+        (self.turn, self.camera, self.dirty) = (None, None, true);
+        self.find_place();
     }
 
     /// The pages that are looked at, and how many there are
@@ -334,12 +354,65 @@ impl Booklet {
         self.zoomed
     }
 
+    /// Back out, the page is looked at that was before, wherever one moved to.
     pub fn zoom(&mut self) {
-        (self.zoomed, self.pan) = (!self.zoomed, (0.0, 0.0));
-        // The top of a long one
-        if self.zoomed && self.narrow() > 1.0 {
-            self.pan.1 = -self.room().1;
+        self.keep_place();
+        self.zoomed = !self.zoomed;
+        self.find_place();
+    }
+
+    /// The end of what is looked at that is on the left of the window
+    fn left(&self) -> f32 {
+        let (from, to) = self.sight();
+        if self.mirrored { to } else { from }
+    }
+
+    fn keep_place(&mut self) {
+        if self.zoomed {
+            let (key, left) = ((self.page(), self.both), self.left());
+            self.places.insert(key, (self.place.0 - left, self.place.1));
         }
+    }
+
+    /// Where one was on this page the last time, or its upper left corner
+    fn find_place(&mut self) {
+        self.push = (0.0, 0.0);
+        if !self.zoomed {
+            return;
+        }
+        let (left, window, margin) = (self.left(), self.window(), MARGIN / self.narrow());
+        self.place = match self.places.get(&(self.page(), self.both)) {
+            Some(place) => (left + place.0, place.1),
+            None => {
+                let across = window.0 / 2.0 - margin;
+                (left + if self.mirrored { -across } else { across }, window.1 / 2.0 - 0.5 - margin)
+            }
+        };
+        self.hold();
+    }
+
+    /// The window's size, in page heights
+    fn window(&self) -> (f32, f32) {
+        let scale = self.scale();
+        (self.size.0 as f32 / scale, self.size.1 as f32 / scale)
+    }
+
+    /// Moves about when it is zoomed, for as long as this is said: to the right and down, up to 1.
+    pub fn steer(&mut self, push: (f32, f32)) {
+        self.push = push;
+    }
+
+    /// Keeps something in sight. All that is open can be moved to, not only the page that was zoomed.
+    fn hold(&mut self) {
+        let (window, (early, late)) = (self.window(), self.widths(self.spreads[self.at]));
+        self.place = (held(self.place.0, (-early, late), window.0, self.push.0 != 0.0), held(self.place.1, (-0.5, 0.5), window.1, self.push.1 != 0.0));
+    }
+
+    fn move_on(&mut self, seconds: f32) {
+        let step = SPEED * self.window().1 * seconds;
+        self.place.0 += self.push.0 * step * if self.mirrored { -1.0 } else { 1.0 };
+        self.place.1 += self.push.1 * step;
+        self.hold();
     }
 
     /// How much more than others what is looked at has to be zoomed
@@ -358,25 +431,17 @@ impl Booklet {
     pub fn look_at_both(&mut self) -> bool {
         let can = self.spreads[self.at].is_pair();
         if can {
-            (self.both, self.pan) = (!self.both, (0.0, 0.0));
+            self.keep_place();
+            self.both = !self.both;
+            self.find_place();
         }
         can
     }
 
-    /// Turns a page, looks at the one beside it, or moves about when it is large. False: there is nothing there.
+    /// Turns a page, or looks at the one beside it. False: there is nothing there, or it is zoomed (see `steer`).
     pub fn go(&mut self, way: Way) -> bool {
         if self.zoomed {
-            let before = self.pan;
-            let step = STEP * self.size.1 as f32 / self.scale();
-            match way {
-                Way::Up => self.pan.1 -= step,
-                Way::Down => self.pan.1 += step,
-                Way::Left => self.pan.0 -= step,
-                Way::Right => self.pan.0 += step,
-            }
-            let most = self.room();
-            self.pan = (self.pan.0.clamp(-most.0, most.0), self.pan.1.clamp(-most.1, most.1));
-            return self.pan != before;
+            return false;
         }
         match way {
             Way::Left => self.leaf(self.mirrored),
@@ -442,21 +507,11 @@ impl Booklet {
         (if self.zoomed { fit * ZOOM * self.narrow() } else { fit }).round().max(1.0)
     }
 
-    /// How far one can move from the middle
-    fn room(&self) -> (f32, f32) {
-        let ((from, to), scale) = (self.sight(), self.scale());
-        let margin = if self.zoomed { 1.0 / self.narrow() } else { 1.0 };
-        let room = |page: f32, window: u32| ((page + 0.06 * margin - window as f32 / scale) / 2.0).max(0.0);
-        (room(to - from, self.size.0), room(1.0, self.size.1) + if self.zoomed { 0.05 * margin } else { 0.0 })
-    }
-
     fn target(&self) -> Camera {
         let ((from, to), scale) = (self.sight(), self.scale());
         let (width, height) = (self.size.0 as f32, self.size.1 as f32);
-        let across = if self.mirrored { -self.pan.0 } else { self.pan.0 };
         // Above the prompts
-        let lift = if self.zoomed { 0.0 } else { 0.04 * height / scale };
-        let (x, y) = ((from + to) / 2.0 + across, self.pan.1 + lift);
+        let (x, y) = if self.zoomed { self.place } else { ((from + to) / 2.0, 0.04 * height / scale) };
         // Pixels of the page on pixels of the window
         let exact = |at: f32, edge: f32, window: f32| {
             let place = window / 2.0 + (edge - at) * scale;
@@ -471,6 +526,9 @@ impl Booklet {
         self.moved = Instant::now();
         if self.size != size {
             (self.size, self.camera, self.dirty) = (size, None, true);
+        }
+        if self.zoomed {
+            self.move_on(seconds);
         }
         let target = self.target();
         let mut new = std::mem::take(&mut self.dirty);
@@ -1056,16 +1114,62 @@ mod tests {
         assert!(b.go(Way::Left) && b.label() == "3 / 4");
     }
 
+    /// Pushes for a while, or lets go.
+    fn push(b: &mut Booklet, push: (f32, f32)) {
+        b.steer(push);
+        (0..200).for_each(|_| b.move_on(0.05));
+    }
+
+    /// What of the window is before the page, or both, on the left and above
+    fn gap(b: &Booklet) -> (f32, f32) {
+        let ((w, h), left) = (b.window(), -b.widths(b.spreads[b.at]).0);
+        ((left - b.place.0) / w + 0.5, (-0.5 - b.place.1) / h + 0.5)
+    }
+
     #[test]
     fn moving_about() {
-        let mut b = book(3, None, false);
-        assert!(!b.go(Way::Down));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let mut b = book(5, None, false);
         b.zoom();
-        assert!(b.go(Way::Down) && b.go(Way::Up));
-        assert!((0..30).filter(|_| b.go(Way::Down)).count() < 10);
-        assert_eq!(b.label(), "1 / 3");
+        // The cover is narrower than the window: it stays in the middle, from its top.
+        assert!(!b.go(Way::Down) && !b.go(Way::Right) && b.label() == "1 / 5");
+        assert!(near(b.place.0, 0.375) && (0.0..0.06).contains(&gap(&b).1));
+        push(&mut b, (1.0, -1.0));
+        assert!(near(b.place.0, 0.375) && near(gap(&b).1, 0.5));
+        push(&mut b, (0.0, 0.0));
+        assert!(near(gap(&b).1, 1.0 / 3.0));
         b.zoom();
-        assert_eq!(b.pan, (0.0, 0.0));
+        // Two pages, from the corner of the one that is looked at, and over to the other one
+        assert!(b.go(Way::Right) && b.go(Way::Right) && b.label() == "3 / 5");
+        b.zoom();
+        assert!(near(b.place.0 - b.window().0 / 2.0, -MARGIN));
+        push(&mut b, (-1.0, 0.0));
+        assert!(near(gap(&b).0, 0.5) && b.label() == "3 / 5");
+        push(&mut b, (0.0, 1.0));
+        assert!(near(gap(&b).0, 1.0 / 3.0) && near(b.place.1, 0.5));
+        push(&mut b, (0.0, 0.0));
+        let there = b.place;
+        b.zoom();
+        assert!(b.label() == "3 / 5" && b.target().x > 0.0);
+        // Each page has a place of its own, and keeps it.
+        assert!(b.go(Way::Left));
+        b.zoom();
+        assert!(near(gap(&b).0, 0.0 + MARGIN / b.window().0) && b.place != there);
+        b.zoom();
+        assert!(b.go(Way::Right));
+        b.zoom();
+        assert!(near(b.place.0, there.0) && near(b.place.1, there.1));
+        // Of pages by themselves, only one is there.
+        b.lay_out(Layout::Single);
+        assert!(near(b.place.0, 0.375));
+        // To the right is to the right, also from right to left.
+        let mut b = book(5, None, true);
+        assert!(b.go(Way::Left));
+        b.zoom();
+        let before = b.place.0;
+        b.steer((1.0, 0.0));
+        b.move_on(0.05);
+        assert!(b.place.0 < before);
     }
 
     #[test]
@@ -1078,14 +1182,14 @@ mod tests {
         b.zoom();
         let across = b.scale() * b.wide(0);
         assert!(across > 800.0 && across < 1280.0 && b.scale() > usual * 4.0, "{across}");
-        // From its top to its end, a part of the window at a time
+        // From its top to its end
         let top = b.target().y - 400.0 / b.scale();
-        assert!(top < -0.5 && top > -0.56 && !b.go(Way::Up));
-        let steps = (0..100).filter(|_| b.go(Way::Down)).count();
-        assert!((15..40).contains(&steps), "{steps}");
+        assert!(top < -0.5 && top > -0.56);
+        push(&mut b, (0.0, 1.0));
+        assert!((b.place.1 - 0.5).abs() < 0.001);
         assert!(b.most(0) > MOST && b.scale() as u32 <= b.most(0));
         b.zoom();
-        assert!(b.pan == (0.0, 0.0) && b.scale() == usual);
+        assert!(b.scale() == usual);
     }
 
     /// Pages in one colour each, so that it can be told what is where

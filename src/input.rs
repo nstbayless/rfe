@@ -1279,6 +1279,27 @@ impl Pads {
         self.connected.iter().filter(|c| plays(&c.0)).map(|(_, pad)| (pad.axis(Axis::LeftX), pad.axis(Axis::LeftY))).collect()
     }
 
+    /// Where all gamepads together push, with d-pads and either stick: to the right and down, up to 1
+    pub fn push(&self) -> (f32, f32) {
+        /// A stick that is let go is not quite in the middle.
+        const SLACK: f32 = 0.2;
+        let hidden = self.hidden();
+        let mut most = (0.0, 0.0);
+        for (host, pad) in self.connected.iter().filter(|c| !hidden.contains(&c.0.id)) {
+            let ways = crate::mappings::ui(host.model).ways;
+            let far = |way: usize| ways[way].iter().filter(|s| !self.ignored.contains(&(host.id, **s))).map(|s| strength(pad, *s)).max().unwrap_or(0) as f32 / i16::MAX as f32;
+            let stick = |axis| pad.axis(axis) as f32 / i16::MAX as f32;
+            for (x, y) in [(far(3) - far(2), far(1) - far(0)), (stick(Axis::RightX), stick(Axis::RightY))] {
+                let length = x.hypot(y);
+                let part = ((length - SLACK) / (1.0 - SLACK)).clamp(0.0, 1.0) / length.max(SLACK);
+                if length * part > f32::hypot(most.0, most.1) {
+                    most = (x * part, y * part);
+                }
+            }
+        }
+        most
+    }
+
     /// Is any button of any gamepad down?
     pub fn any_button(&self) -> bool {
         self.connected.iter().any(|(_, pad)| {

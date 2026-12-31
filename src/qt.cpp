@@ -216,6 +216,13 @@ enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase,
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
 int heldArrow = -1, heldKey = -1;
+/* All that are held: 1 << Up etc. */
+int arrows = 0;
+
+int arrowOf(int key)
+{
+    return key == Qt::Key_Up ? Up : key == Qt::Key_Down ? Down : key == Qt::Key_Left ? Left : key == Qt::Key_Right ? Right : -1;
+}
 
 /* Shows the menu of big picture mode and hands on what is done to it. */
 class MenuView : public QWidget {
@@ -248,7 +255,8 @@ protected:
         case Qt::Key_Right:
             /* How they repeat is up to Rust, as for gamepads. */
             if (!e->isAutoRepeat()) {
-                heldArrow = e->key() == Qt::Key_Up ? Up : e->key() == Qt::Key_Down ? Down : e->key() == Qt::Key_Left ? Left : Right;
+                heldArrow = arrowOf(e->key());
+                arrows |= 1 << heldArrow;
                 heldKey = e->key();
                 menuInput.enqueue({heldArrow, 0, 0});
             }
@@ -279,12 +287,16 @@ protected:
 
     void keyReleaseEvent(QKeyEvent *e) override
     {
-        if (!e->isAutoRepeat() && e->key() == heldKey)
+        if (e->isAutoRepeat())
+            return;
+        if (arrowOf(e->key()) >= 0)
+            arrows &= ~(1 << arrowOf(e->key()));
+        if (e->key() == heldKey)
             heldArrow = heldKey = -1;
     }
 
     /* Releases would go elsewhere. */
-    void focusOutEvent(QFocusEvent *) override { heldArrow = heldKey = -1; }
+    void focusOutEvent(QFocusEvent *) override { heldArrow = heldKey = -1, arrows = 0; }
 
     void mouseMoveEvent(QMouseEvent *e) override { mouse(Hover, e); }
     void mousePressEvent(QMouseEvent *e) override
@@ -2667,6 +2679,9 @@ void rfq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
 
 /* The arrow key that is held: as `what` below, or -1 */
 int rfq_menu_held() { return heldArrow; }
+
+/* All of them: 1 for up, 2 for down, 4 for left, 8 for right */
+int rfq_menu_arrows() { return arrows; }
 
 bool rfq_menu_alt() { return QGuiApplication::keyboardModifiers() & Qt::AltModifier; }
 

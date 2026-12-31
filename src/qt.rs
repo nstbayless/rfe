@@ -92,6 +92,7 @@ extern "C" {
     fn rfq_menu_size(width: *mut u32, height: *mut u32);
     fn rfq_menu_show(rgba: *const u8, width: u32, height: u32);
     fn rfq_menu_held() -> c_int;
+    fn rfq_menu_arrows() -> c_int;
     fn rfq_menu_alt() -> bool;
     fn rfq_menu_types(types: bool) -> bool;
     fn rfq_menu_input(what: *mut c_int, x: *mut c_int, y: *mut c_int) -> bool;
@@ -417,6 +418,8 @@ pub struct Qt {
     mode: Mode,
     /// A menu is over the game that is not the pause menu.
     over_game: bool,
+    /// Where one was in the manual that was read last
+    places: Option<(String, crate::booklet::Places)>,
     /// For the gamepad setup: what was pressed on gamepads, on the keyboard in big picture mode,
     /// and the key asked for with rfq_capture_key.
     pressed: Vec<(u32, Source)>,
@@ -592,7 +595,7 @@ impl Qt {
             LAST_USED.lock().map(|mut l| if l.is_empty() { *l = last }).unwrap_or_default();
         }
         Ok(Qt {
-            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, news: Vec::new(), view: None, shows_words: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false,
+            video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, news: Vec::new(), view: None, shows_words: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false, places: None,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
@@ -1839,7 +1842,7 @@ impl Ui for Qt {
     }
 
     fn close_screen(&mut self) {
-        self.video = None;
+        (self.video, self.places) = (None, None);
         unsafe { rfq_view_close() };
     }
 
