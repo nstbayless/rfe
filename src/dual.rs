@@ -39,6 +39,7 @@ pub struct Rules {
     /// A bit for each button
     pub withheld: u16,
     swaps: Option<Swaps>,
+    names: BTreeMap<String, String>,
     pub cursor: Option<Cursor>,
     one_picture: BTreeMap<String, Vec<String>>,
 }
@@ -79,6 +80,7 @@ impl Rules {
             options: entries("options").map(|(k, v)| (k.clone(), v.as_str().map(String::from))).collect(),
             withheld: v["withheld"].as_array().into_iter().flatten().map(|b| 1 << b.as_u64().expect("a button")).sum(),
             swaps: s.is_object().then(|| Swaps { button: s["button"].as_u64().expect("a button") as u32, option: raw(&s["option"]), value: raw(&s["value"]), name: text(&s["name"]) }),
+            names: entries("names").map(|(k, v)| (k.clone(), text(v))).collect(),
             cursor: v["cursor"].is_object().then(|| { let c = &v["cursor"]; Cursor { option: raw(&c["option"]), value: raw(&c["value"]), instead: raw(&c["instead"]), far: c["percent"].as_i64().expect("a number") * 0x7fff / 100 } }),
             one_picture: entries("one picture").map(|(k, v)| (k.clone(), v.as_array().into_iter().flatten().map(text).collect())).collect(),
         }
@@ -105,8 +107,13 @@ impl Rules {
         match &self.swaps {
             _ if id < 16 && self.withheld >> id & 1 != 0 => None,
             Some(s) if s.button == id => Some(&s.name),
-            _ => Some(name),
+            _ => Some(self.name(name)),
         }
+    }
+
+    /// What something is called that the core calls so
+    pub fn name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.names.get(name).map_or(name, String::as_str)
     }
 
     /// Is the picture the two screens now? `value`: what an option is
@@ -401,6 +408,8 @@ mod tests {
         let ds = of("/x/melondsds_libretro_android.so");
         assert_eq!((ds.option("melonds_screen_layout1"), ds.option("melonds_screen_layout2"), ds.option("melonds_render_mode")), (Some(Some("top-bottom")), Some(None), None));
         assert_eq!((ds.withheld, ds.button(15, "Next Layout"), ds.button(14, "Microphone")), (1 << 15, None, Some("Microphone")));
+        assert_eq!((ds.button(12, "Speedup/Slowdown Pointer+Enable Alternate Controls"), ds.button(13, "Touch Joystick"), ds.name("Pointer X")), (Some("Alt Input"), Some("Touch"), "Stylus X"));
+        assert_eq!((of("noods_libretro.so").name("Touch joystick Y"), of("noods_libretro.so").name("Touch joystick")), ("Stylus Y", "Touch"));
         let citra = of("citra_libretro.so");
         assert_eq!((citra.withheld, citra.button(14, "Home/Swap screens")), (0, Some("Home")));
         // The core takes the other one than it is told while the button is held.

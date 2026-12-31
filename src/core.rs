@@ -812,7 +812,8 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             while !d.is_null() && !(*d).description.is_null() {
                 let name = CStr::from_ptr((*d).description).to_string_lossy().trim().to_string();
                 let device = (*d).device & 0xff;
-                let name = match s.dual.filter(|_| device == 1) {
+                let name = match s.dual {
+                    Some(rules) if device != 1 => Some(rules.name(&name).into()),
                     Some(rules) => rules.button((*d).id, &name).map(String::from),
                     None => Some(name),
                 };

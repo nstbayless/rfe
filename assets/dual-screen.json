@@ -7,6 +7,7 @@
     "withheld: buttons that only change the layout, by libretro's numbers. The core is never told of them.",
     "swaps: a button that the console has, but which also changes the layout. While it is held the option has this value, which",
     "makes the core change from the wrong layout to the right one. name: what the button is called instead.",
+    "names: what buttons and axes are called instead of what the core says.",
     "cursor: the stylus that a stick moves is drawn. While that option has this value, the core is told the other one from when the",
     "mouse or a finger was used until the right stick that it is sent is pushed so far. The user is not told of that.",
     "one picture: options with which the picture is not just the two screens. Then it is shown as it comes."
@@ -23,6 +24,7 @@
         "melonds_opengl_filtering": null, "melonds_screen_gap": "0", "melonds_secondary_screen_scale": "100", "melonds_secondary_screen_filtering": null, "melonds_show_current_layout": "disabled"
       },
       "withheld": [15],
+      "names": {"Speedup/Slowdown Pointer+Enable Alternate Controls": "Alt Input", "Touch Joystick": "Touch", "Pointer X": "Stylus X", "Pointer Y": "Stylus Y"},
       "cursor": {"option": "melonds_show_cursor", "value": "timeout", "instead": "disabled", "percent": 25}
     },
     "melonds": {
@@ -46,7 +48,8 @@
       "options": {
         "noods_screenArrangement": "Vertical", "noods_screenRotation": "Normal", "noods_screenSizing": "Even", "noods_screenPosition": "Center", "noods_screenGap": "None", "noods_swapScreenMode": null
       },
-      "withheld": [13]
+      "withheld": [13],
+      "names": {"Touch joystick": "Touch", "Touch joystick X": "Stylus X", "Touch joystick Y": "Stylus Y"}
     },
     "azahar": {
       "options": {"citra_frontend_layout": "off", "citra_layout_option": "default", "citra_swap_screen": "Top", "citra_swap_screen_mode": "Hold", "citra_large_screen_proportion": null},
