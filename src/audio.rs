@@ -1,7 +1,7 @@
 //! Sound output. As in RetroArch, the resampler's ratio is nudged by at most half a percent to
 //! keep the output buffer half full, which absorbs the difference between the display's clock,
 //! the core's and the sound card's ("dynamic rate control").
-use crate::masking::Lag;
+use crate::masking::{Lag, RETURN};
 use crate::sdl::{Queue, Sdl};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,14 @@ pub const DEVICE_RATE: i32 = 48000;
 const LATENCY_MS: u32 = 64;
 /// RetroArch's DEFAULT_RATE_CONTROL_DELTA.
 const RATE_CONTROL_DELTA: f64 = 0.005;
+
+/// After silence
+fn fade_in(sound: &mut [f32]) {
+    for (n, s) in sound.chunks_exact_mut(2).take(RETURN).enumerate() {
+        let part = (n + 1) as f32 / (RETURN + 1) as f32;
+        s.iter_mut().for_each(|s| *s *= part);
+    }
+}
 
 /// How much more (or less) to output, given the free part of a buffer.
 fn rate_adjust(free: usize, capacity: usize) -> f64 {
@@ -82,6 +90,11 @@ impl Audio {
         left
     }
 
+    /// The game goes on after a pause: what was heard before it does not belong to what comes now.
+    pub fn resume(&mut self) {
+        self.resampler.forget();
+    }
+
     /// Percent full; None without sound.
     pub fn occupancy(&self) -> Option<u32> {
         self.queue.as_ref()?;
@@ -96,6 +109,7 @@ impl Audio {
         }
         let half = self.capacity / 2;
         let missing = half.saturating_sub(self.queued());
+        let mut silent = false;
         // Starting, or ran dry: begin at the level that rate control aims for.
         if self.with_filler(|f| f.on && (f.fills() || missing == half)) == Some(true) {
             let mut made = Vec::new();
@@ -103,6 +117,7 @@ impl Audio {
             self.push(&made);
         } else if missing == half {
             self.push(&vec![0.0; half * 2]);
+            silent = true;
         }
         let queued = self.queued();
         let mut adjust = rate_adjust(self.capacity.saturating_sub(queued), self.capacity);
@@ -112,6 +127,9 @@ impl Audio {
         let mut out = std::mem::take(&mut self.out);
         out.clear();
         self.resampler.process(samples, self.in_rate / (self.out_rate * adjust), &mut out);
+        if silent {
+            fade_in(&mut out);
+        }
         let mut waited = false;
         let started = Instant::now();
         while self.queued() + out.len() / 2 > self.capacity.max(out.len() / 2) {
@@ -172,6 +190,13 @@ impl Resampler {
         }).collect();
         let reach = Self::reach(cutoff);
         Resampler { input: vec![[0.0; 2]; reach], at: reach as f64, cutoff, kernel }
+    }
+
+    fn forget(&mut self) {
+        let reach = Self::reach(self.cutoff);
+        self.input.clear();
+        self.input.resize(reach, [0.0; 2]);
+        self.at = reach as f64;
     }
 
     fn reach(cutoff: f64) -> usize {
@@ -271,6 +296,19 @@ mod tests {
             let next = ((frame + 1) as f64 * 60.0 / how[0]).floor() / 60.0;
             std::thread::sleep((start + stopped + Duration::from_secs_f64(next)).saturating_duration_since(Instant::now()));
         }
+    }
+
+    #[test]
+    fn after_a_pause() {
+        let (mut r, mut out) = (Resampler::new(1.0), Vec::new());
+        r.process(&[20000; 1600], 1.0, &mut out);
+        r.forget();
+        out.clear();
+        r.process(&[0; 1600], 1.0, &mut out);
+        assert!(!out.is_empty() && out.iter().all(|s| *s == 0.0));
+        let mut sound = [1.0; 200];
+        fade_in(&mut sound);
+        assert!(sound[0] < 0.03 && sound[..98].chunks(2).zip(sound[2..].chunks(2)).all(|(a, b)| a[0] == a[1] && a[0] < b[0] + 1e-6) && sound[96..] == [1.0; 104]);
     }
 
     #[test]

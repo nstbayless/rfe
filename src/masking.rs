@@ -61,8 +61,8 @@ const SEAM: usize = 192;
 /// So long the sound goes on as loud as before, and then it fades.
 const LOUD: usize = 960;
 const FADES: usize = 1920;
-/// When there is sound again, it goes over into that.
-const RETURN: usize = 480;
+/// When there is sound again, it fades in for so long: a millisecond.
+pub const RETURN: usize = 48;
 const KEPT: usize = LONGEST + COMPARED + SEAM;
 
 type Frame = [f32; 2];
@@ -203,7 +203,7 @@ mod tests {
             assert!(filler.fills());
             let mut more = play(end, 800);
             filler.goes_on(&mut more);
-            assert!(!filler.fills() && more[960..] == play(end, 800)[960..]);
+            assert!(!filler.fills() && more[RETURN * 2..] == play(end, 800)[RETURN * 2..]);
             all.extend(more);
             let (usual, now) = (steepest(&play(0, 4800)), steepest(&all));
             assert!(now < usual * 1.4, "{end}: {now} {usual}");

@@ -723,6 +723,7 @@ fn play_loaded(
             // The pause was not part of the game's time, and may have drawn over its picture.
             state().frame.fresh = true;
             state().audio.clear();
+            audio.resume();
             (pacer, frame_started, report) = (None, None, (Instant::now(), frames));
             counter.pause();
             catch_up.rest();
