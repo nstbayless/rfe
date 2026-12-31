@@ -757,15 +757,20 @@ impl Qt {
         }
         self.web.game = if self.video.is_some() { self.title.clone() } else { String::new() };
         for (came, name) in std::mem::take(&mut self.web.news) {
-            let (title, about) = (t!("HTTP gamepad {name}", name), if came { t!("Connected") } else { t!("Disconnected") });
-            match (&mut self.home, &mut self.menu) {
-                _ if is_playing => self.news.push((title, about.into())),
-                (Some(home), _) if self.mode == Mode::Home => home.hint(format!("{title}: {about}")),
-                (_, Some(menu)) => menu.toast(&title, about),
-                _ => self.said = Some((format!("{title}: {about}"), Instant::now())),
-            }
+            self.tell(&t!("HTTP gamepad {name}", name), if came { t!("Connected") } else { t!("Disconnected") });
         }
         home.filter(|_| is_playing)
+    }
+
+    /// Shows this for a while, wherever the user is.
+    fn tell(&mut self, title: &str, about: &str) {
+        let is_playing = self.video.is_some() && !self.over_game;
+        match (&mut self.home, &mut self.menu) {
+            _ if is_playing => self.news.push((title.into(), about.into())),
+            (Some(home), _) if self.mode == Mode::Home => home.hint(format!("{title}: {about}")),
+            (_, Some(menu)) => menu.toast(title, about),
+            _ => self.said = Some((format!("{title}: {about}"), Instant::now())),
+        }
     }
 
     /// Passes on what was done in the menu, and draws it if need be.
@@ -1878,6 +1883,7 @@ impl Ui for Qt {
         }
         let by = self.pause_by.0;
         let mut quit = false;
+        self.tell_manuals();
         let mut guide = self.tend_web();
         self.guide |= guide.is_some();
         let mut pressed = Vec::new();

@@ -88,10 +88,15 @@ To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::sho
 `./release.sh VERSION NOTES` in the folder above builds a release, and with `--publish` puts it on GitHub, in the
 public repository `rfe-releases`. The version is the one in Cargo.toml; Android's version code comes from it.
 
-A release has the APK and `update.json`, which names the version, the APK's SHA-256 and what is new, and is signed with
-`rfe-update.pem` (beside the APK's key). rfe has the public half (src/releases.rs), looks at the newest release's once
-a day, and offers it on the main screen (src/qt/releases.rs). Android then installs the APK (Updater.java), asking
-the user first if it wants to, and ends rfe.
+A release has the APK, the program for a PC with Linux, and `update.json`, which names the version, both files with
+their SHA-256, and what is new, and is signed with `rfe-update.pem` (beside the APK's key). rfe has the public half
+(src/releases.rs) and looks at the newest release when it starts, but not more than once an hour.
+
+- On Android it offers a newer one on the main screen (src/qt/releases.rs). With "Install automatically", which is off
+  at first, it downloads it, and installs it on the next start. Android installs the APK (Updater.java), asking for
+  permission the first time.
+- On a PC it downloads it, and on the next start puts it in its own place, if it runs there, and starts it. It does so
+  only if it may write to its folder, was not built from source there (Cargo's `target`), and no other rfe is running.
 
 To try it, serve `latest/download/update.json` and `download/vVERSION/rfe-VERSION.apk` from a folder, and
 

@@ -362,9 +362,9 @@ fn to_base64(bytes: &[u8]) -> String {
 
 /// The choices for the hostname: what each is, its name and what is said about it
 pub fn hosts() -> Vec<(Hostname, String, String)> {
-    let mut all = vec![(Hostname::Automatic, format!("{} - {}", t!("Automatic"), local_address()), t!("This device's address in the local network").to_string())];
+    let mut all = vec![(Hostname::Automatic, t!("Automatic").to_string(), String::new())];
     all.extend(interfaces().into_iter().map(|i| (Hostname::Interface(i.name.clone()), i.shown(), t!("Follows network interface {name}", name = i.name))));
-    all.extend(system_name().map(|name| (Hostname::Typed(name.clone()), name, t!("This device's name, for networks that know it, such as Tailscale's").to_string())));
+    all.extend(system_name().map(|name| (Hostname::Typed(name.clone()), name, t!("This device's name").to_string())));
     all
 }
 

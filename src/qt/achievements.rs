@@ -1,5 +1,6 @@
 //! RetroAchievements in both interfaces: the account and the settings, and pages with a game's
 //! achievements and leaderboards. What the desktop window's own settings need is here, too.
+use crate::dual::{Arrangement, Layout, Ratio};
 use crate::webpad::{self, Hostname};
 use super::*;
 use super::pause::ago;
@@ -351,6 +352,9 @@ extern "C" fn rfe_options() -> *mut c_char {
     let by = settings.pause_by();
     let all = serde_json::json!({
         "achievements": settings.achievements(), "hardcore": settings.hardcore(), "indicators": settings.achievement_indicators(),
+        "check updates": settings.checks_updates(), "no updates": crate::releases::may_replace().err(), "version": crate::releases::VERSION,
+        "layout": settings.dual_screen().layout.id(), "layouts": Layout::all().map(|l| [l.id(), l.name(), l.about()]).collect::<Vec<_>>(), "with ratio": Layout::all().filter(|l| l.has_ratio()).map(Layout::id).collect::<Vec<_>>(),
+        "ratio": settings.dual_screen().ratio.to_string(), "ratios": Ratio::all().map(|r| r.to_string()).collect::<Vec<_>>(), "dead zone": settings.dead_zone(),
         "fps": settings.shows_fps(), "popping": settings.masks_popping(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
         "web": web_json(&settings.web()),
@@ -371,6 +375,42 @@ fn host_json(host: &Hostname) -> [String; 2] {
 
 fn web_json(web: &webpad::Config) -> serde_json::Value {
     serde_json::json!({ "on": web.on, "port": web.port, "host": host_json(&web.host), "display": web.display.id(), "scale": web.scale, "rate": web.rate.id() })
+}
+
+/// What "Check now" has to say, once it is done
+static UPDATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Looks for a newer rfe, and downloads it for the next start. `rfe_update_state` has the result.
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+extern "C" fn rfe_update_check() {
+    std::thread::spawn(|| {
+        let result = crate::cores::Dirs::from_env().and_then(|dirs| crate::releases::fetch_and_say(&dirs, &Default::default()));
+        *UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.unwrap_or_else(|e| e));
+    });
+}
+
+/// The version that was downloaded for the next start. Null: none is. For `rfe_free`
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+extern "C" fn rfe_update_waiting() -> *mut c_char {
+    let version = crate::cores::Dirs::from_env().ok().and_then(|dirs| crate::releases::waiting(&dirs));
+    version.map_or(std::ptr::null_mut(), |v| c(&v).into_raw())
+}
+
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+extern "C" fn rfe_update_discard() {
+    if let Ok(dirs) = crate::cores::Dirs::from_env() {
+        crate::releases::discard(&dirs);
+    }
+}
+
+/// Null: not yet. It is said once.
+#[no_mangle]
+#[cfg(not(target_os = "android"))]
+extern "C" fn rfe_update_state() -> *mut c_char {
+    UPDATE.lock().unwrap_or_else(|e| e.into_inner()).take().map_or(std::ptr::null_mut(), |text| c(&text).into_raw())
 }
 
 /// How the HTTP gamepad is doing with the stored settings: "works" (null: not known) and "problem"
@@ -406,6 +446,19 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         }
         if is("popping") != settings.masks_popping() {
             settings.set_masks_popping(is("popping"))?;
+        }
+        if is("check updates") != settings.checks_updates() {
+            settings.set_checks_updates(is("check updates"))?;
+        }
+        let word = |name: &str| all[name].as_str().unwrap_or_default();
+        let how = Arrangement { layout: Layout::from_id(word("layout")), ratio: Ratio::read(word("ratio")) };
+        if how != settings.dual_screen() {
+            settings.set_dual_screen(how)?;
+        }
+        let far = all["dead zone"].as_u64().map_or(settings.dead_zone(), |n| n as u32);
+        if far != settings.dead_zone() {
+            settings.set_dead_zone(far)?;
+            crate::input::set_dead_zone(far);
         }
         let web = &all["web"];
         if *web != web_json(&settings.web()) {

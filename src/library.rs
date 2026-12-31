@@ -1146,7 +1146,8 @@ fn load(store: &Path) -> Known {
             },
         });
         // Earlier versions did not keep what a hack is made from, but its picture is that of the original.
-        let based = g.get("original").is_some() || !text(&g["release"]).contains("Hack");
+        // Nor did they find it for every hack that the databases list. Now `false` stands for having none.
+        let based = !text(&g["release"]).contains("Hack") || g.get("original").is_some_and(|o| o != "");
         let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| same_title(t) != same_title(&e.tags.title)).unwrap_or_default(), ..e } });
         (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, entry })
     }).collect()
@@ -1164,6 +1165,11 @@ fn pictured(address: &str) -> String {
     natural(&names::title(String::from_utf8_lossy(&plain).trim_end_matches(".png")))
 }
 
+/// Is it a hack of which it is not known what it is made from?
+fn is_alone(game: &Value) -> bool {
+    game["original"] == "" && game["release"].as_str().is_some_and(|r| r.contains("Hack"))
+}
+
 /// Names that are not Unicode are looked at anew each time.
 fn keep(store: &Path, known: &Known) -> Result<(), String> {
     let files: serde_json::Map<String, Value> = known.iter().filter_map(|(path, seen)| {
@@ -1174,6 +1180,7 @@ fn keep(store: &Path, known: &Known) -> Result<(), String> {
         // Not yet looked for: that is seen by there being none.
         let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); }
             if !seen.hashed { g.as_object_mut().map(|g| g.remove("sha1")); }
+            if is_alone(&g) { g["original"] = false.into(); }
             if !seen.based { g.as_object_mut().map(|g| g.remove("original")); }
             g
         });
@@ -1395,11 +1402,17 @@ mod tests {
         assert_eq!((of("Legend%20of%20Zelda%2C%20The%20%28USA%29"), of("100%")), ("The Legend of Zelda".into(), "100%".into()));
         let store = std::env::temp_dir().join(format!("rfe-library-{}.json", std::process::id()));
         let game = |more: Value| { let mut g = json!({"system": "snes", "title": "Rotation", "release": "USA, Hack", "art": ["x/Super%20Metroid%20%28USA%29.png"]}); g.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); json!({"signature": "1", "game": g}) };
-        std::fs::write(&store, json!({"version": VERSION, "files": {"/a": game(json!({})), "/b": game(json!({"original": ""})), "/c": game(json!({"release": "USA"}))}}).to_string()).unwrap();
+        std::fs::write(&store, json!({"version": VERSION, "files": {"/a": game(json!({})), "/b": game(json!({"original": ""})), "/c": game(json!({"release": "USA"})), "/d": game(json!({"original": false}))}}).to_string()).unwrap();
         let known = load(&store);
         let _ = std::fs::remove_file(&store);
         let original = |p: &str| { let k = &known[Path::new(p)]; (k.based, k.entry.as_ref().unwrap().original.clone()) };
-        assert_eq!([original("/a"), original("/b"), original("/c")], [(false, "Super Metroid".into()), (true, String::new()), (true, String::new())]);
+        assert_eq!([original("/a"), original("/b"), original("/c"), original("/d")], [(false, "Super Metroid".into()), (false, "Super Metroid".into()), (true, String::new()), (true, String::new())]);
+        // One that was looked at again, and still has none, is left alone from then on.
+        let mut known = known;
+        known.values_mut().for_each(|k| { k.based = true; k.entry.as_mut().unwrap().original.clear(); });
+        keep(&store, &known).unwrap();
+        assert!(load(&store).values().all(|k| k.based && k.entry.as_ref().unwrap().original.is_empty()));
+        let _ = std::fs::remove_file(&store);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Newer versions of rfe itself (`releases`), on Android: they are looked for beside the main screen, and offered there.
+//! Newer versions of rfe itself (`releases`), on Android: they are looked for beside the main screen, and offered there, or
+//! installed on the next start if the user wants that.
 use super::*;
 use crate::releases::{self, Release};
 use crate::cores::Progress;
@@ -14,17 +15,32 @@ pub(super) struct Watch {
     looking: Option<JoinHandle<Result<Option<Release>, String>>>,
     tried: Option<Instant>,
     found: Option<Release>,
+    /// The user is not asked
+    fetching: Option<JoinHandle<Result<PathBuf, String>>>,
+    /// From before: to be installed now
+    waiting: Option<PathBuf>,
     pub pressed: Instant,
 }
 
+pub(super) enum News {
+    Offer(Release),
+    Install(PathBuf),
+}
+
 impl Watch {
-    pub fn new(dirs: &Dirs) -> Watch {
-        releases::clean_old(dirs);
-        Watch { looking: None, tried: None, found: None, pressed: Instant::now() }
+    pub fn new(dirs: &Dirs, settings: &Settings) -> Watch {
+        let waiting = releases::pending(dirs).map(|p| p.1).filter(|_| settings.installs_updates());
+        Watch { looking: None, tried: None, found: None, fetching: None, waiting, pressed: Instant::now() }
     }
 
-    /// Looks for one once a day. Returns it as soon as the user may be asked: `free`, nothing else is going on.
-    pub fn news(&mut self, dirs: &Dirs, settings: &Settings, free: bool) -> Option<Release> {
+    /// Looks for one. Says what to do as soon as the user may be disturbed: `free`, nothing else is going on.
+    pub fn news(&mut self, dirs: &Dirs, settings: &Settings, free: bool) -> Option<News> {
+        if free && self.waiting.is_some() {
+            return self.waiting.take().map(News::Install);
+        }
+        if let Some(Ok(Err(e))) = self.fetching.take_if(|f| f.is_finished()).map(JoinHandle::join) {
+            eprintln!("rfe: {e}");
+        }
         if let Some(looking) = self.looking.take_if(|l| l.is_finished()) {
             match looking.join() {
                 Ok(Ok(found)) => {
@@ -41,7 +57,14 @@ impl Watch {
                 self.looking = Some(std::thread::spawn(releases::look));
             }
         }
-        if free && self.pressed.elapsed() > QUIET { self.found.take() } else { None }
+        if settings.installs_updates() {
+            if let Some(found) = self.found.take_if(|_| self.fetching.is_none()) {
+                let dirs = dirs.clone();
+                self.fetching = Some(std::thread::spawn(move || releases::download(&dirs, &found, &Progress::default())));
+            }
+            return None;
+        }
+        if free && self.pressed.elapsed() > QUIET { self.found.take().map(News::Offer) } else { None }
     }
 }
 
@@ -59,10 +82,14 @@ impl Qt {
         let progress = Arc::<Progress>::default();
         let (dirs, wanted, of) = (dirs.clone(), release.clone(), progress.clone());
         let Some(app) = self.wait(t!("Downloading update"), &progress, move || releases::download(&dirs, &wanted, &of)) else { return Ok(()) };
-        let app = app?;
+        self.install_update(app?, t!("Waiting for Android"))
+    }
+
+    /// Android ends rfe if it goes well.
+    pub(super) fn install_update(&mut self, app: PathBuf, title: &str) -> Result<(), String> {
         let progress = Arc::<Progress>::default();
         let stop = progress.clone();
-        self.wait(t!("Waiting for Android"), &progress, move || crate::android::install(&app, &stop.cancel)).unwrap_or(Ok(()))
+        self.wait(title, &progress, move || crate::android::install(&app, &stop.cancel)).unwrap_or(Ok(()))
     }
 
     /// "Check now"

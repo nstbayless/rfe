@@ -527,12 +527,15 @@ fn compile(gl: &glow::Context, source: &str, version: &str) -> Result<glow::Prog
     // A file may say itself which version it needs.
     let own = source.lines().find(|l| l.trim_start().starts_with("#version")).map(str::trim);
     let version = if version.is_empty() { own.unwrap_or("") } else { version };
+    // Some use numbers before they say how precise those are, which OpenGL ES may refuse. Nothing may
+    // come before extensions.
+    let precision = if version.contains(" es") && !source.contains("#extension") { "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#endif\n" } else { "" };
     let body: String = source.lines().map(|l| if l.trim_start().starts_with("#version") { "\n".into() } else { format!("{l}\n") }).collect();
     unsafe {
         let program = gl.create_program()?;
         for (kind, name) in [(glow::VERTEX_SHADER, "VERTEX"), (glow::FRAGMENT_SHADER, "FRAGMENT")] {
             let shader = gl.create_shader(kind)?;
-            gl.shader_source(shader, &format!("{version}\n#define {name}\n#define PARAMETER_UNIFORM\n#define _HAS_ORIGINALASPECT_UNIFORMS\n{body}"));
+            gl.shader_source(shader, &format!("{version}\n#define {name}\n#define PARAMETER_UNIFORM\n#define _HAS_ORIGINALASPECT_UNIFORMS\n{precision}{body}"));
             gl.compile_shader(shader);
             if !gl.get_shader_compile_status(shader) {
                 let log = gl.get_shader_info_log(shader);

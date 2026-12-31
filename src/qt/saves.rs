@@ -56,7 +56,7 @@ fn core_name(system: &str, id: &str) -> String {
 }
 
 fn heading(group: &Group) -> String {
-    let name = group.set.name();
+    let name = group.name.clone();
     if group.enabled && group.set.crc.is_some() { t!("{name} (enabled)", name) } else { name }
 }
 
@@ -94,11 +94,11 @@ extern "C" fn rfe_saves() -> *mut c_char {
         let slots: Vec<_> = g.slots.iter().map(|s| json!({
             "name": saves::letters(s.number), "number": s.number, "used": s.written.is_some(), "size": s.written.map_or(t!("Empty").into(), |w| saves::size(w.0)),
             "date": s.written.map_or(String::new(), |w| saves::date(w.1)), "launch": g.launch == s.number,
-            "about": format!("{}: {}\n{}\n{}", g.set.name(), saves::letters(s.number), file_name(shown, &g.set, s.number), g.set.files().replace(", ", "\n")).trim(),
+            "about": format!("{}: {}\n{}\n{}", g.name, saves::letters(s.number), file_name(shown, &g.set, s.number), g.set.files().replace(", ", "\n")).trim(),
         })).collect();
         let states: Vec<_> = g.states.iter().map(|s| json!({
             "name": state_name(s), "size": saves::size(s.size), "date": saves::date(s.time), "core": core_name(&shown.system, &s.core),
-            "picture": saves::picture_of(&s.file).to_string_lossy(), "about": format!("{}\n{}\n{}", g.set.name(), state_name(s), about_state(&shown.system, s)),
+            "picture": saves::picture_of(&s.file).to_string_lossy(), "about": format!("{}\n{}\n{}", g.name, state_name(s), about_state(&shown.system, s)),
         })).collect();
         json!({"name": heading(g), "slots": slots, "states": states})
     }).collect();
@@ -265,7 +265,7 @@ impl Qt {
     /// What can be done with a slot
     fn show_slot(&mut self, shown: &Shown, groups: &[Group], (g, s): Place) -> Result<Done, String> {
         let (group, slot): (&Group, &Slot) = (&groups[g], &groups[g].slots[s]);
-        let (name, letter) = (group.set.name(), saves::letters(slot.number));
+        let (name, letter) = (group.name.as_str(), saves::letters(slot.number));
         let text = slot.written.map_or(t!("Empty").to_string(), changed);
         let mut at = 0;
         loop {
@@ -273,7 +273,7 @@ impl Qt {
             if slot.written.is_some() {
                 items.extend([t!("Copy To..."), t!("Delete...")].map(|name| Item { name, ..Default::default() }));
             }
-            let page = Page { title: &name, subtitle: &t!("Save Data {slot}", slot = letter), text: &text, items, ..Default::default() };
+            let page = Page { title: name, subtitle: &t!("Save Data {slot}", slot = letter), text: &text, items, ..Default::default() };
             let Some(n) = self.choose_line(&page, at) else { return Ok(Done::Nothing) };
             at = n;
             match n {
@@ -298,7 +298,7 @@ impl Qt {
     /// Lets the user choose where to, and copies it. False: they went back.
     fn copy_slot(&mut self, shown: &Shown, groups: &[Group], from: Place) -> Result<bool, String> {
         let places: Vec<Place> = groups.iter().enumerate().flat_map(|(g, group)| (0..group.slots.len()).map(move |s| (g, s))).collect();
-        let called = |(g, s): Place| format!("{}: {}", groups[g].set.name(), saves::letters(groups[g].slots[s].number));
+        let called = |(g, s): Place| format!("{}: {}", groups[g].name, saves::letters(groups[g].slots[s].number));
         let names: Vec<String> = places.iter().map(|p| saves::letters(groups[p.0].slots[p.1].number)).collect();
         // The empty one that is next
         let source = places.iter().position(|p| *p == from).unwrap_or(0);
@@ -346,12 +346,12 @@ impl Qt {
             at = n;
             let Some((group, state, _)) = all.get(n) else { continue };
             let items = [t!("Launch and Load"), t!("Delete...")].map(|name| Item { name, picture: picture(state), aside: about_state(&shown.system, state), ..Default::default() }).into();
-            let page = Page { title: &group.set.name(), subtitle: &t!("Save State: {slot}", slot = names[n]), items, aside: true, ..Default::default() };
+            let page = Page { title: &group.name, subtitle: &t!("Save State: {slot}", slot = names[n]), items, aside: true, ..Default::default() };
             let done = match self.choose_line(&page, 0) {
                 Some(0) => self.launch_saved(shown, &group.set, state.slot, Some(&state.file)),
                 Some(_) => {
                     let about = format!("{}, {}\n{}", core_name(&shown.system, &state.core), saves::date(state.time), t!("This cannot be undone."));
-                    if self.agrees(t!("Delete save state?"), &format!("{}: {}", group.set.name(), names[n]), &about, t!("Delete")) {
+                    if self.agrees(t!("Delete save state?"), &format!("{}: {}", group.name, names[n]), &about, t!("Delete")) {
                         saves::delete_state(&state.file).map(|()| Done::Nothing)
                     } else {
                         Ok(Done::Nothing)

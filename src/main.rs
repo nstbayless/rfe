@@ -52,7 +52,6 @@ mod partial;
 mod patches;
 mod plaza;
 mod qt;
-#[cfg(any(target_os = "android", test))]
 mod releases;
 mod remote;
 mod romanize;
@@ -85,6 +84,7 @@ const USAGE: &str = mark!("usage: rfe [--qt | --big-picture] [ROM | URL]
        rfe --mappings
        rfe --scan
        rfe --update-databases
+       rfe --version
 
 Runs a game with a libretro core. The system is detected from the file. Missing cores can be
 downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
@@ -96,6 +96,7 @@ downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.
   --mappings          print all gamepad mappings in the format of mappings.json
   --scan              look through the games folders without opening a window
   --update-databases  download the latest game databases
+  --version           print the version
 
 Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding
 Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also
@@ -157,6 +158,10 @@ fn start(args: Vec<OsString>) -> ExitCode {
         println!("{}", text::of(USAGE));
         return ExitCode::SUCCESS;
     }
+    if args.get(1).is_some_and(|a| a == "--version") {
+        println!("rfe {}", releases::VERSION);
+        return ExitCode::SUCCESS;
+    }
     if args.get(1).is_some_and(|a| a == "--update-databases") {
         let result = cores::Dirs::from_env().and_then(|dirs| databases::update(&dirs, &mut |m| eprintln!("{m}")));
         return match result {
@@ -201,6 +206,8 @@ fn start(args: Vec<OsString>) -> ExitCode {
             }
         };
     }
+    #[cfg(not(target_os = "android"))]
+    let as_started = args.clone();
     let args = match parse(args.into_iter().skip(1)) {
         Ok(args) => args,
         Err(e) => {
@@ -208,6 +215,8 @@ fn start(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(not(target_os = "android"))]
+    releases::apply(&as_started);
     let big_picture = args.big_picture.unwrap_or_else(|| ui::steam_big_picture(|name| std::env::var(name).ok()));
     cover::find_menu();
     library::begin();
@@ -278,6 +287,8 @@ fn be_gamepad(of: &str) -> Result<(), String> {
 /// Another process of rfe, for what comes next
 fn command(big_picture: bool, next: Next) -> std::io::Result<std::process::Command> {
     let mut command = std::process::Command::new(cores::program()?);
+    #[cfg(not(target_os = "android"))]
+    command.env(releases::STARTED, "1");
     command.env_remove(HOW).arg(if big_picture { "--big-picture" } else { "--qt" }).env_remove(FROM_HOME).env_remove(PROBLEM).env_remove(STATE);
     command.env(qt::PRIMARY, qt::LAST_USED.lock().unwrap_or_else(|e| e.into_inner()).as_str());
     for (name, set) in [(library::SCANNING, library::is_unfinished()), (library::SCANNED, library::FINISHED.load(std::sync::atomic::Ordering::Relaxed))] {
@@ -401,6 +412,8 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     let dirs = cores::Dirs::from_env()?;
     dirs.create().map_err(|e| t!("cannot create data folders: {e}", e))?;
     crash::watch(&dirs.cache);
+    #[cfg(not(target_os = "android"))]
+    releases::begin(&dirs);
     let from_home = std::env::var_os(FROM_HOME).is_some();
     let Some(rom) = rom else {
         return at_home(big_picture, &dirs);

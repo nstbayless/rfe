@@ -1065,7 +1065,7 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
     if let Some(sign) = &page.sign {
         let picture = sign.picture().map(|p| format!(r#"<img src="{p}">"#)).unwrap_or_default();
         let url = sign.url.as_ref().map(|u| format!("<div>{}</div>", escape(u))).unwrap_or_default();
-        out += &format!(r#"<div class="sign{}">{picture}{url}<div class="what">{}</div></div>"#, if sign.qr.is_some() && sign.url.is_some() { " both" } else { "" }, t!("Gamepad via web browser"));
+        out += &format!(r#"<div class="sign{}">{url}{picture}<div class="what">{}</div></div>"#, if sign.qr.is_some() && sign.url.is_some() { " both" } else { "" }, t!("Gamepad via web browser"));
     }
     if let Some(waiting) = &page.waiting {
         large += &format!(r#"<div class="waiting"><span class="mako-window">{}</span></div>"#, escape(waiting));

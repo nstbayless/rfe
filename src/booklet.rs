@@ -30,6 +30,8 @@ const MOST: u32 = 4096;
 const HIGHEST: f32 = 16384.0;
 /// So many pages on both sides are kept.
 const NEAR: usize = 7;
+/// Over this much of a page's way, what is below it and will not be seen any more goes.
+const SHRINKING: f32 = 0.3;
 const PAPER: [u8; 3] = [240, 238, 232];
 
 /// Where one was, zoomed, in the pages (and in both that are open): from the left and the middle, in page heights
@@ -585,6 +587,15 @@ impl Booklet {
         }
     }
 
+    /// How wide the pages below one that is turned are, `part` of its way. What the next page there does not cover shrinks
+    /// towards the spine over the last of the way, instead of being gone at once. Way back, it grows. It slows down at
+    /// the end by itself, as the page does.
+    fn below(&self, turn: &Turn, part: f32) -> (f32, f32) {
+        let ((early, front), (back, late)) = (self.widths(turn.before), self.widths(turn.after));
+        let width = |now: f32, then: f32, left: f32| then.min(now) + (now - then).max(0.0) * ((left - 0.01) / (SHRINKING - 0.01)).clamp(0.0, 1.0);
+        (width(early, back, 1.0 - part), width(late, front, part))
+    }
+
     fn sheet(&self, page: Option<usize>) -> Option<Sheet<'_>> {
         let page = page?;
         let image = self.exact.get(&page).or(self.usual.get(&page)).map(|i| &i.1);
@@ -596,8 +607,12 @@ impl Booklet {
         let (width, height) = (self.size.0 as usize, self.size.1 as usize);
         let Some(camera) = self.camera.filter(|_| desk.len() == width * height * 4 && out.len() == desk.len()) else { return };
         let now = self.spreads[self.at];
+        let page = self.page();
+        let pairs = self.spreads.iter().any(|s| s.is_pair());
+        let stack = |pages: usize| if pairs { (pages as f32 * 0.0003).min(0.015) } else { 0.0 };
+        let mut stacks = (stack(page), stack(self.sizes.len() - 1 - page));
         let (early, late, leaf) = match &self.turn {
-            None => (now.early, now.late, None),
+            None => (self.sheet(now.early), self.sheet(now.late), None),
             Some(t) => {
                 let part = (t.corner + t.rest) / 2.0;
                 let (front, back) = (self.sheet(t.before.late), self.sheet(t.after.early));
@@ -605,15 +620,22 @@ impl Booklet {
                 let wide = b.map_or(a, |b| a + (b - a) * part);
                 // With nothing on its back it has nowhere to lie.
                 let solid = if back.is_some() { 1.0 } else { 1.0 - ((part - 0.5) / 0.4).clamp(0.0, 1.0) };
-                (t.before.early, t.after.late, Some(Leaf { front, back, wide, part, corner: t.corner, rest: t.rest, solid }))
+                let below = self.below(t, part);
+                // With no page left there, there is no edge of a pile either.
+                let shrunk = |page: Option<usize>, wide: f32, next: Option<usize>, stack: &mut f32| {
+                    let sheet = self.sheet(page)?;
+                    if next.is_none() {
+                        *stack *= wide / sheet.wide;
+                    }
+                    Some(Sheet { wide, ..sheet }).filter(|s| s.wide * camera.scale >= 0.5)
+                };
+                let early = shrunk(t.before.early, below.0, t.after.early, &mut stacks.0);
+                let late = shrunk(t.after.late, below.1, t.before.late, &mut stacks.1);
+                (early, late, Some(Leaf { front, back, wide, part, corner: t.corner, rest: t.rest, solid }))
             }
         };
-        let pairs = self.spreads.iter().any(|s| s.is_pair());
-        let stack = |pages: usize| if pairs { (pages as f32 * 0.0003).min(0.015) } else { 0.0 };
-        let page = self.page();
         let view = View {
-            width, height, camera, mirrored: self.mirrored, early: self.sheet(early), late: self.sheet(late), leaf, pairs,
-            stacks: (stack(page), stack(self.sizes.len() - 1 - page)),
+            width, height, camera, mirrored: self.mirrored, early, late, leaf, pairs, stacks,
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
         let rows = height.div_ceil(threads);
@@ -1080,6 +1102,22 @@ mod tests {
             }
             assert!((30..80).contains(&steps), "{steps}");
         }
+    }
+
+    #[test]
+    fn pages_that_go() {
+        let mut b = Booklet::with(vec![UPRIGHT, UPRIGHT, WIDE, UPRIGHT, UPRIGHT], None, false, Work::default(), channel().1);
+        b.go_on((1280, 800));
+        // (0, 1), (2, 0), (0, 3), (4, 5): an early page that has nothing after it goes, bit by bit.
+        let turn = |before: usize, forward| Turn::new(b.spreads[before], b.spreads[before + 1], forward);
+        let early: Vec<f32> = [0.0, 0.7, 0.8, 0.9, 1.0].iter().map(|p| b.below(&turn(1, true), *p).0).collect();
+        assert!(early[0] == 0.75 && (early[1] - 0.75).abs() < 1e-3 && early[1] > early[2] && early[2] > early[3] && early[4] == 0.0, "{early:?}");
+        // A late one that is wider than what covers it, too
+        let wide = Turn::new(Spread { early: None, late: Some(1) }, Spread { early: Some(1), late: Some(2) }, false);
+        assert_eq!([0.0, 0.5, 1.0].map(|p| b.below(&wide, p).1), [0.75, 1.5, 1.5]);
+        // The same size: nothing changes.
+        let same = Turn::new(Spread { early: Some(0), late: Some(1) }, Spread { early: Some(3), late: Some(4) }, true);
+        assert!([0.0, 0.2, 0.9, 1.0].iter().all(|p| b.below(&same, *p) == (0.75, 0.75)));
     }
 
     #[test]

@@ -168,6 +168,11 @@ impl Layout {
         }
     }
 
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn all() -> impl Iterator<Item = Layout> {
+        LAYOUTS.iter().map(|l| l.0)
+    }
+
     pub fn next(self, up: bool) -> Layout {
         LAYOUTS[(self as usize + if up { 1 } else { LAYOUTS.len() - 1 }) % LAYOUTS.len()].0
     }
@@ -208,6 +213,11 @@ static RATIOS: LazyLock<Vec<Ratio>> = LazyLock::new(|| {
 });
 
 impl Ratio {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn all() -> impl Iterator<Item = Ratio> {
+        RATIOS.iter().copied()
+    }
+
     fn value(self) -> f32 {
         self.0 as f32 / self.1 as f32
     }

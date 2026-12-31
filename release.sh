@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes a release of the Android app, which the rfe on people's devices then offers to install.
+# Makes a release: the Android app, and the program for a PC with Linux. The rfe that people have then finds it.
 # Usage: ./release.sh [--publish] VERSION NOTES
 #   VERSION    such as 0.2.0; written to Cargo.toml and committed if it is another one there
 #   NOTES      a file that says what is new, as plain text: the users see it
@@ -41,18 +41,21 @@ if [ "$old" != "$version" ]; then
 fi
 
 android/build.sh
+cargo build --release
 out=target/release-$version
 rm -rf "$out"
 mkdir -p "$out"
 cp android/out/rfe.apk "$out/rfe-$version.apk"
+strip -o "$out/rfe-$version-linux-x86_64" target/release/rfe
 python3 - "$out" "$version" "$notes" "$keys/rfe-update.pem" <<'END'
 import hashlib, json, subprocess, sys
 out, version, notes, key = sys.argv[1:]
-name = f"rfe-{version}.apk"
-app = open(f"{out}/{name}", "rb").read()
+def file(name):
+    data = open(f"{out}/{name}", "rb").read()
+    return {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 signed = json.dumps({
     "version": version, "notes": open(notes, encoding="utf-8").read().strip(),
-    "files": {"android": {"name": name, "size": len(app), "sha256": hashlib.sha256(app).hexdigest()}},
+    "files": {"android": file(f"rfe-{version}.apk"), "linux-x86_64": file(f"rfe-{version}-linux-x86_64")},
 }, ensure_ascii=False)
 signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=signed.encode(), stdout=subprocess.PIPE, check=True).stdout
 json.dump({"signed": signed, "signature": signature.hex()}, open(f"{out}/update.json", "w", encoding="utf-8"), ensure_ascii=False)
@@ -69,4 +72,4 @@ git push --quiet origin main
 [ "$(git rev-parse -q --verify "v$version")" = "$(git rev-parse HEAD)" ] || git tag "v$version"
 git push --quiet origin "v$version"
 # They are only seen once all files are there.
-gh release create "v$version" --repo $repo --title "ReallyFriendlyEmulator $version" --notes-file "$notes" --latest "$out/rfe-$version.apk" "$out/update.json"
+gh release create "v$version" --repo $repo --title "ReallyFriendlyEmulator $version" --notes-file "$notes" --latest "$out/rfe-$version.apk" "$out/rfe-$version-linux-x86_64" "$out/update.json"

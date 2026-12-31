@@ -22,6 +22,8 @@ pub(super) enum Group {
     Cache,
     Netplay,
     Interface,
+    Emulation,
+    DualScreen,
     Colours,
     Sounds,
     /// What opens the suspend menu
@@ -33,7 +35,6 @@ pub(super) enum Group {
     Service(usize),
     Web,
     /// Newer versions of rfe
-    #[cfg(target_os = "android")]
     Updates,
 }
 
@@ -57,6 +58,8 @@ impl Group {
             Group::Cache => t!("Server cache"),
             Group::Netplay => t!("Netplay"),
             Group::Interface => t!("User Interface"),
+            Group::Emulation => t!("Emulation"),
+            Group::DualScreen => t!("Dual Screen"),
             Group::Colours => t!("Colours"),
             Group::Sounds => t!("Sounds"),
             Group::Pause => t!("Suspend Menu"),
@@ -64,7 +67,6 @@ impl Group {
             Group::Integrations => t!("Integrations"),
             Group::Service(i) => keys()[i].1,
             Group::Web => t!("HTTP Gamepad"),
-            #[cfg(target_os = "android")]
             Group::Updates => t!("Updates"),
         }
     }
@@ -73,6 +75,7 @@ impl Group {
     fn parent(self) -> Group {
         match self {
             Group::Cache => Group::Library,
+            Group::DualScreen => Group::Emulation,
             Group::Colours | Group::Sounds | Group::Pause => Group::Interface,
             Group::RetroAchievements | Group::Service(_) => Group::Integrations,
             _ => Group::Main,
@@ -93,6 +96,8 @@ enum Setting {
     ShowFps,
     MaskPopping,
     DeadZone,
+    /// A number in `dual_lines`
+    Dual(usize),
     /// How much room copies of games from servers may take
     Cache,
     Reserve,
@@ -118,9 +123,10 @@ enum Setting {
     #[cfg(target_os = "android")]
     Orientation,
     #[cfg(target_os = "android")]
+    InstallUpdates,
     CheckUpdates,
-    #[cfg(target_os = "android")]
     LookForUpdate,
+    DiscardUpdate,
     Exit,
 }
 
@@ -143,7 +149,7 @@ pub(super) fn web_line(now: &webpad::Config, what: Web) -> (&'static str, String
         Web::Host => (t!("Hostname"), now.shown_host(), ""),
         Web::Display => (t!("Connection display"), now.display.name().into(), t!("In the gamepad setup")),
         Web::Scale => (t!("Stream scale"), webpad::scale_name(now.scale), t!("Size of the game's picture on the page, compared to the core's")),
-        Web::Rate => (t!("Stream frame rate"), now.rate.name(), t!("How many of the game's frames are sent, or how often one is")),
+        Web::Rate => (t!("Stream frame rate"), now.rate.name(), t!("How many of the game's frames are skipped")),
     }
 }
 
@@ -522,7 +528,7 @@ impl Qt {
         let mut fetched = String::new();
         let mut waiting = 0;
         #[cfg(target_os = "android")]
-        let mut updates = super::releases::Watch::new(dirs);
+        let mut updates = super::releases::Watch::new(dirs, &self.settings);
         let chosen = loop {
             let model = self.primary();
             let folders = !self.settings.folders().is_empty();
@@ -566,7 +572,12 @@ impl Qt {
                 library.problems().into_iter().for_each(|p| home.warn(p));
                 let seen = library.progress().filter(|_| self.settings.shows_scan());
                 // There is room for one of the two: a download goes before a scan.
+                let manual = crate::manuals::coming().into_iter().next();
                 let (status, part) = match self.fetching.as_slice() {
+                    [] if manual.is_some() => {
+                        let one = manual.as_ref().expect("checked just now");
+                        (t!("Downloading {title}: {part}%", title = shortened(&one.name, LONGEST_TITLE), part = format!("{:.0}", one.part() * 100.0)), Some(one.part()))
+                    }
                     [] => (seen.as_ref().map_or(String::new(), |p| p.text()), seen.map(|p| p.part)),
                     all => {
                         // One at a time: see `fetches`.
@@ -643,12 +654,20 @@ impl Qt {
             if std::mem::take(&mut in_lobby) || self.netplay.as_ref().is_some_and(|n| n.over.is_some()) {
                 result = Some(Outcome::Corner(Corner::Netplay));
             }
+            #[cfg(not(target_os = "android"))]
+            if let (Some(version), Some(home)) = (crate::releases::news(), &mut self.home) {
+                home.hint(t!("Version {version} was downloaded. It is installed the next time rfe starts.", version));
+            }
             #[cfg(target_os = "android")]
             {
                 let free = result.is_none() && self.netplay.is_none() && !self.home.as_ref().is_some_and(Home::is_on_page);
-                if let Some(release) = updates.news(dirs, &self.settings, free) {
+                if let Some(news) = updates.news(dirs, &self.settings, free) {
+                    use super::releases::News;
                     self.mode = Mode::Menu;
-                    let done = self.over_home(|qt| qt.offer_update(dirs, &release));
+                    let done = self.over_home(|qt| match news {
+                        News::Offer(release) => qt.offer_update(dirs, &release),
+                        News::Install(app) => qt.install_update(app, t!("Installing an update. rfe closes: open it again afterwards")),
+                    });
                     self.mode = Mode::Home;
                     self.forget_presses();
                     if self.closing {
@@ -994,11 +1013,11 @@ impl Qt {
         match group {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
+                open(Group::Emulation, t!("Dual screen, FPS, stick deadzone")),
                 open(Group::Interface, t!("Colours, sounds, suspend menu")),
                 open(Group::Netplay, t!("Username, colour, stress test")),
                 open(Group::Web, if cfg!(target_os = "android") { t!("Not supported on Android") } else { t!("Play with a phone's browser as the gamepad") }),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
-                #[cfg(target_os = "android")]
                 open(Group::Updates, &t!("Version {version}", version = crate::releases::VERSION)),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
@@ -1016,9 +1035,7 @@ impl Qt {
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
-                line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 line(Setting::MaskPopping, t!("Mask audio popping"), on_off(self.settings.masks_popping()), t!("Slows the sound slightly when a game lags")),
-                line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
                 #[cfg(target_os = "android")]
                 line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
                     Ok("landscape") => t!("Landscape"),
@@ -1026,11 +1043,23 @@ impl Qt {
                     _ => t!("Automatic"),
                 }.into(), t!("For the menus and all games")),
             ],
-            #[cfg(target_os = "android")]
-            Group::Updates => vec![
-                line(Setting::CheckUpdates, t!("Check for updates"), on_off(self.settings.checks_updates()), t!("Once a day, on startup")),
-                line(Setting::LookForUpdate, t!("Check now"), String::new(), &t!("Version {version}", version = crate::releases::VERSION)),
+            Group::Emulation => vec![
+                open(Group::DualScreen, t!("Where the console's screens are shown")),
+                line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
+                line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
             ],
+            Group::DualScreen => super::pause::dual_lines(self.settings.dual_screen()).into_iter().enumerate().map(|(i, l)| line(Setting::Dual(i), &l.name, l.value, &l.note)).collect(),
+            Group::Updates => vec![
+                #[cfg(target_os = "android")]
+                line(Setting::CheckUpdates, t!("Check on startup"), on_off(self.settings.checks_updates()), t!("Asks before anything is installed, unless that is automatic")),
+                #[cfg(target_os = "android")]
+                line(Setting::InstallUpdates, t!("Install automatically"), on_off(self.settings.installs_updates()), t!("Downloads updates and installs them on the next startup. Android may ask first")),
+                #[cfg(not(target_os = "android"))]
+                line(Setting::CheckUpdates, t!("Check on startup"), on_off(self.settings.checks_updates()), &crate::releases::may_replace().err().unwrap_or_else(|| t!("Downloads updates and installs them on the next startup").into())),
+                line(Setting::LookForUpdate, t!("Check now"), String::new(), &t!("Version {version}", version = crate::releases::VERSION)),
+            ].into_iter().chain(disk::state().and_then(|(dirs, _)| crate::releases::waiting(&dirs)).map(|version| {
+                line(Setting::DiscardUpdate, &t!("Discard version {version}", version), String::new(), t!("Deletes the download. A later check can find it again"))
+            })).collect(),
             Group::Cache => {
                 let (reserve, small) = self.settings.small_games();
                 let sizes = self.home.as_ref().map(Home::cached_sizes).unwrap_or_default();
@@ -1100,6 +1129,17 @@ impl Qt {
         }
     }
 
+    /// "Check now": what is newer is downloaded for the next start.
+    #[cfg(not(target_os = "android"))]
+    fn look_for_update(&mut self, dirs: &Dirs) -> Result<(), String> {
+        let progress = std::sync::Arc::<crate::cores::Progress>::default();
+        let (dirs, of) = (dirs.clone(), progress.clone());
+        if let Some(text) = self.wait(t!("Checking for updates"), &progress, move || crate::releases::fetch_and_say(&dirs, &of)).transpose()? {
+            self.pick(t!("Updates"), &text, "", &[(t!("OK").to_string(), String::new())]);
+        }
+        Ok(())
+    }
+
     /// Is the HTTP gamepad found where others are told that it is?
     fn web_works(&self) -> Option<bool> {
         let now = self.settings.web();
@@ -1154,7 +1194,9 @@ impl Qt {
                 crate::android::orientation(Some(all[(now + if up == Some(false) { all.len() - 1 } else { 1 }) % all.len()])).map(drop)
             }
             #[cfg(target_os = "android")]
+            Setting::InstallUpdates => settings.set_installs_updates(!settings.installs_updates()),
             Setting::CheckUpdates => settings.set_checks_updates(!settings.checks_updates()),
+            Setting::Dual(line) => self.turn_dual(line, up),
             Setting::Boxes => settings.set_boxes(!settings.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(!settings.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
@@ -1229,8 +1271,7 @@ impl Qt {
     /// Can Alt set it back to what is usual?
     fn resets(setting: Setting) -> bool {
         match setting {
-            #[cfg(target_os = "android")]
-            Setting::LookForUpdate => false,
+            Setting::LookForUpdate | Setting::DiscardUpdate => false,
             Setting::RetroAchievements(what) => what.turns(),
             Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Stress | Setting::Dns | Setting::Exit => false,
             _ => true,
@@ -1249,9 +1290,10 @@ impl Qt {
             #[cfg(target_os = "android")]
             Setting::Orientation => crate::android::orientation(Some("")).map(drop),
             #[cfg(target_os = "android")]
-            Setting::CheckUpdates => settings.set_checks_updates(true),
-            #[cfg(target_os = "android")]
-            Setting::LookForUpdate => Ok(()),
+            Setting::InstallUpdates => settings.set_installs_updates(usual.installs_updates()),
+            Setting::CheckUpdates => settings.set_checks_updates(usual.checks_updates()),
+            Setting::Dual(line) => self.reset_dual(line),
+            Setting::LookForUpdate | Setting::DiscardUpdate => Ok(()),
             Setting::Boxes => settings.set_boxes(usual.boxes()),
             Setting::ScanAtStart => settings.set_scans_at_start(usual.scans_at_start()),
             Setting::ShowScan => settings.set_shows_scan(usual.shows_scan()),
@@ -1333,12 +1375,13 @@ impl Qt {
             Shown::List(group) => {
                 subtitle = match group {
                     Group::Cache => t!("Library: server cache"),
+                    Group::DualScreen => t!("Emulation: dual screen"),
                     Group::Colours => t!("User Interface: colours"),
                     Group::Sounds => t!("User Interface: sounds"),
                     Group::Pause => t!("User Interface: suspend menu"),
                     group => group.name(),
                 };
-                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android"));
+                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android") || l.setting == Setting::Dual(1) && !self.settings.dual_screen().layout.has_ratio());
                 resets = list.iter().map(|l| Qt::resets(l.setting)).collect();
                 works = list.iter().map(|l| (l.works, matches!(l.setting, Setting::Web(Web::Port | Web::Host)))).collect();
                 if *group == Group::Web {
@@ -1353,7 +1396,7 @@ impl Qt {
             }
             Shown::Hosts => {
                 subtitle = t!("HTTP Gamepad: hostname");
-                lines.push((t!("Enter manually...").into(), String::new(), if let Hostname::Typed(host) = self.settings.web().host { host } else { t!("A name or an address").into() }));
+                lines.push((t!("Enter manually...").into(), String::new(), if let Hostname::Typed(host) = self.settings.web().host { host } else { t!("A hostname or IP address").into() }));
                 lines.extend(webpad::hosts().into_iter().map(|(_, name, note)| (name, String::new(), note)));
             }
             Shown::Folders => {
@@ -1667,7 +1710,13 @@ impl Qt {
                             }
                             Shown::List(group)
                         }
-                        #[cfg(target_os = "android")]
+                        Setting::DiscardUpdate => {
+                            if let (None, Some((dirs, _))) = (up, disk::state()) {
+                                crate::releases::discard(&dirs);
+                                line = line.saturating_sub(1);
+                            }
+                            Shown::List(group)
+                        }
                         Setting::LookForUpdate => {
                             if let (None, Some((dirs, _))) = (up, disk::state()) {
                                 problem = self.look_for_update(&dirs).err().unwrap_or_default();

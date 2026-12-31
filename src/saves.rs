@@ -65,6 +65,8 @@ pub struct Saved {
 #[derive(Clone, Debug)]
 pub struct Group {
     pub set: Set,
+    /// "Save Slots", if there is nothing with patches to tell it from
+    pub name: String,
     /// It is what is played now.
     pub enabled: bool,
     /// Those in use, and the first that is not
@@ -307,12 +309,14 @@ pub fn groups(dirs: &Dirs, system: &str, rom: &Path, enabled: Option<&Set>) -> V
             all.push(set);
         }
     }
+    let alone = all.len() == 1;
     let mut all: Vec<Group> = all.into_iter().map(|set| {
         let (launch, slots) = arranged(chosen(dirs, &game, set.crc), &used(&data, set.crc));
         let states = states.iter().filter(|s| s.0 == set.crc).map(|s| s.1.clone()).collect();
-        Group { enabled: enabled.is_some_and(|e| e.crc == set.crc), slots, launch, states, set }
+        let name = if alone { t!("Save Slots").into() } else { set.name() };
+        Group { name, enabled: enabled.is_some_and(|e| e.crc == set.crc), slots, launch, states, set }
     }).collect();
-    all.sort_by_cached_key(|g| (g.set.crc.is_some(), !g.enabled, g.set.name().to_lowercase(), g.set.crc));
+    all.sort_by_cached_key(|g| (g.set.crc.is_some(), !g.enabled, g.name.to_lowercase(), g.set.crc));
     all
 }
 
@@ -461,9 +465,10 @@ mod tests {
         record(&dirs, &game, &made).unwrap();
         let shown = |now: Option<&Set>| groups(&dirs, "snes", &rom, now).iter().map(|g| {
             let slots: String = g.slots.iter().map(|s| letters(s.number) + if s.written.is_some() { "+" } else { "" } + if s.number == g.launch { "!" } else { "" }).collect();
-            format!("{}{} {slots} {}", g.set.name(), if g.enabled { "*" } else { "" }, g.states.len())
+            format!("{}{} {slots} {}", g.name, if g.enabled { "*" } else { "" }, g.states.len())
         }).collect::<Vec<_>>().join(", ");
         assert_eq!(shown(Some(&both)), "Unpatched A! 0, a + b* A! 0, b A! 0");
+        assert_eq!(groups(&dirs, "snes", &root.join("roms/H.sfc"), None).iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Save Slots"]);
         assert_eq!(count(&dirs, &rom), (0, 0));
         // The names; those of other games, and of what is not known
         write(dirs.saves.join("G (USA).srm"), b"old").unwrap();

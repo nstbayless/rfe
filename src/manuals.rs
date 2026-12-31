@@ -6,7 +6,8 @@ use crate::remote::{Address, Failure, Server};
 use gamechecker::readers;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// It can take half a minute to answer.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
@@ -181,6 +182,13 @@ fn regions(release: &str) -> Vec<&'static str> {
     all
 }
 
+impl Offer {
+    /// Tells it from the others that a game has. Not the link: the key is in it.
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.region, self.sha1)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     pub region: String,
@@ -324,6 +332,88 @@ fn ask(what: &str, key: &str, query: &[(&str, String)]) -> Result<Option<Value>,
     serde_json::from_slice(&answer).map(Some).map_err(|_| t!("ScreenScraper: invalid response").into())
 }
 
+/// One that is downloaded. It goes on in the background if the user does not want to wait, for as long as this process runs.
+pub struct Coming {
+    pub name: String,
+    pub rom: PathBuf,
+    /// Tells it from others
+    id: String,
+    pub progress: Progress,
+    /// The user waits for it.
+    pub watched: AtomicBool,
+    end: Mutex<Option<Result<(), String>>>,
+}
+
+static COMING: Mutex<Vec<Arc<Coming>>> = Mutex::new(Vec::new());
+
+fn all_coming() -> MutexGuard<'static, Vec<Arc<Coming>>> {
+    COMING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// That one if it is coming already. The user waits for it from now on.
+pub fn rejoin(rom: &Path, id: &str) -> Option<Arc<Coming>> {
+    let found = all_coming().iter().find(|c| c.rom == rom && c.id == id && !c.progress.cancel.load(Relaxed)).cloned();
+    found.inspect(|c| c.watched.store(true, Relaxed))
+}
+
+pub fn start(rom: &Path, id: &str, name: &str, job: impl FnOnce(&Progress) -> Result<(), String> + Send + 'static) -> Arc<Coming> {
+    let coming = Arc::new(Coming { name: name.into(), rom: rom.into(), id: id.into(), progress: Progress::default(), watched: true.into(), end: Mutex::new(None) });
+    all_coming().push(coming.clone());
+    let its = coming.clone();
+    std::thread::spawn(move || {
+        // Whoever waits must hear of the end, whatever it is.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&its.progress))).unwrap_or_else(|_| Err(t!("download failed").into()));
+        *its.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+    });
+    coming
+}
+
+/// Those that are not over
+pub fn coming() -> Vec<Arc<Coming>> {
+    all_coming().iter().filter(|c| !c.is_over() && !c.progress.cancel.load(Relaxed)).cloned().collect()
+}
+
+/// Those in the background that are over since the last time, and how that went
+pub fn news() -> Vec<(String, Result<(), String>)> {
+    let mut news = Vec::new();
+    all_coming().retain(|c| {
+        if c.progress.cancel.load(Relaxed) {
+            return false;
+        }
+        if c.watched.load(Relaxed) {
+            return true;
+        }
+        let end = c.end.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let is_over = end.is_some();
+        news.extend(end.map(|e| (c.name.clone(), e)));
+        !is_over
+    });
+    news
+}
+
+impl Coming {
+    pub fn is_over(&self) -> bool {
+        self.end.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// For who has waited: how it went, once it is over
+    pub fn end(&self) -> Option<Result<(), String>> {
+        let end = self.end.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        all_coming().retain(|c| !std::ptr::eq(&**c, self));
+        Some(end)
+    }
+
+    pub fn cancel(&self) {
+        self.progress.cancel.store(true, Relaxed);
+        all_coming().retain(|c| !std::ptr::eq(&**c, self));
+    }
+
+    pub fn part(&self) -> f64 {
+        let (done, total) = (self.progress.done.load(Relaxed), self.progress.total.load(Relaxed));
+        if total > 0 { done as f64 / total as f64 } else { 0.0 }
+    }
+}
+
 /// The game with this ROM, then those with a similar name. `key`: the developer's id and password, with a colon between them
 pub fn search(key: &str, wanted: &Wanted, progress: &Progress) -> Result<Vec<Game>, String> {
     let system = system_id(&wanted.system, &wanted.rom).ok_or(t!("ScreenScraper: system not supported"))?.to_string();
@@ -358,6 +448,9 @@ pub fn download(manual: &Offer, dest: &Path, progress: &Progress) -> Result<(), 
     }
     let pdf = receive(agent().get(&manual.link).config().timeout_recv_response(Some(PATIENCE)).build().call().map_err(explain)?, progress, 1 << 30)?;
     check(&pdf, &manual.sha1)?;
+    if progress.cancel.load(Relaxed) {
+        return Err(t!("cancelled").into());
+    }
     store(dest, &pdf)
 }
 
@@ -377,6 +470,33 @@ fn check(pdf: &[u8], sha1: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_the_background() {
+        let rom = Path::new("/roms/in the background.sfc");
+        let wait = |c: &Coming| while !c.is_over() { std::thread::sleep(std::time::Duration::from_millis(1)) };
+        let ours = |n: Vec<(String, Result<(), String>)>| n.into_iter().filter(|n| n.0.starts_with("bg")).collect::<Vec<_>>();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let one = start(rom, "1", "bg one", move |_| gate.recv().map_err(|e| e.to_string()));
+        assert!(rejoin(rom, "1").is_some() && rejoin(rom, "2").is_none() && coming().iter().any(|c| c.name == "bg one"));
+        // Who waits for it hears of it, and nobody else.
+        go.send(()).unwrap();
+        wait(&one);
+        assert!(ours(news()).is_empty());
+        assert_eq!((one.end(), rejoin(rom, "1").is_none()), (Some(Ok(())), true));
+        // In the background it is news, once; also if it fails altogether.
+        let two = start(rom, "2", "bg two", |_| Err("no".into()));
+        two.watched.store(false, Relaxed);
+        wait(&two);
+        assert_eq!(ours(news()), [("bg two".to_string(), Err("no".to_string()))]);
+        assert!(ours(news()).is_empty());
+        // One that is cancelled is not spoken of.
+        let three = start(rom, "3", "bg three", |p| { while !p.cancel.load(Relaxed) { std::thread::yield_now() } Err("cancelled".into()) });
+        three.watched.store(false, Relaxed);
+        three.cancel();
+        wait(&three);
+        assert!(ours(news()).is_empty() && rejoin(rom, "3").is_none());
+    }
 
     #[test]
     fn choosing_a_manual() {

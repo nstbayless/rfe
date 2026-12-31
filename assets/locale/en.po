@@ -1633,7 +1633,7 @@ msgstr "download interrupted"
 msgid "not a remote game"
 msgstr "not a remote game"
 
-#: src/fetches.rs
+#: src/fetches.rs src/manuals.rs
 #, fuzzy
 msgid "download failed"
 msgstr "download failed"
@@ -1948,6 +1948,7 @@ msgid ""
 "       rfe --mappings\n"
 "       rfe --scan\n"
 "       rfe --update-databases\n"
+"       rfe --version\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
 "downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.\n"
@@ -1959,6 +1960,7 @@ msgid ""
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
+"  --version           print the version\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
 "Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also\n"
@@ -1982,6 +1984,7 @@ msgstr ""
 "       rfe --mappings\n"
 "       rfe --scan\n"
 "       rfe --update-databases\n"
+"       rfe --version\n"
 "\n"
 "Runs a game with a libretro core. The system is detected from the file. Missing cores can be\n"
 "downloaded. ROM is a local file, URL an sftp://, ftp:// or ftps:// address.\n"
@@ -1993,6 +1996,7 @@ msgstr ""
 "  --mappings          print all gamepad mappings in the format of mappings.json\n"
 "  --scan              look through the games folders without opening a window\n"
 "  --update-databases  download the latest game databases\n"
+"  --version           print the version\n"
 "\n"
 "Shortcuts: Ctrl+G gamepad setup, F11 fullscreen, Esc suspend menu (big picture). Holding\n"
 "Select+Start for 5 seconds, the Guide button (outside of Steam), or R4 and L4 together also\n"
@@ -3272,7 +3276,7 @@ msgstr "Settings..."
 msgid "Settings for this game only"
 msgstr "Settings for this game only"
 
-#: src/qt/game_page.rs src/qt/pause.rs
+#: src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs
 #, fuzzy
 msgid "Where the console's screens are shown"
 msgstr "Where the console's screens are shown"
@@ -3367,7 +3371,7 @@ msgstr "Not a remote game."
 msgid "Downloading {name} from {server}"
 msgstr "Downloading {name} from {server}"
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/manual.rs
 #, fuzzy
 msgid "download in background"
 msgstr "download in background"
@@ -3437,7 +3441,7 @@ msgstr "Download"
 msgid "Downloading {name}"
 msgstr "Downloading {name}"
 
-#: src/qt/game_page.rs src/qt/netplay.rs
+#: src/qt/game_page.rs src/qt/manual.rs src/qt/netplay.rs
 #, fuzzy
 msgid "Download failed: {e}"
 msgstr "Download failed: {e}"
@@ -3947,6 +3951,16 @@ msgstr "Server cache"
 msgid "User Interface"
 msgstr "User Interface"
 
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Emulation"
+msgstr "Emulation"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Dual Screen"
+msgstr "Dual Screen"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Colours"
@@ -3972,7 +3986,7 @@ msgstr "Integrations"
 msgid "HTTP Gamepad"
 msgstr "HTTP Gamepad"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Updates"
 msgstr "Updates"
@@ -4029,8 +4043,8 @@ msgstr "Stream frame rate"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "How many of the game's frames are sent, or how often one is"
-msgstr "How many of the game's frames are sent, or how often one is"
+msgid "How many of the game's frames are skipped"
+msgstr "How many of the game's frames are skipped"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4057,15 +4071,15 @@ msgstr "No games found."
 msgid "Netplay needs a game from a games folder."
 msgstr "Netplay needs a game from a games folder."
 
+#: src/qt/home.rs src/qt/manual.rs
+#, fuzzy
+msgid "Downloading {title}: {part}%"
+msgstr "Downloading {title}: {part}%"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Downloading: {part}%"
 msgstr "Downloading: {part}%"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "Downloading {title}: {part}%"
-msgstr "Downloading {title}: {part}%"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4086,6 +4100,16 @@ msgstr "Scanning for games…<br>View details in Settings &gt; Library &gt; Scan
 #, fuzzy
 msgid "No games found.<br>Press {button} for settings."
 msgstr "No games found.<br>Press {button} for settings."
+
+#: src/qt/home.rs src/releases.rs
+#, fuzzy
+msgid "Version {version} was downloaded. It is installed the next time rfe starts."
+msgstr "Version {version} was downloaded. It is installed the next time rfe starts."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Installing an update. rfe closes: open it again afterwards"
+msgstr "Installing an update. rfe closes: open it again afterwards"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4129,6 +4153,11 @@ msgstr "Games folders, box art, scanning and the server cache"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "Dual screen, FPS, stick deadzone"
+msgstr "Dual screen, FPS, stick deadzone"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Colours, sounds, suspend menu"
 msgstr "Colours, sounds, suspend menu"
 
@@ -4147,7 +4176,7 @@ msgstr "Not supported on Android"
 msgid "Play with a phone's browser as the gamepad"
 msgstr "Play with a phone's browser as the gamepad"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Version {version}"
 msgstr "Version {version}"
@@ -4267,16 +4296,6 @@ msgstr "Volume of each sound"
 msgid "In-game suspend options"
 msgstr "In-game suspend options"
 
-#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
-#, fuzzy
-msgid "Show FPS"
-msgstr "Show FPS"
-
-#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
-#, fuzzy
-msgid "Frames per second during play"
-msgstr "Frames per second during play"
-
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Mask audio popping"
@@ -4286,16 +4305,6 @@ msgstr "Mask audio popping"
 #, fuzzy
 msgid "Slows the sound slightly when a game lags"
 msgstr "Slows the sound slightly when a game lags"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "Stick deadzone for buttons"
-msgstr "Stick deadzone for buttons"
-
-#: src/qt/home.rs
-#, fuzzy
-msgid "How far a stick is pushed to press a button, such as a C button"
-msgstr "How far a stick is pushed to press a button, such as a C button"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4317,20 +4326,65 @@ msgstr "Portrait"
 msgid "For the menus and all games"
 msgstr "For the menus and all games"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
 #, fuzzy
-msgid "Check for updates"
-msgstr "Check for updates"
+msgid "Show FPS"
+msgstr "Show FPS"
+
+#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "Frames per second during play"
+msgstr "Frames per second during play"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Once a day, on startup"
-msgstr "Once a day, on startup"
+msgid "Stick deadzone for buttons"
+msgstr "Stick deadzone for buttons"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "How far a stick is pushed to press a button, such as a C button"
+msgstr "How far a stick is pushed to press a button, such as a C button"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Check on startup"
+msgstr "Check on startup"
 
 #: src/qt/home.rs
+#, fuzzy
+msgid "Asks before anything is installed, unless that is automatic"
+msgstr "Asks before anything is installed, unless that is automatic"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Install automatically"
+msgstr "Install automatically"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Downloads updates and installs them on the next startup. Android may ask first"
+msgstr "Downloads updates and installs them on the next startup. Android may ask first"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Downloads updates and installs them on the next startup"
+msgstr "Downloads updates and installs them on the next startup"
+
+#: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "Check now"
 msgstr "Check now"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Discard version {version}"
+msgstr "Discard version {version}"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Deletes the download. A later check can find it again"
+msgstr "Deletes the download. A later check can find it again"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -4507,6 +4561,11 @@ msgstr "Suspend automatically when one (or all) gamepads disconnect"
 msgid "Achievements, account, series and badges"
 msgstr "Achievements, account, series and badges"
 
+#: src/qt/home.rs src/qt/releases.rs src/qt.cpp
+#, fuzzy
+msgid "Checking for updates"
+msgstr "Checking for updates"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "Folder name is not valid UTF-8."
@@ -4521,6 +4580,11 @@ msgstr "Waiting for Android"
 #, fuzzy
 msgid "Library: server cache"
 msgstr "Library: server cache"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Emulation: dual screen"
+msgstr "Emulation: dual screen"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4549,8 +4613,8 @@ msgstr "Enter manually..."
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "A name or an address"
-msgstr "A name or an address"
+msgid "A hostname or IP address"
+msgstr "A hostname or IP address"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4815,7 +4879,7 @@ msgstr "No data"
 msgid "Pause"
 msgstr "Pause"
 
-#: src/qt/inspect.rs
+#: src/qt/inspect.rs src/qt.cpp
 #, fuzzy
 msgid "Play"
 msgstr "Play"
@@ -4902,6 +4966,16 @@ msgstr "Exact match"
 #, fuzzy
 msgid "Similar name"
 msgstr "Similar name"
+
+#: src/qt/manual.rs src/qt/servers.rs
+#, fuzzy
+msgid "{done} of {total} MiB"
+msgstr "{done} of {total} MiB"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Manual downloaded"
+msgstr "Manual downloaded"
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -5541,7 +5615,7 @@ msgid_plural "{n} days ago"
 msgstr[0] "{n} day ago"
 msgstr[1] "{n} days ago"
 
-#: src/qt/pause.rs
+#: src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Size of the console's upper screen to its lower one"
 msgstr "Size of the console's upper screen to its lower one"
@@ -5726,12 +5800,7 @@ msgstr "Update available: {version}"
 msgid "Downloading update"
 msgstr "Downloading update"
 
-#: src/qt/releases.rs
-#, fuzzy
-msgid "Checking for updates"
-msgstr "Checking for updates"
-
-#: src/qt/releases.rs
+#: src/qt/releases.rs src/releases.rs
 #, fuzzy
 msgid "Version {version} is the newest."
 msgstr "Version {version} is the newest."
@@ -5914,11 +5983,6 @@ msgstr "No password"
 #, fuzzy
 msgid "From ~/.ssh/config"
 msgstr "From ~/.ssh/config"
-
-#: src/qt/servers.rs
-#, fuzzy
-msgid "{done} of {total} MiB"
-msgstr "{done} of {total} MiB"
 
 #: src/qt/servers.rs
 #, fuzzy
@@ -6695,6 +6759,21 @@ msgstr "Disk &Usage…"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Layout:"
+msgstr "Layout:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Size ratio:"
+msgstr "Size ratio:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Stick deadzone for buttons:"
+msgstr "Stick deadzone for buttons:"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Hold Select + Start:"
 msgstr "Hold Select + Start:"
 
@@ -7013,6 +7092,26 @@ msgstr "signature does not match"
 msgid "{name} was damaged on the way. Try again later."
 msgstr "{name} was damaged on the way. Try again later."
 
+#: src/releases.rs
+#, fuzzy
+msgid "There are no updates for this kind of computer."
+msgstr "There are no updates for this kind of computer."
+
+#: src/releases.rs
+#, fuzzy
+msgid "Not available: this rfe was built from source."
+msgstr "Not available: this rfe was built from source."
+
+#: src/releases.rs
+#, fuzzy
+msgid "Not available: rfe may not write to {folder}."
+msgstr "Not available: rfe may not write to {folder}."
+
+#: src/releases.rs
+#, fuzzy
+msgid "Version {version} does not run on this computer."
+msgstr "Version {version} does not run on this computer."
+
 #: src/remote.rs
 #, fuzzy
 msgid "The address must start with sftp://, ftps://, ftp:// or file://"
@@ -7127,6 +7226,11 @@ msgstr "host key changed: server reinstalled, or connection intercepted"
 #, fuzzy
 msgid "Unpatched"
 msgstr "Unpatched"
+
+#: src/saves.rs
+#, fuzzy
+msgid "Save Slots"
+msgstr "Save Slots"
 
 #: src/saves.rs
 #, fuzzy
@@ -7482,15 +7586,10 @@ msgstr "“{typed}” is not a valid port."
 
 #: src/webpad.rs
 #, fuzzy
-msgid "This device's address in the local network"
-msgstr "This device's address in the local network"
-
-#: src/webpad.rs
-#, fuzzy
 msgid "Follows network interface {name}"
 msgstr "Follows network interface {name}"
 
 #: src/webpad.rs
 #, fuzzy
-msgid "This device's name, for networks that know it, such as Tailscale's"
-msgstr "This device's name, for networks that know it, such as Tailscale's"
+msgid "This device's name"
+msgstr "This device's name"

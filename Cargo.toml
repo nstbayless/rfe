@@ -26,6 +26,8 @@ required-features = ["android"]
 gamechecker = { path = "gamechecker", default-features = false, features = ["download", "gamecube-wii-files"] }
 # To search for titles without their accents; gamechecker has it already.
 unicode-normalization = "0.1"
+# The signatures of releases of rfe (src/releases.rs), and libretro's of Android cores (src/coresig.rs)
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "wav", "aiff", "pcm", "adpcm", "ogg", "vorbis", "flac"] }
 encoding_rs = "0.8"
 # Big picture mode's menus. Blitz is young and its parts have to match, hence the exact versions.
@@ -95,13 +97,10 @@ ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 # Host keys shown as ssh shows them (SHA256:…)
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 jni = "0.21"
-# libretro's signatures of Android cores (src/coresig.rs)
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 
 [dev-dependencies]
 ssh2 = "0.9"
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 
 [build-dependencies]
 cc = "1"

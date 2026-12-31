@@ -56,6 +56,10 @@ extern "C" int rfe_hacks(const char *path, int *all);
 /* qt/achievements.rs */
 extern "C" char *rfe_options();
 extern "C" char *rfe_web_state();
+extern "C" void rfe_update_check();
+extern "C" char *rfe_update_state();
+extern "C" char *rfe_update_waiting();
+extern "C" void rfe_update_discard();
 extern "C" char *rfe_set_options(const char *json);
 extern "C" char *rfe_sign_in(const char *user, const char *password);
 extern "C" char *rfe_sign_out();
@@ -506,8 +510,8 @@ public:
         what->addWidget(help);
         what->addStretch();
         top->addLayout(what, 1);
-        web->addWidget(code, 0, Qt::AlignRight);
         web->addWidget(url, 0, Qt::AlignRight);
+        web->addWidget(code, 0, Qt::AlignRight);
         web->addWidget(via, 0, Qt::AlignRight);
         web->addStretch();
         top->addLayout(web);
@@ -1793,6 +1797,7 @@ public:
         where->addWidget(list);
         where->addLayout(side);
         auto *tabs = new QTabWidget;
+        tabs->setUsesScrollButtons(false); /* so that it is as wide as they are */
         auto tab = [&](const char *name) {
             auto *page = new QWidget;
             tabs->addTab(page, name);
@@ -1843,6 +1848,34 @@ public:
             form->addRow("", box);
             return box;
         };
+        form = tab(T("Emulation"));
+        auto *layout = new QComboBox, *ratio = new QComboBox;
+        for (const QJsonValue &one : before["layouts"].toArray()) {
+            layout->addItem(one[1].toString(), one[0].toString());
+            layout->setItemData(layout->count() - 1, one[2].toString(), Qt::ToolTipRole);
+        }
+        layout->setCurrentIndex(std::max(0, layout->findData(before["layout"].toString())));
+        for (const QJsonValue &one : before["ratios"].toArray())
+            ratio->addItem(one.toString());
+        ratio->setCurrentIndex(std::max(0, ratio->findText(before["ratio"].toString())));
+        ratio->setToolTip(T("Size of the console's upper screen to its lower one"));
+        auto fits = [layout, ratio, all = before["with ratio"].toArray()] {
+            ratio->setEnabled(all.contains(layout->currentData().toString()));
+            layout->setToolTip(layout->currentData(Qt::ToolTipRole).toString());
+        };
+        connect(layout, &QComboBox::currentIndexChanged, ratio, fits);
+        fits();
+        form->addRow(new QLabel("<b>" + QString(T("Dual Screen")) + "</b>"));
+        form->addRow(T("Layout:"), layout);
+        form->addRow(T("Size ratio:"), ratio);
+        form->addRow(new QLabel("<b>" + QString(T("Play")) + "</b>"));
+        auto *far = new QSpinBox;
+        far->setRange(5, 95);
+        far->setSingleStep(5);
+        far->setSuffix("%");
+        far->setValue(before["dead zone"].toInt());
+        far->setToolTip(T("How far a stick is pushed to press a button, such as a C button"));
+        form->addRow(T("Stick deadzone for buttons:"), far);
         auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
         auto *popping = check("popping", T("Mask audio popping"), T("Slows the sound slightly when a game lags"));
         form = tab(T("Suspend Menu"));
@@ -1921,7 +1954,7 @@ public:
         };
         auto *display = choice("display", "web displays", T("Connection display:"), T("In the gamepad setup"));
         auto *scale = choice("scale", "web scales", T("Stream scale:"), T("Size of the game's picture on the page, compared to the core's"));
-        auto *rate = choice("rate", "web rates", T("Stream frame rate:"), T("How many of the game's frames are sent, or how often one is"));
+        auto *rate = choice("rate", "web rates", T("Stream frame rate:"), T("How many of the game's frames are skipped"));
         auto webNow = [=] {
             return QJsonObject{{"on", webOn->isChecked()}, {"port", port->value()}, {"host", hostNow()}, {"display", display->currentData().toString()},
                                {"scale", scale->currentData().toInt()}, {"rate", rate->currentData().toString()}};
@@ -1987,10 +2020,54 @@ public:
         auto *plaza = secret("plaza key", T("API Key:"), T("API key from <a href=\"https://romhackplaza.org\">romhackplaza.org</a> &gt; Settings &gt; API Keys"));
         form->addRow(new QLabel("<b>ScreenScraper</b>"));
         auto *scraper = secret("scraper key", T("API Key:"), T("Developer ID and password from <a href=\"https://www.screenscraper.fr\">screenscraper.fr</a>. Format: id:password"));
+        int integrations = tabs->count() - 1;
+        form = tab(T("Updates"));
+        form->addRow(new QLabel(QString(T("Version {version}")).replace("{version}", before["version"].toString())));
+        auto *updates = check("check updates", T("Check on startup"), T("Downloads updates and installs them on the next startup"));
+        auto *lookNow = new QPushButton(T("Check now"));
+        auto *found = new QLabel(before["no updates"].toString());
+        found->setWordWrap(true);
+        lookNow->setEnabled(before["no updates"].isNull());
+        updates->setEnabled(before["no updates"].isNull());
+        auto *discard = new QPushButton;
+        discard->setToolTip(T("Deletes the download. A later check can find it again"));
+        auto seeWaiting = [discard] {
+            QString version = taken(rfe_update_waiting());
+            discard->setText(QString(T("Discard version {version}")).replace("{version}", version));
+            discard->setVisible(!version.isEmpty());
+        };
+        connect(discard, &QPushButton::clicked, &d, [=] {
+            rfe_update_discard();
+            found->clear();
+            seeWaiting();
+        });
+        auto *asked = new QTimer(&d);
+        connect(asked, &QTimer::timeout, &d, [=] {
+            if (QString text = taken(rfe_update_state()); !text.isEmpty()) {
+                asked->stop();
+                found->setText(text);
+                lookNow->setEnabled(true);
+                seeWaiting();
+            }
+        });
+        connect(lookNow, &QPushButton::clicked, &d, [=] {
+            lookNow->setEnabled(false);
+            found->setText(T("Checking for updates"));
+            taken(rfe_update_state()); /* of an earlier dialog */
+            rfe_update_check();
+            asked->start(200);
+        });
+        auto *looking = new QHBoxLayout;
+        looking->addWidget(lookNow);
+        looking->addWidget(discard);
+        seeWaiting();
+        looking->addStretch();
+        form->addRow("", looking);
+        form->addRow("", found);
         auto *whole = new QVBoxLayout(&d);
         whole->addWidget(tabs);
         if (toIntegrations)
-            tabs->setCurrentIndex(tabs->count() - 1);
+            tabs->setCurrentIndex(integrations);
         if (toIntegrations)
             QTimer::singleShot(0, plaza, [plaza] { plaza->setFocus(); });
         whole->addWidget(buttons);
@@ -2007,6 +2084,7 @@ public:
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
                             {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"popping", popping->isChecked()},
+                            {"check updates", updates->isChecked()}, {"layout", layout->currentData().toString()}, {"ratio", ratio->currentText()}, {"dead zone", far->value()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
                             {"web", webNow()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())

@@ -1,7 +1,9 @@
-//! Newer versions of rfe itself, for the Android app: release.sh puts them on GitHub, with a file that
-//! says what the newest is. That file is signed with a key that is not on GitHub, and has the SHA-256
-//! of the app: so who gets into the account there cannot give anybody another rfe.
-#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+//! Newer versions of rfe itself: release.sh puts them on GitHub, with a file that says what the newest is.
+//! That file is signed with a key that is not on GitHub, and has the SHA-256 of the program for each
+//! platform: so who gets into the account there cannot give anybody another rfe.
+//!
+//! On a PC one that is found is downloaded, and takes the place of the program when that is started next
+//! (`apply`). On Android the system installs it: src/qt/releases.rs.
 use crate::cores::{agent, receive, Dirs, Progress};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -13,7 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The newest release's, always; the files themselves are taken from the one that it names.
 const RELEASES: &str = "https://github.com/nstbayless/rfe-releases/releases";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// What this rfe is called in the file
+const PLATFORM: &str = if cfg!(target_os = "android") { "android" } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) { "linux-x86_64" } else { "" };
+/// Starts that follow each other this closely do not all look.
+const SOON: Duration = Duration::from_secs(60 * 60);
 /// More than what release.sh lets through
 const MOST: u64 = 1 << 16;
 
@@ -33,6 +38,14 @@ pub struct Release {
     name: String,
     size: u64,
     sha256: String,
+    /// All that the file said
+    file: Vec<u8>,
+}
+
+impl Release {
+    fn is(&self, data: &[u8]) -> bool {
+        data.len() as u64 == self.size && Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>() == self.sha256
+    }
 }
 
 /// 1.2.3, and nothing else
@@ -46,25 +59,32 @@ fn is_newer(version: &str, than: &str) -> bool {
 }
 
 /// What the file says: {"signed": "what is below, as text", "signature": "hex, of ECDSA P-256 over the text's SHA-256"}
-/// The text: {"version", "notes", "files": {"android": {"name", "size", "sha256"}}}
-fn read(key: &[u8; 65], file: &[u8]) -> Option<Release> {
+/// The text: {"version", "notes", "files": {"android": {"name", "size", "sha256"}, "linux-x86_64": ...}}
+/// `platform`: the one that is meant. If there is nothing for it, the name is empty.
+fn read(key: &[u8; 65], file: &[u8], platform: &str) -> Option<Release> {
     let outer: Value = serde_json::from_slice(file).ok()?;
     let (signed, signature) = (outer["signed"].as_str()?, outer["signature"].as_str()?);
     let bytes: Vec<u8> = (0..signature.len()).step_by(2).map(|i| u8::from_str_radix(signature.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
     VerifyingKey::from_sec1_bytes(key).ok()?.verify_prehash(&Sha256::digest(signed), &Signature::from_der(&bytes).ok()?).ok()?;
     let says: Value = serde_json::from_str(signed).ok()?;
-    let app = &says["files"]["android"];
+    let none = serde_json::json!({ "name": "", "size": 0, "sha256": "" });
+    let app = says["files"].get(platform).unwrap_or(&none);
     let text = |v: &Value| v.as_str().map(String::from);
-    let release = Release { version: text(&says["version"])?, notes: text(&says["notes"])?, name: text(&app["name"])?, size: app["size"].as_u64()?, sha256: text(&app["sha256"])? };
+    let release = Release { version: text(&says["version"])?, notes: text(&says["notes"])?, name: text(&app["name"])?, size: app["size"].as_u64()?, sha256: text(&app["sha256"])?, file: file.to_vec() };
     // These become part of an address.
     let is_plain = release.name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     (numbers(&release.version).is_some() && is_plain).then_some(release)
 }
 
-/// Where the releases are. For trying: `adb shell setprop debug.rfe.releases http://...`, whose files must be signed too.
+/// Where the releases are. For trying: $RFE_RELEASES, or `adb shell setprop debug.rfe.releases http://...`. What is there
+/// must be signed too.
 fn releases() -> String {
     #[cfg(target_os = "android")]
     if let Some(other) = crate::android::property("debug.rfe.releases") {
+        return other;
+    }
+    #[cfg(not(target_os = "android"))]
+    if let Ok(other) = std::env::var("RFE_RELEASES") {
         return other;
     }
     RELEASES.into()
@@ -83,8 +103,8 @@ fn look_at(key: &[u8; 65], releases: &str, version: &str) -> Result<Option<Relea
         result => result.map_err(|e| failed(e.to_string()))?,
     };
     let file = receive(response, &Progress::default(), MOST).map_err(failed)?;
-    let newest = read(key, &file).ok_or_else(|| failed(t!("signature does not match").into()))?;
-    Ok(is_newer(&newest.version, version).then_some(newest))
+    let newest = read(key, &file, PLATFORM).ok_or_else(|| failed(t!("signature does not match").into()))?;
+    Ok((is_newer(&newest.version, version) && !newest.name.is_empty()).then_some(newest))
 }
 
 fn folder(dirs: &Dirs) -> PathBuf {
@@ -98,19 +118,18 @@ pub fn download(dirs: &Dirs, release: &Release, progress: &Progress) -> Result<P
 
 fn download_from(releases: &str, dirs: &Dirs, release: &Release, progress: &Progress) -> Result<PathBuf, String> {
     let Release { version, name, .. } = release;
-    let is_it = |data: &[u8]| data.len() as u64 == release.size && Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>() == release.sha256;
     let (folder, file) = (folder(dirs), folder(dirs).join(name));
     // From before, when it was not installed after all
-    if std::fs::read(&file).is_ok_and(|data| is_it(&data)) {
+    if std::fs::read(&file).is_ok_and(|data| release.is(&data)) {
         return Ok(file);
     }
     clean(dirs);
     let response = agent().get(format!("{releases}/download/v{version}/{name}")).call().map_err(|e| format!("{name}: {e}"))?;
     let data = receive(response, progress, release.size + 1)?;
-    if !is_it(&data) {
+    if !release.is(&data) {
         return Err(t!("{name} was damaged on the way. Try again later.", name));
     }
-    std::fs::create_dir_all(&folder).and_then(|()| crate::cores::write_atomic(&file, &data)).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::create_dir_all(&folder).and_then(|()| crate::cores::write_atomic(&file, &data)).and_then(|()| crate::cores::write_atomic(&folder.join(SAYS), &release.file)).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(file)
 }
 
@@ -118,30 +137,199 @@ fn clean(dirs: &Dirs) {
     let _ = std::fs::remove_dir_all(folder(dirs));
 }
 
-/// The app of this version was installed; one that is newer may still be.
-#[cfg(target_os = "android")]
-pub fn clean_old(dirs: &Dirs) {
-    let is_newer = |name: &str| name.strip_prefix("rfe-").and_then(|n| n.strip_suffix(".apk")).is_some_and(|v| is_newer(v, VERSION));
-    if !std::fs::read_dir(folder(dirs)).into_iter().flatten().flatten().any(|f| f.file_name().to_str().is_some_and(is_newer)) {
+/// The file that says what was downloaded, beside it
+const SAYS: &str = "update.json";
+
+/// What was downloaded and is newer than this rfe. All of it is checked again. Anything else goes.
+pub fn pending(dirs: &Dirs) -> Option<(Release, PathBuf)> {
+    pending_for(&KEY, dirs, VERSION)
+}
+
+/// The version that is installed on the next start. Quick, for the settings: its data are not looked at.
+pub fn waiting(dirs: &Dirs) -> Option<String> {
+    waiting_for(&KEY, dirs, VERSION)
+}
+
+fn waiting_for(key: &[u8; 65], dirs: &Dirs, version: &str) -> Option<String> {
+    let release = read(key, &std::fs::read(folder(dirs).join(SAYS)).ok()?, PLATFORM)?;
+    (is_newer(&release.version, version) && !release.name.is_empty() && folder(dirs).join(&release.name).is_file()).then_some(release.version)
+}
+
+/// The user does not want it. The next look finds it again.
+pub fn discard(dirs: &Dirs) {
+    clean(dirs);
+}
+
+fn pending_for(key: &[u8; 65], dirs: &Dirs, version: &str) -> Option<(Release, PathBuf)> {
+    if !folder(dirs).is_dir() {
+        return None;
+    }
+    let found = std::fs::read(folder(dirs).join(SAYS)).ok().and_then(|f| read(key, &f, PLATFORM)).filter(|r| is_newer(&r.version, version) && !r.name.is_empty());
+    let found = found.map(|r| (folder(dirs).join(&r.name), r)).filter(|(file, r)| std::fs::read(file).is_ok_and(|data| r.is(&data)));
+    if found.is_none() {
         clean(dirs);
     }
+    found.map(|(file, r)| (r, file))
 }
 
 fn looked_file(dirs: &Dirs) -> PathBuf {
     dirs.cache.join("update-looked")
 }
 
-/// Was the last look a day ago? A clock that was set back does not matter.
+/// Is it a while since the last look? A clock that was set back does not matter.
 pub fn is_due(dirs: &Dirs) -> bool {
     let last = std::fs::read_to_string(looked_file(dirs)).ok().and_then(|t| t.trim().parse().ok()).map(|s| UNIX_EPOCH + Duration::from_secs(s));
-    last.is_none_or(|last| SystemTime::now().duration_since(last).map_or(true, |since| since >= DAY))
+    last.is_none_or(|last| SystemTime::now().duration_since(last).map_or(true, |since| since >= SOON))
 }
 
 pub fn has_looked(dirs: &Dirs) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Err(e) = crate::cores::write_atomic(&looked_file(dirs), now.to_string().as_bytes()) {
+    // Its folder is not there on the first start.
+    if let Err(e) = std::fs::create_dir_all(&dirs.cache).and_then(|()| crate::cores::write_atomic(&looked_file(dirs), now.to_string().as_bytes())) {
         eprintln!("rfe: {e}");
     }
+}
+
+/// On a PC, where rfe replaces itself
+#[cfg(not(target_os = "android"))]
+mod pc {
+    use super::*;
+    use crate::settings::Settings;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::Mutex;
+
+    /// Set for all that comes of one start of rfe, so that only the first process sees to updates
+    pub const STARTED: &str = "RFE_STARTED";
+    /// The version that was downloaded, for the user to hear of
+    static NEWS: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn news() -> Option<String> {
+        NEWS.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Err: why this program cannot be replaced
+    pub fn may_replace() -> Result<PathBuf, String> {
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        may_replace_at(&program).map(|()| program)
+    }
+
+    pub(super) fn may_replace_at(program: &Path) -> Result<(), String> {
+        if PLATFORM.is_empty() {
+            return Err(t!("There are no updates for this kind of computer.").into());
+        }
+        // Cargo's folder: whoever builds rfe has a newer one than there is to download.
+        if program.ancestors().any(|a| a.file_name().is_some_and(|n| n == "target") && a.join("CACHEDIR.TAG").exists()) {
+            return Err(t!("Not available: this rfe was built from source.").into());
+        }
+        let folder = program.parent().unwrap_or(Path::new("/"));
+        let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        if unsafe { libc::access(name.as_ptr(), libc::W_OK) } != 0 {
+            return Err(t!("Not available: rfe may not write to {folder}.", folder = folder.display()));
+        }
+        Ok(())
+    }
+
+    /// One that could not be started here is not tried again.
+    fn bad_file(dirs: &Dirs) -> PathBuf {
+        dirs.cache.join("update-failed")
+    }
+
+    fn is_bad(dirs: &Dirs, release: &Release) -> bool {
+        std::fs::read_to_string(bad_file(dirs)).is_ok_and(|v| v.trim() == release.version)
+    }
+
+    /// Looks for a newer version, and downloads it for the next start. Returns it, or None if this is the newest.
+    pub fn fetch(dirs: &Dirs, progress: &Progress) -> Result<Option<String>, String> {
+        may_replace()?;
+        let found = look()?;
+        has_looked(dirs);
+        let Some(release) = found else { return Ok(None) };
+        if is_bad(dirs, &release) {
+            return Err(t!("Version {version} does not run on this computer.", version = release.version));
+        }
+        download(dirs, &release, progress)?;
+        Ok(Some(release.version))
+    }
+
+    /// `fetch` for the user, who is told this.
+    pub fn fetch_and_say(dirs: &Dirs, progress: &Progress) -> Result<String, String> {
+        Ok(match fetch(dirs, progress)? {
+            Some(version) => t!("Version {version} was downloaded. It is installed the next time rfe starts.", version),
+            None => t!("Version {version} is the newest.", version = VERSION),
+        })
+    }
+
+    /// Looks in the background, if the user wants that. Once per start of rfe.
+    pub fn begin(dirs: &Dirs) {
+        if std::env::var_os(STARTED).is_some() || !Settings::new(dirs.settings.clone()).checks_updates() || may_replace().is_err() || !is_due(dirs) {
+            return;
+        }
+        let dirs = dirs.clone();
+        std::thread::spawn(move || match fetch(&dirs, &Progress::default()) {
+            Ok(found) => *NEWS.lock().unwrap_or_else(|e| e.into_inner()) = found,
+            Err(e) => eprintln!("rfe: {e}"),
+        });
+    }
+
+    /// Does another process have this program? It could not start games any more. /proc/self is this one.
+    pub(super) fn is_in_use(program: &Path) -> bool {
+        let own = std::process::id().to_string();
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| p.file_name() != own.as_str() && p.file_name().as_bytes().iter().all(u8::is_ascii_digit)).any(|p| std::fs::read_link(p.path().join("exe")).is_ok_and(|e| e == program))
+    }
+
+    /// Puts the version that was downloaded in this one's place, if there is one, and becomes it. `args`: as this was started
+    pub fn apply(args: &[OsString]) {
+        if std::env::var_os(STARTED).is_some() {
+            return;
+        }
+        let Ok(dirs) = Dirs::from_env() else { return };
+        let Some((release, file)) = pending(&dirs) else { return };
+        let Some(program) = may_replace().ok().filter(|p| !is_in_use(p)) else { return };
+        let version = &release.version;
+        if let Err(e) = replace(&program, &file, version) {
+            eprintln!("rfe: cannot update to {version}: {e}");
+            let _ = crate::cores::write_atomic(&bad_file(&dirs), version.as_bytes());
+            clean(&dirs);
+            return;
+        }
+        clean(&dirs);
+        eprintln!("rfe: updated from {VERSION} to {version}");
+        let e = Command::new(&program).args(args.iter().skip(1)).exec();
+        eprintln!("rfe: cannot restart: {e}");
+    }
+
+    /// The new one has to run here first: it might need libraries that are not there.
+    pub(super) fn replace(program: &Path, file: &Path, version: &str) -> Result<(), String> {
+        let new = program.with_file_name(format!(".{}-new", program.file_name().unwrap_or_default().to_string_lossy()));
+        let done = (|| {
+            std::fs::copy(file, &new).map_err(|e| e.to_string())?;
+            let mode = std::fs::metadata(program).map_or(0o755, |m| m.permissions().mode()) | 0o500;
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
+            std::fs::File::open(&new).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+            let says = Command::new(&new).arg("--version").output().map_err(|e| e.to_string())?;
+            if !says.status.success() || String::from_utf8_lossy(&says.stdout).trim() != format!("rfe {version}") {
+                return Err(format!("it does not run: {}", String::from_utf8_lossy(&says.stderr).lines().next().unwrap_or_default()));
+            }
+            std::fs::rename(&new, program).map_err(|e| e.to_string())
+        })();
+        if done.is_err() {
+            let _ = std::fs::remove_file(&new);
+        }
+        done
+    }
+}
+#[cfg(not(target_os = "android"))]
+pub use pc::*;
+
+/// The system does it there.
+#[cfg(target_os = "android")]
+pub fn may_replace() -> Result<PathBuf, String> {
+    Err(String::new())
 }
 
 #[cfg(test)]
@@ -159,7 +347,7 @@ mod tests {
 
     fn file(key: &SigningKey, version: &str, name: &str, app: &[u8]) -> Vec<u8> {
         let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let signed = serde_json::json!({ "version": version, "notes": "New:\n- ü", "files": { "android": { "name": name, "size": app.len(), "sha256": hex(&Sha256::digest(app)) } } }).to_string();
+        let signed = serde_json::json!({ "version": version, "notes": "New:\n- ü", "files": { PLATFORM: { "name": name, "size": app.len(), "sha256": hex(&Sha256::digest(app)) } } }).to_string();
         let signature: Signature = key.sign_prehash(&Sha256::digest(&signed)).unwrap();
         serde_json::json!({ "signed": signed, "signature": hex(signature.to_der().as_bytes()) }).to_string().into_bytes()
     }
@@ -177,14 +365,14 @@ mod tests {
     fn only_what_is_signed() {
         let (key, public) = key();
         let good = file(&key, "0.2.0", "rfe-0.2.0.apk", b"app");
-        assert_eq!(read(&public, &good).map(|r| (r.version, r.notes)), Some(("0.2.0".into(), "New:\n- ü".into())));
-        assert_eq!(read(&KEY, &good), None);
+        assert_eq!(read(&public, &good, PLATFORM).map(|r| (r.version, r.notes)), Some(("0.2.0".into(), "New:\n- ü".into())));
+        assert_eq!(read(&KEY, &good, PLATFORM), None);
         let changed = String::from_utf8(good).unwrap().replace("0.2.0", "0.3.0");
-        assert_eq!(read(&public, changed.as_bytes()), None);
-        assert_eq!(read(&public, br#"{"signed": "{}", "signature": "0"}"#), None);
-        assert_eq!(read(&public, "{\"signed\": \"{}\", \"signature\": \"éé\"}".as_bytes()), None);
-        assert_eq!(read(&public, &file(&key, "0.2.0", "../rfe.apk", b"app")), None);
-        assert_eq!(read(&public, &file(&key, "0.2.0/..", "rfe.apk", b"app")), None);
+        assert_eq!(read(&public, changed.as_bytes(), PLATFORM), None);
+        assert_eq!(read(&public, br#"{"signed": "{}", "signature": "0"}"#, PLATFORM), None);
+        assert_eq!(read(&public, "{\"signed\": \"{}\", \"signature\": \"éé\"}".as_bytes(), PLATFORM), None);
+        assert_eq!(read(&public, &file(&key, "0.2.0", "../rfe.apk", b"app"), PLATFORM), None);
+        assert_eq!(read(&public, &file(&key, "0.2.0/..", "rfe.apk", b"app"), PLATFORM), None);
     }
 
     /// Answers with these by their paths, for as long as the test runs.
@@ -214,6 +402,18 @@ mod tests {
         let release = look_at(&public, &there, "0.1.0").unwrap().unwrap();
         let app = download_from(&there, &dirs, &release, &Progress::default()).unwrap();
         assert_eq!(std::fs::read(&app).unwrap(), b"app");
+        assert_eq!(waiting_for(&public, &dirs, "0.1.0").as_deref(), Some("0.2.0"));
+        assert!(waiting_for(&public, &dirs, "0.2.0").is_none());
+        discard(&dirs);
+        assert!(waiting_for(&public, &dirs, "0.1.0").is_none() && pending_for(&public, &dirs, "0.1.0").is_none() && !app.exists());
+        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        // It waits for the next start, unless that is as new, or something about it is wrong.
+        assert_eq!(pending_for(&public, &dirs, "0.1.0").map(|p| p.1), Some(app.clone()));
+        std::fs::write(&app, b"apq").unwrap();
+        assert!(pending_for(&public, &dirs, "0.1.0").is_none() && !app.exists());
+        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        assert!(pending_for(&public, &dirs, "0.2.0").is_none() && !app.exists());
+        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
         // It is not downloaded again.
         assert_eq!(download_from("http://127.0.0.1:1", &dirs, &release, &Progress::default()), Ok(app));
         clean(&dirs);
@@ -235,13 +435,46 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_program_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rfe-replace-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let (program, new) = (dir.join("rfe"), dir.join("new"));
+        std::fs::write(&program, "old").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // One that does not run, and one that is another version
+        for bad in ["#!/bin/sh\nexit 1\n", "#!/bin/sh\necho rfe 0.3.0\n"] {
+            std::fs::write(&new, bad).unwrap();
+            assert!(replace(&program, &new, "0.2.0").is_err());
+            assert!(std::fs::read(&program).unwrap() == b"old" && std::fs::read_dir(&dir).unwrap().count() == 3);
+        }
+        std::fs::write(&new, "#!/bin/sh\necho rfe 0.2.0\n").unwrap();
+        assert_eq!(replace(&program, &new, "0.2.0"), Ok(()));
+        assert!(std::fs::read(&program).unwrap() == std::fs::read(&new).unwrap() && std::fs::metadata(&program).unwrap().permissions().mode() & 0o777 == 0o755);
+
+        assert_eq!(may_replace_at(&program), Ok(()));
+        // It is not this program itself that is in the way, but any other is.
+        let (own, sleep) = (std::env::current_exe().unwrap(), dir.join("sleep"));
+        std::fs::copy(std::fs::canonicalize("/bin/sleep").unwrap(), &sleep).unwrap();
+        assert!(!is_in_use(&own) && !is_in_use(&sleep));
+        let mut other = std::process::Command::new(&sleep).arg("60").spawn().unwrap();
+        assert!(is_in_use(&sleep));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        std::fs::write(dir.join("target/CACHEDIR.TAG"), "").unwrap();
+        assert!(may_replace_at(&dir.join("target/debug/rfe")).is_err() && may_replace_at(std::path::Path::new("/proc/rfe")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What release.sh made: RFE_RELEASE=target/release-1.2.3
     #[test]
     #[ignore = "needs a release"]
     fn real_release() {
         let folder = PathBuf::from(std::env::var("RFE_RELEASE").unwrap());
-        let release = read(&KEY, &std::fs::read(folder.join("update.json")).unwrap()).expect("signed with the key that rfe knows");
-        let app = std::fs::read(folder.join(&release.name)).unwrap();
-        assert_eq!((app.len() as u64, Sha256::digest(&app).iter().map(|b| format!("{b:02x}")).collect()), (release.size, release.sha256));
+        for platform in ["android", "linux-x86_64"] {
+            let release = read(&KEY, &std::fs::read(folder.join("update.json")).unwrap(), platform).expect("signed with the key that rfe knows");
+            assert!(release.is(&std::fs::read(folder.join(&release.name)).unwrap()), "{platform}");
+        }
     }
 }

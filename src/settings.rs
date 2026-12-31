@@ -405,15 +405,24 @@ impl Settings {
         self.set(INTERFACE, "play", "fps", on.into())
     }
 
-    /// Does rfe look for newer versions of itself?
-    #[cfg(target_os = "android")]
+    /// Does rfe look for newer versions of itself when it starts?
     pub fn checks_updates(&self) -> bool {
         self.section(INTERFACE, "updates").get("check").is_none_or(|v| *v != false)
     }
 
-    #[cfg(target_os = "android")]
     pub fn set_checks_updates(&self, on: bool) -> Result<(), String> {
         self.set(INTERFACE, "updates", "check", on.into())
+    }
+
+    /// Are they installed without a question, on the next start?
+    #[cfg(target_os = "android")]
+    pub fn installs_updates(&self) -> bool {
+        self.section(INTERFACE, "updates").get("install").is_some_and(|v| *v == true)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn set_installs_updates(&self, on: bool) -> Result<(), String> {
+        self.set(INTERFACE, "updates", "install", on.into())
     }
 
     /// The version that the user does not want to hear of

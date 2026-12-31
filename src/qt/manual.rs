@@ -7,7 +7,8 @@ use crate::home::Line;
 use crate::manuals::{self, Manual, Offer, Wanted};
 use crate::remote::{Address, Server};
 use crate::warm::Warm;
-use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 
 /// Those that are here
 pub(super) fn count(dirs: &Dirs, rom: &Path) -> String {
@@ -26,10 +27,28 @@ fn no_key() -> &'static str {
     t!("Sign-in required: enter your ScreenScraper key in ReallyFriendlyEmulator's library, under Settings > Integrations")
 }
 
+/// A connection that can be used again. A download has it for as long as it runs.
+type Connected = Arc<Mutex<Option<Box<dyn Server>>>>;
+
 /// Where to look for other manuals
 enum Look {
     Server,
     ScreenScraper,
+}
+
+/// What became of a download
+enum Waited {
+    Done,
+    /// In the background
+    GoesOn,
+    Failed(String),
+    Cancelled,
+}
+
+/// What is said of one of this game's that comes in the background
+fn on_its_way(rom: &Path) -> Option<String> {
+    let coming = manuals::coming().into_iter().find(|c| c.rom == rom)?;
+    Some(t!("Downloading {title}: {part}%", title = coming.name, part = format!("{:.0}", coming.part() * 100.0)))
 }
 
 impl Qt {
@@ -37,7 +56,7 @@ impl Qt {
     pub(super) fn show_manual(&mut self, dirs: &Dirs, title: &str, system: &str, rom: &Path) -> Result<(), String> {
         let title = format!("{title}\n{}", t!("Manual"));
         let mut problem = String::new();
-        let mut server: Option<Box<dyn Server>> = None;
+        let server: Connected = Arc::default();
         let mut far = Vec::new();
         let is_far = Address::of(rom).is_some();
         let mut coming = if manuals::all(dirs, rom, &[]).is_empty() { self.look_there(rom, manuals::there) } else { Later::none() };
@@ -76,21 +95,28 @@ impl Qt {
             }
             let text = match std::mem::take(&mut said) {
                 said if !said.is_empty() => said,
+                _ if on_its_way(rom).is_some() => on_its_way(rom).unwrap_or_default(),
                 _ if coming.is_coming() => t!("Looking for manuals on {server}...", server = name),
                 _ if all.is_empty() => t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display()),
                 _ => String::new(),
             };
-            let n = match self.pick_until(&title, &text, &std::mem::take(&mut problem), &lines, at, false, &|| coming.is_here()) {
+            // One that has come is in the list then.
+            let (loading, shown) = (on_its_way(rom), Instant::now());
+            let n = match self.pick_until(&title, &text, &std::mem::take(&mut problem), &lines, at, false, &|| coming.is_here() || shown.elapsed() > Duration::from_millis(500) && on_its_way(rom) != loading) {
                 Ok(Some((n, _))) => n,
                 Ok(None) => return Ok(()),
                 Err(()) => {
+                    // The hand stays on the line that it is on, also below one that has come.
                     at = self.pointed();
+                    if !coming.is_here() && at >= all.len() {
+                        at += manuals::all(dirs, rom, &far).len().saturating_sub(all.len());
+                    }
                     continue;
                 }
             };
             at = n;
             let result = match (all.get(n), n.checked_sub(all.len()).and_then(|i| more.get(i))) {
-                (Some(manual), _) => match self.open_manual(dirs, rom, manual, &mut server) {
+                (Some(manual), _) => match self.open_manual(dirs, rom, manual, &server) {
                     Ok(()) if self.menu.is_none() => return Ok(()),
                     result => result,
                 },
@@ -158,39 +184,106 @@ impl Qt {
                     &all[n.min(all.len() - 1)]
                 }
             };
-            let progress: Arc<Progress> = Arc::default();
-            let (offer, dest, shared) = (offer.clone(), manuals::dest(dirs, rom), progress.clone());
-            match self.wait(&t!("Downloading {name} from {server}", name = game.name, server = "ScreenScraper"), &progress, move || manuals::download(&offer, &dest, &shared)) {
-                Some(Ok(())) => return Ok(()),
-                Some(Err(e)) => problem = e,
-                None => {}
+            let coming = manuals::rejoin(rom, &offer.id()).unwrap_or_else(|| {
+                // All of a game's go to the same file.
+                manuals::coming().iter().filter(|c| c.rom == rom).for_each(|c| c.cancel());
+                let (offer, dest) = (offer.clone(), manuals::dest(dirs, rom));
+                manuals::start(rom, &offer.id(), &game.name, move |progress| manuals::download(&offer, &dest, progress))
+            });
+            match self.wait_for_manual(&coming, "ScreenScraper") {
+                Waited::Done | Waited::GoesOn => return Ok(()),
+                Waited::Failed(e) => problem = e,
+                Waited::Cancelled => {}
             }
         }
         Ok(())
     }
 
+    /// Shows how far it is. As with a game, Back leaves it to go on in the background, but the desktop window has only a
+    /// button to cancel.
+    fn wait_for_manual(&mut self, coming: &manuals::Coming, server: &str) -> Waited {
+        let title = t!("Downloading {name} from {server}", name = coming.name, server);
+        self.answers.clear();
+        match &mut self.menu {
+            Some(menu) => menu.show(&Page { title: &title, progress: Some(coming.part() * 100.0), background: Some(t!("download in background")), ..Default::default() }),
+            None => unsafe {
+                rfq_offer(c("").as_ptr());
+                rfq_progress(c(&title).as_ptr(), -1.0)
+            },
+        }
+        self.waiting = true;
+        let result = loop {
+            if self.poll().quit {
+                coming.cancel();
+                break Waited::Cancelled;
+            }
+            match self.answer() {
+                Some(Answer::Back) if self.menu.is_some() => {
+                    coming.watched.store(false, Relaxed);
+                    break Waited::GoesOn;
+                }
+                Some(Answer::Alt | Answer::Back) => {
+                    coming.cancel();
+                    break Waited::Cancelled;
+                }
+                _ => {}
+            }
+            if let Some(end) = coming.end() {
+                break end.map_or_else(Waited::Failed, |()| Waited::Done);
+            }
+            let (done, total) = (coming.progress.done.load(Relaxed), coming.progress.total.load(Relaxed));
+            if total > 0 {
+                let text = t!("{done} of {total} MiB", done = format!("{:.1}", done as f64 / crate::warm::MIB), total = format!("{:.1}", total as f64 / crate::warm::MIB));
+                match &mut self.menu {
+                    Some(menu) => menu.progress(&format!("{title}: {text}"), coming.part() * 100.0),
+                    None => unsafe { rfq_progress(c(&format!("{title}\n{text}")).as_ptr(), coming.part()) },
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        self.waiting = false;
+        result
+    }
+
+    /// Says which manuals have come in the background.
+    pub(super) fn tell_manuals(&mut self) {
+        for (name, result) in manuals::news() {
+            match result {
+                Ok(()) => self.tell(&name, t!("Manual downloaded")),
+                Err(e) => self.tell(&name, &t!("Download failed: {e}", e)),
+            }
+        }
+    }
+
     /// The desktop window leaves it to the system's PDF viewer.
-    fn open_manual(&mut self, dirs: &Dirs, rom: &Path, manual: &Manual, server: &mut Option<Box<dyn Server>>) -> Result<(), String> {
+    fn open_manual(&mut self, dirs: &Dirs, rom: &Path, manual: &Manual, server: &Connected) -> Result<(), String> {
         let file = match &manual.file {
             Some(file) => file.clone(),
             None => {
                 let Some(address) = Address::of(rom) else { return Err(t!("Not a remote game.").into()) };
-                let connected = match server.take() {
-                    Some(server) => Some(server),
-                    None => self.connect(&address)?,
+                let coming = match manuals::rejoin(rom, &manual.id) {
+                    Some(coming) => coming,
+                    None => {
+                        let before = server.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        let connected = match before {
+                            Some(server) => Some(server),
+                            None => self.connect(&address)?,
+                        };
+                        let Some(mut connected) = connected else { return Ok(()) };
+                        let (dirs, manual, server) = (dirs.clone(), manual.clone(), server.clone());
+                        manuals::start(rom, &manual.id.clone(), &manual.id.clone(), move |progress| {
+                            manuals::bring(&mut *connected, &dirs, &manual, progress)?;
+                            // After a failure the connection may be of no more use.
+                            *server.lock().unwrap_or_else(|e| e.into_inner()) = Some(connected);
+                            Ok(())
+                        })
+                    }
                 };
-                let Some(mut connected) = connected else { return Ok(()) };
-                let progress: Arc<Progress> = Arc::default();
-                let (dirs, manual, shared) = (dirs.clone(), manual.clone(), progress.clone());
-                let title = t!("Downloading {name} from {server}", name = manual.id, server = self.server_name(rom));
-                let done = self.wait(&title, &progress, move || {
-                    let result = manuals::bring(&mut *connected, &dirs, &manual, &shared);
-                    (connected, result)
-                });
-                let Some((connected, result)) = done else { return Ok(()) };
-                // After a failure the connection may be of no more use.
-                *server = Some(connected).filter(|_| result.is_ok());
-                result?
+                match self.wait_for_manual(&coming, &self.server_name(rom)) {
+                    Waited::Done => dirs.manuals.join(&manual.id),
+                    Waited::Failed(e) => return Err(e),
+                    Waited::GoesOn | Waited::Cancelled => return Ok(()),
+                }
             }
         };
         if self.menu.is_none() {
