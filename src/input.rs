@@ -477,6 +477,32 @@ impl Model {
         Model { kind, faces, has, ids: facts.ids }
     }
 
+    /// A gamepad that a browser tells about: what it has there, and which kinds are as usual there. The others count as
+    /// standard gamepads, which is what the browser makes of them.
+    pub fn from_browser(ids: (u16, u16), name: &str, sources: impl Iterator<Item = Source>, is_usual: impl Fn(Kind) -> bool) -> Model {
+        let lower = name.to_lowercase();
+        let named = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+        let sdl = match ids {
+            (0x045e, 0x028e | 0x028f | 0x0291 | 0x02a0 | 0x02a1 | 0x02a9 | 0x0719) => GamepadType::XBOX360,
+            (0x045e, 0x02d1 | 0x02dd | 0x02e0 | 0x02e3 | 0x02ea | 0x02fd | 0x02ff | 0x0b00 | 0x0b05 | 0x0b0a | 0x0b12 | 0x0b13 | 0x0b20..=0x0b22) => GamepadType::XBOXONE,
+            (0x054c, 0x0268) => GamepadType::PS3,
+            (0x054c, 0x05c4 | 0x09cc | 0x0ba0) => GamepadType::PS4,
+            (0x054c, 0x0ce6 | 0x0df2) => GamepadType::PS5,
+            (0x057e, 0x2009) => GamepadType::NINTENDO_SWITCH_PRO,
+            (0x057e, 0x200e) => GamepadType::NINTENDO_SWITCH_JOYCON_PAIR,
+            (0x057e, 0x2017) => GamepadType::SNES,
+            // Not all browsers give the numbers.
+            (0, 0) if named(&["xbox 360", "x-box 360", "xinput"]) => GamepadType::XBOX360,
+            (0, 0) if named(&["xbox"]) => GamepadType::XBOXONE,
+            (0, 0) if named(&["dualsense"]) => GamepadType::PS5,
+            (0, 0) if named(&["dualshock 4"]) => GamepadType::PS4,
+            _ => GamepadType::STANDARD,
+        };
+        let has = sources.fold(0, |all, s| all | bit(s));
+        let model = Model::of(&Facts { sdl, described_as: "", labels: (ButtonLabel::UNKNOWN, ButtonLabel::UNKNOWN), ids, name, has, by_hid: false });
+        if is_usual(model.kind) { model } else { Model { kind: Kind::Standard, faces: Faces::Abxy, has, ids } }
+    }
+
     /// Is it on a page in somebody's browser?
     pub fn is_web(self) -> bool {
         self.ids == crate::touchpad::WEB_IDS
@@ -931,6 +957,11 @@ pub const DEAD_ZONE_AT_FIRST: u32 = 75;
 
 pub fn set_dead_zone(percent: u32) {
     DEAD_ZONE.store(percent.min(99), Relaxed);
+}
+
+/// In percent
+pub fn dead_zone() -> u32 {
+    DEAD_ZONE.load(Relaxed)
 }
 
 /// See `Pads::hush`.

@@ -40,6 +40,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 .menu button.on::before { border-color: #58a6ff; background: #58a6ff; box-shadow: inset 0 0 0 3px #262934; }
 .menu button:disabled { opacity: .4; }
 .menu .title { padding: 8px 12px 2px; font-size: 13px; color: #9aa0b4; }
+.menu button small, .menu .warn { display: block; font-size: 12px; color: #ffc861; }
+.menu .row { display: flex; align-items: stretch; }
+.menu .row button { justify-content: space-between; }
+.menu .row button::before { display: none; }
+.menu .row button.side { flex: none; width: 40px; justify-content: center; padding: 0; font-size: 20px; color: #9aa0b4; }
+.menu .row span { text-align: right; font-size: 13px; color: #9aa0b4; }
+.menu .row button.waits { background: #3b4152; }
+.menu .row button.waits span { color: #58a6ff; }
+.menu .warn { padding: 2px 12px 6px; }
 .menu .about { padding: 8px 12px 6px; font-size: 13px; color: #9aa0b4; }
 #denied { position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .78); color: #ff4a4a; font-size: 19px; font-weight: 600; text-align: center; pointer-events: none; }
 #denied.fades { opacity: 0; transition: opacity 2s linear; }
@@ -143,7 +152,7 @@ function connect() {
     };
     own.onopen = () => {
         heard = Date.now();
-        (said = "", size = "");
+        (said = "", size = "", told = "", holding = "");
         sprites.clear();
         $("lost").hidden = true;
         clearTimeout(losing);
@@ -191,6 +200,8 @@ function hear(message) {
         renew();
         if (!$("menu").hidden)
             fill();
+    } else if (message.t === "maps") {
+        learn(message);
     } else if (message.t === "keys") {
         draw(message.l);
     } else if (message.t === "replaced") {
@@ -320,8 +331,233 @@ for (const name of ["pointerup", "pointercancel"])
 for (const name of ["contextmenu", "gesturestart", "dblclick", "selectstart"])
     document.addEventListener(name, e => e.preventDefault());
 document.addEventListener("touchmove", e => { if (!e.target.closest(".menu")) e.preventDefault(); }, { passive: false });
-document.addEventListener("visibilitychange", () => { fingers.clear(); say({ t: "off" }); });
-addEventListener("blur", () => { fingers.clear(); say({ t: "off" }); });
+for (const [who, name] of [[document, "visibilitychange"], [window, "blur"]])
+    who.addEventListener(name, () => { fingers.clear(); holding = ""; say({ t: "off" }); });
+
+/* --- gamepads that are connected to this device. rfe says what their buttons do (src/webpad/pads.rs has the codes for them),
+   but what is held is worked out here: only the browser knows. */
+
+const NONE = Array(24).fill(0);
+/* The one in play, or the last that was: what is needed to set buttons. And what is known of each gamepad, by its number */
+let play = null;
+const known = new Map();
+/* What was said last of who is there, and of what is held */
+let told = "", holding = "";
+/* Is the emulated pad played, or a menu? What was held when that changed does nothing until it is released. */
+let playing = false;
+const stale = new Set();
+let guided = false;
+/* A button is awaited: for which gamepad and target, beside what is there or not, until when, and how everything was before */
+let asking = null;
+
+const pads = () => { try { return document.hidden || !navigator.getGamepads ? [] : [...navigator.getGamepads()].filter(p => p && p.connected); } catch (e) { return []; } };
+
+/* How far something is pressed, by its code: "b3", "a0n" */
+function far(pad, code) {
+    const n = parseInt(code.slice(1));
+    if (code[0] === "b") {
+        const button = pad.buttons[n];
+        return button ? Math.max(button.value, button.pressed ? .6 : 0) : 0;
+    }
+    return Math.max(0, (pad.axes[n] || 0) * (code.endsWith("n") ? -1 : 1));
+}
+
+const down = pad => pad.buttons.map((b, n) => "b" + n).filter(code => far(pad, code) > .5);
+
+/* What the user chose for a gamepad is in a cookie, for each kind of emulated pad: which layout, and their own if they made
+   one. All in short, as a cookie holds 4 KB: kind=choice=0.b0.b2_8.b1, with | between. */
+function cookie(pad) {
+    let hash = 0x811c9dc5;
+    for (const c of pad.id)
+        hash = Math.imul(hash ^ c.codePointAt(0), 0x01000193) >>> 0;
+    return "pad-" + hash.toString(16).padStart(8, "0");
+}
+
+function read(pad) {
+    const all = new Map(), name = cookie(pad) + "=";
+    const text = (document.cookie.split("; ").find(c => c.startsWith(name)) || "").slice(name.length);
+    for (const one of text.split("|")) {
+        const [kind, use, own] = one.split("=");
+        try {
+            if (own !== undefined)
+                all.set(decodeURIComponent(kind), { use: decodeURIComponent(use), own: own && Object.fromEntries(own.split("_").map(l => l.split(".")).map(l => [l[0], l.slice(1)])) });
+        } catch (e) {}
+    }
+    return all;
+}
+
+function write(pad, kind, choice) {
+    const all = read(pad);
+    /* The newest is last: if it is too much, the oldest goes. */
+    all.delete(kind);
+    if (choice.use || choice.own)
+        all.set(kind, choice);
+    const text = () => [...all].map(([kind, c]) => [encodeURIComponent(kind), encodeURIComponent(c.use || ""), c.own ? Object.entries(c.own).map(l => [l[0], ...l[1]].join(".")).join("_") : ""].join("=")).join("|");
+    while (text().length > 3800)
+        all.delete(all.keys().next().value);
+    document.cookie = cookie(pad) + "=" + text() + "; Path=/; SameSite=Strict; Max-Age=" + (all.size ? 34560000 : 0);
+    choices_of.clear();
+}
+
+/* Not to be read from the cookies all the time */
+const choices_of = new Map();
+function choice(pad) {
+    const key = pad.index + pad.id + play.for;
+    if (!choices_of.has(key))
+        choices_of.set(key, read(pad).get(play.for) || { use: "", own: "" });
+    return choices_of.get(key);
+}
+
+/* The layout in use: its place among rfe's, or -1 for the user's own */
+function used(pad, info) {
+    const chosen = choice(pad);
+    if (chosen.use === "custom" && chosen.own)
+        return -1;
+    const at = info.all.findIndex(m => m[0] === chosen.use);
+    return at < 0 ? info.best : at;
+}
+const layout = (pad, info) => { const at = used(pad, info); return at < 0 ? choice(pad).own : info.all[at][2]; };
+
+function learn(message) {
+    play = message.play || play;
+    for (const info of message.l) {
+        const before = known.get(info.key);
+        /* In a menu it does not say what is only for games. */
+        known.set(info.key, before && before.name === info.name ? { ...before, ...info } : info);
+    }
+    choices_of.clear();
+    introduce();
+    if (!$("menu").hidden && !asking)
+        fill();
+}
+
+/* Tells rfe which gamepads there are. */
+function introduce() {
+    const all = pads().slice(0, 4).map(p => {
+        const own = play && choice(p).own;
+        return { key: p.index, id: p.id.slice(0, 200), standard: p.mapping === "standard", buttons: p.buttons.length, axes: p.axes.length, own: own || null };
+    });
+    const text = JSON.stringify(all);
+    if (text === told || !socket || socket.readyState !== 1 || (!told && !all.length))
+        return;
+    const who = l => JSON.stringify(l.map(p => [p.key, p.id]));
+    const changed = who(all) !== who(JSON.parse(told || "[]"));
+    told = text;
+    say({ t: "pads", l: all });
+    if (changed) {
+        for (const key of [...known.keys()])
+            if (!all.some(p => p.key === key))
+                known.delete(key);
+        if (!$("menu").hidden)
+            fill();
+    }
+}
+
+function held(all) {
+    const out = [...NONE];
+    for (const pad of all) {
+        const info = known.get(pad.index);
+        if (!info || playing && !info.all)
+            continue;
+        const map = playing ? layout(pad, info) : info.menu, dead = play ? play.dead : .75;
+        let moves = false;
+        for (const [target, codes] of Object.entries(map))
+            for (const code of codes) {
+                const stick = code[0] === "a";
+                moves = moves || code.startsWith("a0") || code.startsWith("a1");
+                if (stale.has(pad.index + code))
+                    continue;
+                let much = far(pad, code);
+                /* As in rfe: a stick that is a button has to go further, but not one that is a cross. */
+                if (stick && (target < 4 || target > 7 && target < 12 || target > 13 && target < 16))
+                    much = much > dead ? 1 : 0;
+                out[target] = Math.max(out[target], much);
+            }
+        /* As it is: rfe turns a knob with it, or has it be the cross. */
+        if (playing && (play.turns || play.cross && !moves))
+            ["a0n", "a0p", "a1n", "a1p"].forEach((code, i) => { out[16 + i] = Math.max(out[16 + i], far(pad, code)); });
+    }
+    return out.map(v => Math.round(Math.min(v, 1) * 127) / 127);
+}
+
+function freeze(all) {
+    stale.clear();
+    for (const pad of all)
+        down(pad).forEach(code => stale.add(pad.index + code));
+}
+
+/* What was pressed since `asking` began */
+function pressed(pad) {
+    const button = down(pad).find(code => !asking.down.includes(code));
+    if (button)
+        return button;
+    asking.down = asking.down.filter(code => far(pad, code) > .3);
+    const axis = pad.axes.findIndex((v, n) => Math.abs(v - asking.axes[n]) > .6);
+    return axis < 0 ? null : "a" + axis + (pad.axes[axis] < asking.axes[axis] ? "n" : "p");
+}
+
+function ask(all) {
+    const pad = all.find(p => p.index === asking.key);
+    const code = pad && pressed(pad);
+    if (pad && !code && Date.now() < asking.until)
+        return;
+    const { target, add } = asking;
+    asking = null;
+    freeze(all);
+    if (code)
+        change(pad, own => {
+            const before = own[target] || [];
+            /* It no longer does what it did before. */
+            for (const t of Object.keys(own))
+                own[t] = own[t].filter(c => c !== code);
+            own[target] = add ? [...before.filter(c => c !== code), code] : [code];
+        });
+    fill();
+}
+
+/* Changes the layout in use, which is then the user's own. */
+function change(pad, how) {
+    const own = JSON.parse(JSON.stringify(layout(pad, known.get(pad.index))));
+    how(own);
+    for (const t of Object.keys(own))
+        if (!own[t].length)
+            delete own[t];
+    /* Even without any buttons it is one. */
+    write(pad, play.for, { use: "custom", own: Object.keys(own).length ? own : { 0: [] } });
+    introduce();
+}
+
+function look() {
+    const all = pads();
+    introduce();
+    if (all.length || holding) {
+        const now = scene.game && scene.registered && !!play;
+        if (now !== playing) {
+            playing = now;
+            freeze(all);
+        }
+        for (const key of stale) {
+            const pad = all.find(p => key.startsWith(p.index + "b"));
+            if (!pad || far(pad, key.slice(String(pad.index).length)) < .3)
+                stale.delete(key);
+        }
+        if (asking)
+            ask(all);
+        const v = asking ? NONE : held(all), text = JSON.stringify(v);
+        if (text !== holding && socket && socket.readyState === 1 && (holding || text !== JSON.stringify(NONE))) {
+            holding = text;
+            say({ t: "held", v });
+        }
+        const guide = !asking && all.some(p => p.mapping === "standard" && far(p, "b16") > .5);
+        if (guide && !guided)
+            say({ t: "guide" });
+        guided = guide;
+    }
+    /* Pages are not told when something is pressed. */
+    setTimeout(look, all.length ? 4 : 250);
+}
+for (const name of ["gamepadconnected", "gamepaddisconnected"])
+    addEventListener(name, introduce);
 
 /* --- the menu at the top right */
 
@@ -341,9 +577,90 @@ function text(look, what) {
     $("menu").append(line);
 }
 
+/* The gamepad whose buttons are being set, on a page of its own */
+let setting = null;
+
+function describe(info, at) {
+    const warnings = at < 0 ? info.own || [] : info.all[at][3];
+    return warnings.length ? "\u26a0 " + warnings.join(" \u00b7 ") : "";
+}
+
+function fill_pads() {
+    if (!navigator.getGamepads) {
+        text("about", T.insecure);
+        return;
+    }
+    const all = pads().filter(p => known.has(p.index));
+    if (!all.length)
+        text("about", T.pads);
+    for (const pad of all) {
+        const info = known.get(pad.index);
+        text("title", info.name);
+        if (!info.all || !play) {
+            text("about", T.later);
+            continue;
+        }
+        const now = used(pad, info), own = choice(pad).own;
+        if (!info.standard && !own)
+            text("warn", T.odd);
+        const one = (name, use, at) => {
+            const button = item("", "", now === at, () => write(pad, play.for, { use, own }));
+            const words = document.createElement("div"), small = document.createElement("small");
+            [words.textContent, small.textContent] = [name.charAt(0).toUpperCase() + name.slice(1), describe(info, at)];
+            words.append(small);
+            button.append(words);
+        };
+        info.all.forEach((m, at) => one(m[1], m[0], at));
+        if (own)
+            one(T.custom, "custom", -1);
+        item(T.customize, "plain", false, () => { setting = pad.index; });
+    }
+}
+
+/* What each button of the emulated pad is pressed with */
+function fill_setting(pad, info) {
+    const map = layout(pad, info), warning = describe(info, used(pad, info));
+    item("\u2039 " + T.back, "plain", false, () => { setting = asking = null; });
+    text("title", info.name);
+    if (warning)
+        text("warn", warning);
+    const label = code => info.standard && info.names[code] || (code[0] === "b" ? "#" + code.slice(1) : (code.endsWith("n") ? "\u2212" : "+") + code.slice(1, -1));
+    const wait = (target, add) => () => {
+        const now = pads().find(p => p.index === pad.index);
+        asking = now ? { key: pad.index, target, add, until: Date.now() + 5000, down: down(now), axes: [...now.axes] } : null;
+    };
+    for (const [target, name] of play.targets) {
+        const row = document.createElement("div"), codes = map[target] || [], waits = asking && asking.target === target;
+        row.className = "row";
+        const main = item(name, waits ? "waits" : "", false, wait(target, false)), value = document.createElement("span");
+        value.textContent = waits ? T.press : codes.map(label).join(", ") || T.none;
+        main.append(value);
+        row.append(main);
+        const side = (sign, about, act) => {
+            const button = item(sign, "side", false, act);
+            button.setAttribute("aria-label", about);
+            row.append(button);
+        };
+        if (codes.length) {
+            side("+", T.add, wait(target, true));
+            side("\u00d7", T.clear, () => { asking = null; change(pad, own => { own[target] = []; }); });
+        }
+        $("menu").append(row);
+    }
+    item(T.restore, "plain", false, () => { asking = null; write(pad, play.for, { use: "", own: "" }); introduce(); });
+}
+
+let filled = null;
 function fill() {
-    const menu = $("menu"), scrolled = menu.scrollTop;
+    const menu = $("menu"), scrolled = filled === setting ? menu.scrollTop : 0;
     menu.replaceChildren();
+    const pad = setting !== null && pads().find(p => p.index === setting), info = pad && known.get(setting);
+    filled = setting = info && info.all && play ? setting : null;
+    if (setting !== null) {
+        fill_setting(pad, info);
+        menu.scrollTop = scrolled;
+        return;
+    }
     text("title", T.screen);
     for (const what of choices())
         item(T[what], "", shows() === what, () => { own().show = what; });
@@ -355,6 +672,7 @@ function fill() {
     const page = document.documentElement;
     if (page.requestFullscreen)
         item(T.full, "box", !!document.fullscreenElement, () => { (document.fullscreenElement ? document.exitFullscreen() : page.requestFullscreen()).catch(() => {}); });
+    fill_pads();
     text("about", T.quality);
     text("about", T.gamepad + " #" + kept.id.slice(0, 4).toUpperCase());
     menu.scrollTop = scrolled;
@@ -364,6 +682,7 @@ $("settings").onclick = () => {
     const menu = $("menu");
     menu.hidden = !menu.hidden;
     $("settings").classList.toggle("on", !menu.hidden);
+    setting = asking = null;
     if (!menu.hidden)
         fill();
 };
@@ -374,6 +693,7 @@ turn();
 addEventListener("resize", () => { turn(); renew(); });
 new ResizeObserver(renew).observe(stage);
 connect();
+look();
 </script>
 </body>
 </html>

@@ -1693,7 +1693,7 @@ msgstr "unsupported file name: {name}"
 msgid "Select"
 msgstr "Select"
 
-#: src/home.rs src/qt/home.rs
+#: src/home.rs src/qt/home.rs src/webpad/server.rs
 #, fuzzy
 msgid "Back"
 msgstr "Back"
@@ -2141,7 +2141,7 @@ msgstr "ScreenScraper: checksum mismatch"
 msgid "MelonDS Default"
 msgstr "MelonDS Default"
 
-#: src/mappings.rs
+#: src/mappings.rs src/webpad/server.rs
 #, fuzzy
 msgid "custom"
 msgstr "custom"
@@ -2341,7 +2341,7 @@ msgstr "Emulated"
 msgid "Physical"
 msgstr "Physical"
 
-#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs src/qt/shading.rs
+#: src/menu.rs src/qt/game_page.rs src/qt/pause.rs src/qt/shading.rs src/webpad/server.rs
 #, fuzzy
 msgid "Restore defaults"
 msgstr "Restore defaults"
@@ -2833,7 +2833,7 @@ msgstr "Unavailable"
 msgid "Connecting..."
 msgstr "Connecting..."
 
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs src/qt/shading.rs
+#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/pause.rs src/qt/shading.rs src/webpad/server.rs
 #, fuzzy
 msgid "None"
 msgstr "None"
@@ -5995,7 +5995,7 @@ msgstr "&Multitap:"
 msgid "Press a button to identify a gamepad."
 msgstr "Press a button to identify a gamepad."
 
-#: src/qt.cpp
+#: src/qt.cpp src/webpad/pads.rs
 #, fuzzy
 msgid "Gamepad"
 msgstr "Gamepad"
@@ -6140,7 +6140,7 @@ msgstr "&Inspect Contents…"
 msgid "Add…"
 msgstr "Add…"
 
-#: src/qt.cpp
+#: src/qt.cpp src/webpad/server.rs
 #, fuzzy
 msgid "Clear"
 msgstr "Clear"
@@ -7119,6 +7119,41 @@ msgstr "This gamepad is open in another tab."
 #, fuzzy
 msgid "Use it here"
 msgstr "Use it here"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Gamepads connected to this device work too. Press a button on one to see its settings."
+msgstr "Gamepads connected to this device work too. Press a button on one to see its settings."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "This browser does not let this page use gamepads that are connected to this device."
+msgstr "This browser does not let this page use gamepads that are connected to this device."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Customize..."
+msgstr "Customize..."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Press a button..."
+msgstr "Press a button..."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Its buttons can be set once a game is running."
+msgstr "Its buttons can be set once a game is running."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "This browser does not know this gamepad. Customize it if its buttons are wrong."
+msgstr "This browser does not know this gamepad. Customize it if its buttons are wrong."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Add"
+msgstr "Add"
 
 #: src/webpad/server.rs
 #, fuzzy

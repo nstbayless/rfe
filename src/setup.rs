@@ -404,7 +404,7 @@ pub struct Layouts {
 }
 
 /// Pads of a system share a layout, but it is no use for a light gun or a paddle.
-fn section(system: &str, pad: &PadType) -> String {
+pub fn section(system: &str, pad: &PadType) -> String {
     if pad.turns { format!("{system}: Paddles") } else if pad.aims { format!("{system}: {}", pad.name) } else { system.into() }
 }
 

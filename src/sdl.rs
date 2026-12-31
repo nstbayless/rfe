@@ -264,7 +264,7 @@ impl Drop for Gamepad {
 }
 
 /// The numbers of the buttons that src/mappings.rs (`TOUCH`) has for the first targets; the triggers are none.
-const BUTTONS: [Option<Button>; 16] = [
+pub const BUTTONS: [Option<Button>; 16] = [
     Some(Button::South), Some(Button::West), Some(Button::Back), Some(Button::Start), Some(Button::DPadUp), Some(Button::DPadDown), Some(Button::DPadLeft), Some(Button::DPadRight),
     Some(Button::East), Some(Button::North), Some(Button::LeftShoulder), Some(Button::RightShoulder), None, None, Some(Button::LeftStick), Some(Button::RightStick),
 ];
@@ -308,7 +308,8 @@ impl Virtual {
             }
         }
         let way = |first: usize| ((held[first + 1] - held[first]) * i16::MAX as f32) as i16;
-        let trigger = |target: usize| if held[target] > 0.5 { i16::MAX } else { i16::MIN };
+        // All of the axis is its way.
+        let trigger = |target: usize| (held[target].clamp(0.0, 1.0) * 65535.0 - 32768.0) as i16;
         for (axis, value) in [way(16), way(18), way(20), way(22), trigger(12), trigger(13)].into_iter().enumerate() {
             unsafe { sys::SDL_SetJoystickVirtualAxis(self.joystick, axis as c_int, value) };
         }

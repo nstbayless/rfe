@@ -4,6 +4,7 @@
 //! only draws, and says where its fingers are.
 //!
 //! This has what the settings are and how others get here; `server` has the connections, `stream` the pictures.
+mod pads;
 mod server;
 pub mod stream;
 

@@ -2,11 +2,15 @@
 //! pictures the other way. Each connection has two threads of its own, so a slow one holds nobody up, least of all the game.
 //!
 //! What a page says, as JSON: {"t": "size", "w", "h"}, {"t": "show", "what", "buttons"}, {"t": "down" | "move" | "up", "i", "x", "y"},
-//! {"t": "off"} (no finger is left), {"t": "got", "d"} (a picture was drawn), {"t": "here"}.
-//! What it is told: {"t": "scene", ...}, {"t": "keys", "l": [[picture, left, top], ...]}, {"t": "here"}, {"t": "replaced"}; and
+//! {"t": "off"} (no finger is left), {"t": "got", "d"} (a picture was drawn), {"t": "here"}. Of gamepads that are connected
+//! there (see `pads`): {"t": "pads", "l": [{"key", "id", "standard", "buttons", "axes", "own"}, ...]}, {"t": "held", "v"} (how far
+//! each of `input::TARGETS` is pressed, by all of them), {"t": "guide"}.
+//! What it is told: {"t": "scene", ...}, {"t": "maps", ...} (what gamepads' buttons do), {"t": "keys", "l": [[picture, left, top], ...]}, {"t": "here"}, {"t": "replaced"}; and
 //! as bytes: 1, a number (little endian) and a button's picture (PNG), or 2, a display and its picture (JPEG).
 use super::stream::{Encoded, Stream, DISPLAYS};
+use super::pads::{self, Pad};
 use super::{Config, SELF};
+use crate::input::TARGETS;
 use crate::dual::{self, Area, Arrangement, Console, Layout, Placed};
 use crate::sdl::Virtual;
 use crate::settings::Settings;
@@ -28,9 +32,9 @@ const PAGE: &str = include_str!("../../assets/web/gamepad.html");
 /// So many pages at most, and connections of all kinds
 const MOST: usize = 16;
 const MOST_CONNECTIONS: usize = 64;
-/// What a request's head and a message from the page may be long
-const HEAD: usize = 8 << 10;
-const MESSAGE: usize = 1 << 10;
+/// What a request's head (with a cookie for each gamepad) and a message from the page may be long
+const HEAD: usize = 64 << 10;
+const MESSAGE: usize = 8 << 10;
 /// A page says something at least each second. After this long without it is gone.
 const SILENCE: Duration = Duration::from_millis(4000);
 /// A gamepad whose connection was lost stays for this long: it may be back at once, and the game goes on.
@@ -150,6 +154,12 @@ struct State {
     /// Since when it has none
     gone: Option<Instant>,
     touch: Touchpad,
+    /// Gamepads that are connected there, what is held on them, and as bits what was since somebody asked: it may be over.
+    /// And whether the guide button was pressed
+    others: Vec<Pad>,
+    held: [f32; TARGETS],
+    fresh: u32,
+    guide: bool,
     window: (u32, u32),
     shows: Shows,
     buttons: bool,
@@ -161,6 +171,7 @@ struct State {
     tapped: Option<((f32, f32), Option<Instant>)>,
     /// To be sent: what is where, the buttons, and the newest pictures
     news: Option<String>,
+    maps: Option<String>,
     keys: bool,
     pictures: [Option<Encoded>; DISPLAYS],
     /// Sent, but not drawn yet
@@ -199,6 +210,28 @@ impl State {
         self.keys = true;
     }
 
+    /// What the gamepads there do, as that may be something else now
+    fn renew_maps(&mut self) {
+        if !self.others.is_empty() {
+            self.maps = Some(pads::maps(&self.others, self.scene.game.as_ref().and_then(|g| g.pad.as_ref())));
+        }
+    }
+
+    fn let_go(&mut self) {
+        self.touch.let_go();
+        (self.held, self.fresh, self.guide) = ([0.0; TARGETS], 0, false);
+    }
+
+    /// What is held, by fingers or on gamepads
+    fn take(&mut self) -> touchpad::Held {
+        let mut all = self.touch.take();
+        for (target, far) in all.0.iter_mut().enumerate() {
+            *far = far.max(self.held[target]).max((self.fresh >> target & 1) as f32);
+        }
+        self.fresh = 0;
+        all
+    }
+
     /// A message from the page. False: that is none.
     fn hear(&mut self, message: &Value, stream: &Stream) -> bool {
         let number = |key: &str| message[key].as_f64().filter(|n| n.is_finite());
@@ -235,8 +268,27 @@ impl State {
                 self.pen.take_if(|p| p.0 == id);
                 self.keys |= self.touch.up(id);
             }
+            Some("pads") => {
+                let Some(all) = Pad::read_all(&message["l"]) else { return false };
+                if all.is_empty() {
+                    (self.held, self.fresh) = ([0.0; TARGETS], 0);
+                }
+                self.others = all;
+                self.renew_maps();
+            }
+            Some("held") => {
+                let Some(all) = message["v"].as_array().filter(|v| v.len() == TARGETS) else { return false };
+                for (target, far) in all.iter().enumerate() {
+                    self.held[target] = far.as_f64().map_or(0.0, |f| f.clamp(0.0, 1.0) as f32);
+                    // A stick is where it is, and a trigger too.
+                    if self.held[target] > 0.5 && target < 16 && !matches!(target, 12 | 13) {
+                        self.fresh |= 1 << target;
+                    }
+                }
+            }
+            Some("guide") => self.guide = true,
             Some("off") => {
-                self.touch.let_go();
+                self.let_go();
                 (self.pen, self.keys) = (None, true);
             }
             Some("got") => {
@@ -251,7 +303,7 @@ impl State {
     }
 
     fn lose(&mut self) {
-        self.touch.let_go();
+        self.let_go();
         (self.gone, self.pen, self.tapped) = (Some(Instant::now()), None, None);
         self.pictures = Default::default();
     }
@@ -268,7 +320,7 @@ impl State {
     }
 
     fn has_news(&self) -> bool {
-        self.news.is_some() || self.keys || (0..DISPLAYS).any(|d| self.pictures[d].is_some() && self.ahead[d] < AHEAD)
+        self.news.is_some() || self.maps.is_some() || self.keys || (0..DISPLAYS).any(|d| self.pictures[d].is_some() && self.ahead[d] < AHEAD)
     }
 }
 
@@ -392,6 +444,9 @@ fn page() -> String {
         "screen": t!("Screen"), "buttons": t!("Show gamepad buttons"), "full": t!("Fullscreen"), "settings": t!("Settings"), "orientation": t!("Orientation"), "gamepad": t!("HTTP gamepad"), "quality": t!("Stream quality configurable on host"),
         "unregistered": t!("Gamepad not registered -- tap OK while RFE shows gamepad screen."),
         "lost": t!("Connection lost"), "again": t!("Reconnecting..."), "replaced": t!("This gamepad is open in another tab."), "here": t!("Use it here"),
+        "pads": t!("Gamepads connected to this device work too. Press a button on one to see its settings."), "insecure": t!("This browser does not let this page use gamepads that are connected to this device."),
+        "custom": t!("custom"), "customize": t!("Customize..."), "restore": t!("Restore defaults"), "press": t!("Press a button..."), "back": t!("Back"), "later": t!("Its buttons can be set once a game is running."),
+        "odd": t!("This browser does not know this gamepad. Customize it if its buttons are wrong."), "none": t!("None"), "add": t!("Add"), "clear": t!("Clear"),
     });
     // Nothing in them can end the script.
     PAGE.replace("/*TEXTS*/{}", &texts.to_string().replace('<', "\\u003c"))
@@ -541,7 +596,7 @@ fn tell(client: &Client, number: u64, mut stream: &TcpStream) -> std::io::Result
         if state.gone.is_some() {
             return Ok(());
         }
-        let news = state.news.take();
+        let (news, maps) = (state.news.take(), state.maps.take());
         let layers = std::mem::take(&mut state.keys).then(|| state.touch.layers());
         let mut pictures: [Option<Encoded>; DISPLAYS] = Default::default();
         for d in 0..DISPLAYS {
@@ -552,7 +607,8 @@ fn tell(client: &Client, number: u64, mut stream: &TcpStream) -> std::io::Result
         }
         drop(state);
         let mut out = Vec::new();
-        news.iter().for_each(|n| out.extend(frame(1, &[n.as_bytes()])));
+        // First, as it is needed for what is to be done then
+        maps.iter().chain(&news).for_each(|n| out.extend(frame(1, &[n.as_bytes()])));
         if let Some(layers) = layers {
             let now: Vec<_> = layers.iter().map(|l| (l.id, l.at)).collect();
             if now != shown || news.is_some() {
@@ -587,15 +643,16 @@ impl Shared {
             None if clients.len() >= MOST => return None,
             None => {
                 let state = State {
-                    connection: 0, gone: None, touch: Touchpad::new(), window: (0, 0), shows: Shows::Hide, buttons: true, scene: Scene::default(), places: Vec::new(), pen: None, tapped: None,
-                    news: None, keys: false, pictures: Default::default(), ahead: [0; DISPLAYS],
+                    connection: 0, gone: None, touch: Touchpad::new(), others: Vec::new(), held: [0.0; TARGETS], fresh: 0, guide: false, window: (0, 0), shows: Shows::Hide, buttons: true, scene: Scene::default(), places: Vec::new(), pen: None, tapped: None,
+                    news: None, maps: None, keys: false, pictures: Default::default(), ahead: [0; DISPLAYS],
                 };
                 clients.push(Arc::new(Client { id: id.into(), state: Mutex::new(state), wake: Condvar::new() }));
                 clients.last()?.clone()
             }
         };
         let mut state = lock(&client.state);
-        state.touch.let_go();
+        state.let_go();
+        (state.others, state.maps) = (Vec::new(), None);
         // It says anew how large it is and what it shows. Until then that is what it was, or the window would flicker.
         (state.connection, state.gone, state.window, state.places, state.ahead) = (number, None, (0, 0), Vec::new(), [0; DISPLAYS]);
         (state.pen, state.tapped, state.news, state.keys, state.pictures) = (None, None, None, false, Default::default());
@@ -699,14 +756,16 @@ impl Web {
             let Some((_, pad)) = self.pads.iter().find(|p| Arc::ptr_eq(&p.0, client)) else { continue };
             let scene = scene(pad.id);
             let mut state = lock(&client.state);
-            pad.press(&state.touch.take());
-            if std::mem::take(&mut state.touch.home) {
+            pad.press(&state.take());
+            let guide = std::mem::take(&mut state.guide) && settings.pause_by().guide;
+            if std::mem::take(&mut state.touch.home) || guide {
                 home = Some(pad.id);
             }
             // The first is for a page that has just said how large it is, and nothing came of that as there was no scene yet.
             if state.scene != scene {
                 state.scene = scene;
                 state.renew(&shared.stream);
+                state.renew_maps();
                 client.wake.notify_all();
             }
             wanted |= state.wanted();
