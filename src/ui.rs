@@ -71,6 +71,8 @@ pub enum Place {
     Lockstep,
     /// How the two screens of a console are placed
     DualScreen,
+    /// Whether it is on, and what it streams
+    HttpGamepad,
     Achievements,
     Manual,
     /// Whether to do these after all

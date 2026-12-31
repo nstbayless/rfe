@@ -2,6 +2,7 @@
 //! that it has in the desktop window. What there is to choose then is the same for both.
 use crate::fetches;
 use super::*;
+use super::dns_pages::How;
 use crate::core::{options_of, CoreOption, Options};
 use crate::cores::{for_system, Progress};
 use crate::home::Line;
@@ -482,17 +483,17 @@ impl Qt {
     }
 
     /// Like `pick`, from the line `at` on. Whether left or right was pressed is told too: up or down
-    pub(super) fn pick_at(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool) -> Option<(usize, Option<bool>)> {
+    pub(super) fn pick_at(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool) -> Option<(usize, How)> {
         self.pick_until(title, text, problem, lines, at, turns, &|| false).ok().flatten()
     }
 
     /// The same, but Err as soon as `other` says so: the page is to be another one.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pick_until(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool, other: &dyn Fn() -> bool) -> Result<Option<(usize, Option<bool>)>, ()> {
+    pub(super) fn pick_until(&mut self, title: &str, text: &str, problem: &str, lines: &[Line], at: usize, turns: bool, other: &dyn Fn() -> bool) -> Result<Option<(usize, How)>, ()> {
         self.answers.clear();
         let (head, subtitle) = title.split_once('\n').unwrap_or((title, ""));
         if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, about: l.about, facts: l.facts.clone(), boxed: l.boxed.clone(), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, value: l.value.clone(), note: l.note.clone(), count: l.count, fixed: self.reading || l.grey, grey: l.grey, about: l.about, facts: l.facts.clone(), boxed: l.boxed.clone(), resets: l.resets, ..Default::default() }).collect();
             menu.show(&Page { title: head, subtitle, text, problem, items, turns, mono: self.mono, actions: self.apart, ..Default::default() });
             menu.point_at(at.min(lines.len().saturating_sub(1)));
         } else {
@@ -520,8 +521,9 @@ impl Qt {
                 return Ok(None);
             }
             match self.answer() {
-                Some(Answer::Line(n)) => return Ok(Some((n, None))),
-                Some(Answer::Turn(n, up)) => return Ok(Some((n, Some(up)))),
+                Some(Answer::Line(n)) => return Ok(Some((n, How::Chosen))),
+                Some(Answer::Turn(n, up)) => return Ok(Some((n, How::Turned(up)))),
+                Some(Answer::Reset(n)) => return Ok(Some((n, How::Alt))),
                 Some(Answer::Back) => return Ok(None),
                 None if other() => return Err(()),
                 _ => std::thread::sleep(Duration::from_millis(8)),
@@ -585,7 +587,10 @@ impl Qt {
                 Some(c) => categories.iter().find(|k| k.0 == *c).map_or(String::new(), |k| k.1.clone()),
             };
             let text = if core.is_none() { t!("Core options require an installed core.") } else if page.is_none() { name } else { "" };
-            let Some((n, turn)) = self.pick_at(&format!("{title}\n{subtitle}"), text, &std::mem::take(&mut problem), &plain(&lines), at, true) else {
+            let mut lines = plain(&lines);
+            let options = before..before + shown.len();
+            lines.iter_mut().enumerate().for_each(|(i, l)| l.resets = options.contains(&i) || page.is_none() && i == 0);
+            let Some((n, how)) = self.pick_at(&format!("{title}\n{subtitle}"), text, &std::mem::take(&mut problem), &lines, at, true) else {
                 if self.closing || page.is_none() {
                     return Ok(());
                 }
@@ -593,22 +598,25 @@ impl Qt {
                 continue;
             };
             at = n;
-            let up = turn.unwrap_or(true);
-            let result = if page.is_none() && n == 0 {
+            let up = how.turn().unwrap_or(true);
+            let resets = how == How::Alt;
+            let result = if resets && page.is_none() && n == 0 {
+                self.settings.set_own_shader(&key, None)
+            } else if page.is_none() && n == 0 {
                 // "" is no shader.
                 let all: Vec<&str> = std::iter::once("").chain(shaders.iter().map(|s| s.id.as_str())).collect();
                 let now = self.settings.own_shader(&key).map(|s| s.unwrap_or_default());
                 let next = turned(&all, now.as_deref(), up);
                 self.settings.set_own_shader(&key, next.map(|s| Some(s).filter(|s| !s.is_empty())))
             } else if n < before {
-                if turn.is_none() {
+                if how == How::Chosen {
                     (page, first, at) = (Some(categories[n - 1].0.clone()), n, 0);
                 }
                 Ok(())
             } else if let Some(o) = shown.get(n - before) {
                 let all: Vec<&str> = o.values.iter().map(|v| v.0.as_str()).collect();
-                self.settings.set_own_option(&key, id, &o.key, turned(&all, own.get(&o.key).map(String::as_str), up))
-            } else if turn.is_none() {
+                self.settings.set_own_option(&key, id, &o.key, if resets { None } else { turned(&all, own.get(&o.key).map(String::as_str), up) })
+            } else if how == How::Chosen {
                 own.keys().try_for_each(|o| self.settings.set_own_option(&key, id, o, None)).and_then(|()| self.settings.set_own_shader(&key, None))
             } else {
                 Ok(())

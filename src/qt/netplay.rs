@@ -62,6 +62,8 @@ pub(super) struct Shown {
     pub still: bool,
     /// See `Page::alt`.
     pub alt: Option<&'static str>,
+    /// The lines with a value can be set back to what is usual: `How::Alt`
+    pub resets: bool,
     /// See `Page::leaves`.
     pub leaves: Option<Leaves<'static>>,
 }
@@ -120,7 +122,7 @@ impl Qt {
     /// Shows a page of netplay's. `at`: the line that the hand is on
     pub(super) fn show_netplay(&mut self, page: &Shown, at: usize) {
         let items: Vec<Item> = page.lines.iter().map(|(name, value, note, works)| {
-            Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, still: value.is_empty(), picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), fixed: !works, grey: !works, still: value.is_empty(), resets: page.resets && !value.is_empty(), picture: page.cover.clone(), aside: page.about.clone(), ..Default::default() }
         }).collect();
         if let Some(menu) = &mut self.menu {
             menu.show(&Page { title: &page.title, text: &page.text, turns: !page.still, players: page.players.clone(), aside: page.cover.is_some(), actions: page.actions, below: page.below, alt: page.alt, cover: page.cover.as_deref(), leaves: page.leaves, items, ..Default::default() });
@@ -147,22 +149,23 @@ impl Qt {
     }
 
     /// Shows a page of lines until one of them is chosen. None: back, or it is over
-    fn pick_netplay(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, at: usize) -> Option<(usize, Option<bool>)> {
-        self.pick_with_actions(title, text, lines, 0, at)
+    fn pick_netplay(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, at: usize) -> Option<(usize, How)> {
+        self.pick_with_actions(title, text, lines, 0, false, at)
     }
 
-    /// The same. `actions`: see `Shown::actions`
-    fn pick_with_actions(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, actions: usize, at: usize) -> Option<(usize, Option<bool>)> {
+    /// The same. `actions`, `resets`: as in `Shown`
+    fn pick_with_actions(&mut self, title: &str, text: &str, lines: Vec<(String, String, String, bool)>, actions: usize, resets: bool, at: usize) -> Option<(usize, How)> {
         let works: Vec<bool> = lines.iter().map(|l| l.3).collect();
         self.answers.clear();
-        self.show_netplay(&Shown { title: title.into(), text: text.into(), lines, actions, ..Default::default() }, at);
+        self.show_netplay(&Shown { title: title.into(), text: text.into(), lines, actions, resets, ..Default::default() }, at);
         loop {
             if self.poll().quit {
                 return None;
             }
             match self.answer() {
-                Some(Answer::Line(n)) if works.get(n) == Some(&true) => return Some((n, None)),
-                Some(Answer::Turn(n, up)) if works.get(n) == Some(&true) => return Some((n, Some(up))),
+                Some(Answer::Line(n)) if works.get(n) == Some(&true) => return Some((n, How::Chosen)),
+                Some(Answer::Turn(n, up)) if works.get(n) == Some(&true) => return Some((n, How::Turned(up))),
+                Some(Answer::Reset(n)) if works.get(n) == Some(&true) => return Some((n, How::Alt)),
                 Some(Answer::Back) => return None,
                 _ => std::thread::sleep(Duration::from_millis(8)),
             }
@@ -231,12 +234,13 @@ impl Qt {
                 (t!("Username").to_string(), own.name.clone(), t!("Shown to other players, and in games that ask for a name").to_string(), true),
                 (t!("Colour").to_string(), format!("#{r:02x}{g:02x}{b:02x}"), t!("Shown to other players. Select to restore the default.").to_string(), true),
             ];
-            let page = Shown { title: t!("Username and Colour").into(), text: problem, lines, players: vec![(own.name, own.colour, String::new())], ..Default::default() };
+            let page = Shown { title: t!("Username and Colour").into(), text: problem, lines, players: vec![(own.name, own.colour, String::new())], resets: true, ..Default::default() };
             let Some((n, how)) = self.pick_or_alt(&page, at) else { return };
             at = n;
             problem = match (n, how) {
                 (0, How::Chosen) => self.type_username(dirs),
-                (1, How::Chosen) => identity::set_colour(dirs, None),
+                (0, How::Alt) => identity::set_name(dirs, ""),
+                (1, How::Chosen | How::Alt) => identity::set_colour(dirs, None),
                 (1, How::Turned(up)) => identity::set_colour(dirs, Some(identity::turned(own.colour, up))),
                 _ => Ok(()),
             }.err().unwrap_or_default();
@@ -261,15 +265,16 @@ impl Qt {
                 (t!("Perpetual delay").to_string(), frames(test.delay), t!("Delay inputs like in Netplay. Should not tax CPU at all.").to_string(), true),
             ];
             let text = if problem.is_empty() { t!("Emulates the load of netplay, without other clients") } else { &problem };
-            let Some((n, up)) = self.pick_with_actions(t!("Stress test"), text, lines, 1, at) else { break };
+            let Some((n, how)) = self.pick_with_actions(t!("Stress test"), text, lines, 1, true, at) else { break };
             at = n;
             // That is not a value to be turned.
-            if n == 0 && up.is_some() {
+            if n == 0 && how != How::Chosen {
                 continue;
             }
-            let up = up.unwrap_or(true);
+            let up = how.turn().unwrap_or(true);
             // Round the ends
             let turned = |now: u64, least: u64, most: u64| match up {
+                _ if how == How::Alt => least,
                 true if now >= most => least,
                 true => now + 1,
                 false if now <= least => most,
@@ -314,11 +319,11 @@ impl Qt {
                     (t!("Band").to_string(), band.name().to_string(), t!("Not every device can host on 5 GHz").to_string(), true),
                     (t!("Start Hosting").to_string(), String::new(), about(way).to_string(), true),
                 ];
-                let Some((n, up)) = self.pick_netplay(&title, "", lines, at) else { return };
+                let Some((n, how)) = self.pick_with_actions(&title, "", lines, 0, true, at) else { return };
                 at = n;
                 if n == 0 {
-                    band = band.next(up.unwrap_or(true));
-                } else if up.is_none() {
+                    band = if how == How::Alt { Band::default() } else { band.next(how.turn().unwrap_or(true)) };
+                } else if how == How::Chosen {
                     break;
                 }
             }
@@ -420,11 +425,11 @@ impl Qt {
                 (t!("Start Hosting").to_string(), String::new(), t!("Port {port}", port = PORT), true),
             ];
             let title = format!("{} ({})", t!("Host"), if tcp { t!("TCP/IP") } else { t!("UDP/IP") });
-            let Some((n, up)) = self.pick_netplay(&title, "", lines, at) else { return };
+            let Some((n, how)) = self.pick_with_actions(&title, "", lines, 0, true, at) else { return };
             at = n;
             if n == 0 {
-                found = !found;
-            } else if up.is_none() {
+                found = !found || how == How::Alt;
+            } else if how == How::Chosen {
                 match Session::host(dirs, identity::own(dirs), tcp, PORT) {
                     Ok(mut session) => {
                         session.is_found = found;
@@ -690,7 +695,7 @@ impl Qt {
         let session_lines = self.session_lines();
         Shown {
             title: if session.is_host { t!("Hosting").into() } else if session.host.is_empty() { t!("Join").into() } else { session.host.clone() }, text, players, about, cover: session.cover.clone().filter(|_| !session.is_host),
-            still: false, alt: None, actions: 0,
+            still: false, alt: None, actions: 0, resets: true,
             leaves: (self.menu.is_some() && !session.is_host && !session.is_joining()).then(|| if self.holds_back() { Leaves::Held(t!("hold to disconnect")) } else { Leaves::Twice(t!("press twice to disconnect")) }),
             below: session_lines.iter().filter(|l| l.what == Do::Proceed).count(),
             lines: session_lines.into_iter().map(|l| (l.name, l.value, l.note, l.works)).collect(),
@@ -752,7 +757,7 @@ impl Qt {
                 }
                 self.over_lobby = true;
                 if self.pick(t!("Netplay"), &text, "", &choices) == Some(0) && update {
-                    self.do_in_lobby(dirs, Do::Core, None);
+                    self.do_in_lobby(dirs, Do::Core, How::Chosen);
                 }
                 self.over_lobby = false;
                 shown = None;
@@ -779,9 +784,10 @@ impl Qt {
                 self.netplay.iter_mut().for_each(Session::leave);
                 continue;
             }
-            let (n, up) = match self.answer() {
-                Some(Answer::Line(n)) => (n, None),
-                Some(Answer::Turn(n, up)) => (n, Some(up)),
+            let (n, how) = match self.answer() {
+                Some(Answer::Line(n)) => (n, How::Chosen),
+                Some(Answer::Turn(n, up)) => (n, How::Turned(up)),
+                Some(Answer::Reset(n)) => (n, How::Alt),
                 Some(Answer::Back) if leaves => {
                     if let Some((id, source)) = self.hold_back() {
                         held = held.or(Some((id, source, Instant::now())));
@@ -792,18 +798,18 @@ impl Qt {
                     continue;
                 }
                 Some(Answer::Back) if self.is_hosting() => return None,
-                Some(Answer::Back) => (usize::MAX, None),
+                Some(Answer::Back) => (usize::MAX, How::Chosen),
                 _ => {
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }
             };
             let what = lines.get(n).filter(|l| l.works).map(|l| l.what).or((n == usize::MAX).then_some(Do::Leave));
-            let Some(what) = what.filter(|w| up.is_none() || matches!(w, Do::Protocol | Do::Consoles | Do::Rollback | Do::Delay | Do::Lock)) else { continue };
+            let Some(what) = what.filter(|w| how == How::Chosen || matches!(w, Do::Protocol | Do::Consoles | Do::Rollback | Do::Delay | Do::Lock)) else { continue };
             at = what;
             shown = None;
             self.over_lobby = true;
-            let done = self.do_in_lobby(dirs, what, up);
+            let done = self.do_in_lobby(dirs, what, how);
             self.over_lobby = false;
             if done || self.closing {
                 return None;
@@ -812,8 +818,25 @@ impl Qt {
     }
 
     /// True: the lobby's page is left.
-    fn do_in_lobby(&mut self, dirs: &Dirs, what: Do, up: Option<bool>) -> bool {
+    fn do_in_lobby(&mut self, dirs: &Dirs, what: Do, how: How) -> bool {
         let Some(session) = &mut self.netplay else { return true };
+        if how == How::Alt {
+            match what {
+                Do::Rollback => session.reset_rollback(),
+                Do::Lock => session.set_locked(false),
+                _ => {
+                    let (rules, usual) = (session.rules, session.usual());
+                    session.set_rules(match what {
+                        Do::Protocol => Rules { packets: usual.packets, ..rules },
+                        Do::Consoles => Rules { each: usual.each, ..rules },
+                        Do::Delay => Rules { delay: usual.delay, ..rules },
+                        _ => rules,
+                    });
+                }
+            }
+            return false;
+        }
+        let up = how.turn();
         let rules = session.rules;
         let most = session.offer.as_ref().map_or(0, |o| abilities(&o.core).most_rollback.min(MOST_ROLLBACK));
         // Once around if it was chosen, else as far as it goes

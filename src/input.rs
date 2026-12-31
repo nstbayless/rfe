@@ -425,6 +425,7 @@ impl Model {
     /// `address`: on Bluetooth
     fn name(self, address: &str) -> Option<&'static str> {
         match self.kind {
+            _ if self.is_web() => Some("HTTP gamepad"),
             _ if is_micro(self.ids) => Some("8BitDo Micro"),
             Kind::SwitchPro if is_8bitdo(address) => Some("Switch Pro (8BitDo)"),
             kind => kind.name(),
@@ -436,7 +437,7 @@ impl Model {
         let has = |button| facts.has & bit(Source::Button(button)) != 0;
         let stick = facts.has & bit(Source::Axis(Axis::LeftX, false)) != 0;
         let model = Model { has: facts.has, ids: facts.ids, ..Kind::Standard.into() };
-        if facts.ids == crate::touchpad::IDS {
+        if [crate::touchpad::IDS, crate::touchpad::WEB_IDS].contains(&facts.ids) {
             return Model { kind: Kind::Touch, ..model };
         }
         if let Some(kind) = mappings::kind_for(facts.ids) {
@@ -474,6 +475,16 @@ impl Model {
             _ => kind.usual_faces(),
         };
         Model { kind, faces, has, ids: facts.ids }
+    }
+
+    /// Is it on a page in somebody's browser?
+    pub fn is_web(self) -> bool {
+        self.ids == crate::touchpad::WEB_IDS
+    }
+
+    /// Is it on this device's own screen?
+    pub fn is_touch_screen(self) -> bool {
+        self.kind == Kind::Touch && !self.is_web()
     }
 
     pub fn has(self, source: Source) -> bool {
@@ -864,6 +875,14 @@ impl Host {
 
     fn of(pad: &Gamepad) -> Host {
         let (ids, name) = (pad.ids(), pad.name());
+        if ids == crate::touchpad::WEB_IDS {
+            let mut has = 0;
+            Button::ALL.iter().filter(|b| pad.has_button(**b)).for_each(|b| has |= bit(Source::Button(*b)));
+            Axis::ALL.iter().filter(|a| pad.has_axis(**a)).for_each(|a| has |= bit(Source::Axis(*a, false)));
+            // It is called what tells it from others.
+            let model = Model { has, ids, ..Kind::Touch.into() };
+            return Host { id: pad.id, model, bus: Bus::Other, steams: false, name: model.name("").unwrap_or_default().into(), address: pad.own_name() };
+        }
         let handle = pad.steam_handle();
         let devices = if handle != 0 { std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default() } else { String::new() };
         let real_ids = unmasked(&devices, ids);

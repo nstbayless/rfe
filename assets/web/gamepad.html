@@ -1,0 +1,379 @@
+<!doctype html>
+<!-- The HTTP gamepad: src/webpad.rs serves it. It draws what it is told to, and says where the fingers are. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#101116">
+<title>rfe</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #101116; color: #e6e8f0; font: 16px/1.35 system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* Everything is in here, which may be turned clockwise: the safe areas are the screen's, as seen from in here. */
+#root { position: fixed; left: 0; top: 0; width: 100%; height: 100%; --top: env(safe-area-inset-top); --right: env(safe-area-inset-right); --bottom: env(safe-area-inset-bottom); --left: env(safe-area-inset-left); }
+#root { transform-origin: 0 0; }
+#root.by90 { --top: env(safe-area-inset-right); --right: env(safe-area-inset-bottom); --bottom: env(safe-area-inset-left); --left: env(safe-area-inset-top); }
+#root.by180 { --top: env(safe-area-inset-bottom); --right: env(safe-area-inset-left); --bottom: env(safe-area-inset-top); --left: env(safe-area-inset-right); }
+#root.by270 { --top: env(safe-area-inset-left); --right: env(safe-area-inset-top); --bottom: env(safe-area-inset-right); --left: env(safe-area-inset-bottom); }
+/* The stage, the open menu and the bar are side by side, or below each other: nothing covers anything, the stage gets what is left. */
+#all { position: absolute; inset: 0; display: flex; flex-direction: row; padding: var(--top) var(--right) var(--bottom) var(--left); }
+.upright #all { flex-direction: column-reverse; }
+#stage { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; }
+#stage canvas { position: absolute; display: block; pointer-events: none; }
+#keys { left: 0; top: 0; width: 100%; height: 100%; }
+#bar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 6px 5px; }
+#bar > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 50px; min-height: 42px; padding: 4px 5px; border: 0; border-radius: 9px; background: #262934; color: inherit; font: inherit; font-size: 11px; opacity: .85; }
+.upright #bar { flex-direction: row; justify-content: flex-end; padding: 4px 6px; }
+.upright #bar > button { flex-direction: row; gap: 7px; min-height: 34px; padding: 0 10px; font-size: 15px; }
+#bar > button.on { background: #3b4152; opacity: 1; }
+#bar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.menu { flex: none; width: min(270px, 42%); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 6px; background: #1b1d25; }
+.upright .menu { width: auto; max-height: 45%; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 12px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; }
+.menu button::before { content: ""; flex: none; width: 18px; height: 18px; border: 2px solid #9aa0b4; border-radius: 50%; }
+.menu button.box::before { border-radius: 4px; }
+.menu button.plain::before { display: none; }
+.menu button.on::before { border-color: #58a6ff; background: #58a6ff; box-shadow: inset 0 0 0 3px #262934; }
+.menu button:disabled { opacity: .4; }
+.menu .title { padding: 8px 12px 2px; font-size: 13px; color: #9aa0b4; }
+.menu .about { padding: 8px 12px 6px; font-size: 13px; color: #9aa0b4; }
+#denied { position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .78); color: #ff4a4a; font-size: 19px; font-weight: 600; text-align: center; pointer-events: none; }
+#denied.fades { opacity: 0; transition: opacity 2s linear; }
+#lost { position: absolute; z-index: 4; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .5); }
+#lost > div { max-width: 86%; padding: 18px 26px; border: 2px solid #ffb02e; border-radius: 14px; background: #2b2416; text-align: center; }
+#lost b { display: block; font-size: 19px; color: #ffc861; }
+#lost button { margin-top: 12px; padding: 9px 18px; border: 0; border-radius: 9px; background: #ffb02e; color: #201a0c; font: inherit; font-weight: 600; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="root">
+<div id="all">
+<div id="stage"><canvas id="screen0" hidden></canvas><canvas id="screen1" hidden></canvas><canvas id="keys"></canvas><div id="denied" hidden></div></div>
+<div id="menu" class="menu" hidden></div>
+<div id="bar">
+<button id="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M5.5 18.5l2.1-2.1M16.4 7.6l2.1-2.1"/><circle cx="12" cy="12" r="6.6"/></svg></button>
+</div>
+</div>
+<div id="lost" hidden><div><b></b><span></span><br><button hidden></button></div></div>
+</div>
+<script>
+"use strict";
+const T = /*TEXTS*/{};
+const $ = id => document.getElementById(id);
+const root = $("root"), stage = $("stage"), keys = $("keys"), screens = [$("screen0"), $("screen1")];
+
+/* What the user chose, for consoles with one screen and with two: "show", and "buttons" if they said so */
+let kept = {};
+try { kept = JSON.parse(localStorage.getItem("rfe") || "{}") || {}; } catch (e) {}
+if (!/^[0-9a-f]{8}$/.test(kept.id || ""))
+    kept.id = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join("");
+const keep = () => { try { localStorage.setItem("rfe", JSON.stringify(kept)); } catch (e) {} };
+keep();
+
+let scene = { dual: false, game: false, registered: false, second: false, pictures: [] };
+let socket = null, heard = 0, replaced = false, ratio = 1, said = "", size = "";
+
+const kind = () => scene.dual ? "two" : "one";
+const own = () => kept[kind()] || (kept[kind()] = {});
+const choices = () => scene.dual ? ["top", "bottom", "both", "hide"] : ["show", "hide"];
+const shows = () => choices().includes(own().show) ? own().show : scene.dual ? "bottom" : "hide";
+/* On a DS or 3DS that somebody else plays with a gamepad, this is only its screen, unless the user wants it otherwise. */
+const buttons = () => shows() === "hide" || (own().buttons ?? !(scene.dual && scene.registered && scene.second));
+
+function say(message) {
+    if (socket && socket.readyState === 1)
+        socket.send(JSON.stringify(message));
+}
+
+const turns = () => [90, 180, 270].includes(kept.turn) ? kept.turn : 0;
+
+/* By so much clockwise, from how the device shows it: a page cannot decide that by itself, on iPhones not even in fullscreen. */
+function turn() {
+    const [w, h, by] = [innerWidth, innerHeight, turns()], across = by % 180 !== 0;
+    for (const other of [90, 180, 270])
+        root.classList.toggle("by" + other, by === other);
+    root.classList.toggle("upright", (h > w) !== across);
+    [root.style.width, root.style.height] = across ? [h + "px", w + "px"] : ["", ""];
+    const [x, y] = [by === 90 || by === 180 ? w : 0, by === 180 || by === 270 ? h : 0];
+    root.style.transform = by ? `translate(${x}px, ${y}px) rotate(${by}deg)` : "";
+}
+
+/* Tells rfe how large this is and what it shows, if that is new. */
+function renew() {
+    ratio = Math.min(window.devicePixelRatio || 1, 3);
+    const now = { t: "size", w: Math.round(stage.clientWidth * ratio), h: Math.round(stage.clientHeight * ratio) };
+    const show = { t: "show", what: shows(), buttons: buttons() };
+    if (JSON.stringify(show) !== said) {
+        said = JSON.stringify(show);
+        say(show);
+    }
+    if (JSON.stringify(now) !== size) {
+        size = JSON.stringify(now);
+        fingers.clear();
+        say(now);
+    }
+}
+
+/* --- the connection */
+
+function connect() {
+    if (replaced)
+        return;
+    const own = socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?id=" + kept.id);
+    own.binaryType = "arraybuffer";
+    heard = Date.now();
+    let ended = false;
+    const end = () => {
+        if (ended)
+            return;
+        ended = true;
+        own.onmessage = own.onopen = null;
+        own.close();
+        if (socket !== own)
+            return;
+        socket = null;
+        fingers.clear();
+        lose();
+        setTimeout(connect, 600);
+    };
+    own.onopen = () => {
+        heard = Date.now();
+        (said = "", size = "");
+        sprites.clear();
+        $("lost").hidden = true;
+        clearTimeout(losing);
+        losing = 0;
+        renew();
+    };
+    own.onmessage = e => {
+        heard = Date.now();
+        typeof e.data === "string" ? hear(JSON.parse(e.data)) : receive(e.data);
+    };
+    own.onclose = own.onerror = own.end = end;
+}
+
+let losing = 0;
+/* Not for the blink of an eye */
+function lose() {
+    if (!losing)
+        losing = setTimeout(() => warn(T.lost, T.again), 300);
+}
+
+function warn(title, text, button) {
+    const box = $("lost");
+    box.querySelector("b").textContent = title;
+    box.querySelector("span").textContent = text;
+    box.querySelector("button").hidden = !button;
+    box.querySelector("button").textContent = button || "";
+    box.hidden = false;
+}
+
+$("lost").querySelector("button").onclick = () => { replaced = false; warn(T.lost, T.again); connect(); };
+
+setInterval(() => {
+    say({ t: "here" });
+    if (socket && Date.now() - heard > 3200)
+        socket.end();
+}, 1000);
+
+function hear(message) {
+    if (message.t === "scene") {
+        const game = scene.game;
+        scene = message;
+        if (game !== scene.game)
+            $("denied").hidden = true;
+        place();
+        renew();
+        if (!$("menu").hidden)
+            fill();
+    } else if (message.t === "keys") {
+        draw(message.l);
+    } else if (message.t === "replaced") {
+        replaced = true;
+        socket.onclose = socket.onerror = null;
+        socket.close();
+        socket = null;
+        clearTimeout(losing);
+        losing = 0;
+        warn(T.replaced, "", T.here);
+    }
+}
+
+function receive(data) {
+    const view = new DataView(data);
+    if (view.getUint8(0) === 1)
+        sprites.set(view.getUint32(1, true), createImageBitmap(new Blob([data.slice(5)], { type: "image/png" })));
+    else
+        show(view.getUint8(1), new Blob([new Uint8Array(data, 2)], { type: "image/jpeg" }));
+}
+
+/* --- what there is to see */
+
+const sprites = new Map();
+let newest = 0;
+
+async function draw(list) {
+    const number = ++newest;
+    const all = await Promise.all(list.map(k => sprites.get(k[0])));
+    if (number !== newest)
+        return;
+    const [w, h] = [Math.round(stage.clientWidth * ratio), Math.round(stage.clientHeight * ratio)];
+    if (keys.width !== w || keys.height !== h)
+        [keys.width, keys.height] = [w, h];
+    const to = keys.getContext("2d");
+    to.clearRect(0, 0, w, h);
+    to.globalAlpha = .88;
+    list.forEach((k, i) => all[i] && to.drawImage(all[i], k[1], k[2]));
+}
+
+/* The one that is being decoded, for each display: they stay in order. */
+const decoding = [Promise.resolve(), Promise.resolve()];
+
+function show(display, blob) {
+    const from = socket;
+    const image = createImageBitmap(blob).catch(() => null);
+    decoding[display] = decoding[display].then(() => image).then(image => {
+        if (image && scene.pictures.some(p => p[0] === display)) {
+            const to = screens[display];
+            if (to.width !== image.width || to.height !== image.height) {
+                [to.width, to.height] = [image.width, image.height];
+                place();
+            }
+            to.getContext("2d", { alpha: false }).drawImage(image, 0, 0);
+            image.close();
+            to.hidden = false;
+        }
+        if (from === socket)
+            say({ t: "got", d: display });
+    });
+}
+
+const at = (element, x, y, w, h) => {
+    [element.style.left, element.style.top, element.style.width, element.style.height] = [x, y, w, h].map(v => v / ratio + "px");
+};
+
+function place() {
+    screens.forEach((canvas, display) => {
+        const p = scene.pictures.find(p => p[0] === display);
+        if (!p) {
+            canvas.hidden = true;
+            return;
+        }
+        at(canvas, ...p.slice(1));
+        /* Large pixels stay sharp. */
+        canvas.style.imageRendering = p[3] >= canvas.width * 2 ? "pixelated" : "auto";
+    });
+    if (scene.pictures.length) {
+        const [left, top] = [1, 2].map(i => Math.min(...scene.pictures.map(p => p[i])));
+        const [right, bottom] = [1, 2].map(i => Math.max(...scene.pictures.map(p => p[i] + p[i + 2])));
+        at($("denied"), left, top, right - left, bottom - top);
+    } else {
+        $("denied").hidden = true;
+    }
+}
+
+let fading = [];
+function deny() {
+    const box = $("denied");
+    fading.forEach(clearTimeout);
+    box.textContent = T.unregistered;
+    box.hidden = false;
+    box.classList.remove("fades");
+    fading = [setTimeout(() => box.classList.add("fades"), 3000), setTimeout(() => { box.hidden = true; }, 5000)];
+}
+
+/* --- fingers */
+
+const fingers = new Set();
+const where = e => {
+    const [cx, cy, w, h] = [e.clientX, e.clientY, innerWidth, innerHeight];
+    const [x, y] = { 0: [cx, cy], 90: [cy, w - cx], 180: [w - cx, h - cy], 270: [h - cy, cx] }[turns()];
+    return { i: e.pointerId, x: (x - stage.offsetLeft) * ratio, y: (y - stage.offsetTop) * ratio };
+};
+stage.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    if (e.pointerType === "mouse" && e.button !== 0)
+        return;
+    const finger = where(e);
+    fingers.add(e.pointerId);
+    try { stage.setPointerCapture(e.pointerId); } catch (e) {}
+    say({ t: "down", ...finger });
+    /* Only the lower screen is one to touch. */
+    const inside = p => finger.x >= p[1] && finger.x < p[1] + p[3] && finger.y >= p[2] && finger.y < p[2] + p[4];
+    if (scene.game && scene.dual && !scene.registered && scene.pictures.some(p => p[0] === 1) && scene.pictures.some(inside))
+        deny();
+});
+stage.addEventListener("pointermove", e => {
+    if (fingers.has(e.pointerId))
+        say({ t: "move", ...where(e) });
+});
+for (const name of ["pointerup", "pointercancel"])
+    stage.addEventListener(name, e => {
+        if (fingers.delete(e.pointerId))
+            say({ t: "up", i: e.pointerId });
+    });
+for (const name of ["contextmenu", "gesturestart", "dblclick", "selectstart"])
+    document.addEventListener(name, e => e.preventDefault());
+document.addEventListener("touchmove", e => { if (!e.target.closest(".menu")) e.preventDefault(); }, { passive: false });
+document.addEventListener("visibilitychange", () => { fingers.clear(); say({ t: "off" }); });
+addEventListener("blur", () => { fingers.clear(); say({ t: "off" }); });
+
+/* --- the menu at the top right */
+
+function item(name, look, on, act) {
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.className = look + (on ? " on" : "");
+    button.onclick = () => { act(); keep(); turn(); renew(); fill(); };
+    $("menu").append(button);
+    return button;
+}
+
+function text(look, what) {
+    const line = document.createElement("div");
+    line.className = look;
+    line.textContent = what;
+    $("menu").append(line);
+}
+
+function fill() {
+    const menu = $("menu"), scrolled = menu.scrollTop;
+    menu.replaceChildren();
+    text("title", T.screen);
+    for (const what of choices())
+        item(T[what], "", shows() === what, () => { own().show = what; });
+    /* Without a picture there would be nothing left. */
+    item(T.buttons, "box", buttons(), () => { own().buttons = !buttons(); }).disabled = shows() === "hide";
+    text("title", T.orientation);
+    for (const by of [0, 90, 180, 270])
+        item(by + "\u00b0", "", turns() === by, () => { kept.turn = by; });
+    const page = document.documentElement;
+    if (page.requestFullscreen)
+        item(T.full, "box", !!document.fullscreenElement, () => { (document.fullscreenElement ? document.exitFullscreen() : page.requestFullscreen()).catch(() => {}); });
+    text("about", T.quality);
+    text("about", T.gamepad + " #" + kept.id.slice(0, 4).toUpperCase());
+    menu.scrollTop = scrolled;
+}
+
+$("settings").onclick = () => {
+    const menu = $("menu");
+    menu.hidden = !menu.hidden;
+    $("settings").classList.toggle("on", !menu.hidden);
+    if (!menu.hidden)
+        fill();
+};
+document.addEventListener("fullscreenchange", () => { if (!$("menu").hidden) fill(); });
+$("settings").setAttribute("aria-label", T.settings);
+
+turn();
+addEventListener("resize", () => { turn(); renew(); });
+new ResizeObserver(renew).observe(stage);
+connect();
+</script>
+</body>
+</html>

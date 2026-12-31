@@ -223,7 +223,7 @@ mod tests {
     /// The texts in the code, in the order in which they are there
     fn in_code() -> Vec<Entry> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files: Vec<PathBuf> = ["src", "src/qt", "src/netplay"].iter().flat_map(|d| std::fs::read_dir(root.join(d)).unwrap()).map(|e| e.unwrap().path())
+        let mut files: Vec<PathBuf> = ["src", "src/qt", "src/netplay", "src/webpad"].iter().flat_map(|d| std::fs::read_dir(root.join(d)).unwrap()).map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "rs" || e == "cpp") && !p.ends_with("text.rs")).collect();
         files.push(root.join("gamechecker/src/inspect.rs"));
         files.sort();

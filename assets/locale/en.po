@@ -638,7 +638,7 @@ msgstr "Bank 0"
 msgid "Bank 1"
 msgstr "Bank 1"
 
-#: gamechecker/src/inspect.rs
+#: gamechecker/src/inspect.rs src/webpad/server.rs
 #, fuzzy
 msgid "Orientation"
 msgstr "Orientation"
@@ -1543,7 +1543,7 @@ msgstr "{free} free ({folder})"
 msgid "never played"
 msgstr "never played"
 
-#: src/dual.rs src/qt/home.rs src/setup.rs
+#: src/dual.rs src/qt/home.rs src/setup.rs src/webpad.rs
 #, fuzzy
 msgid "Automatic"
 msgstr "Automatic"
@@ -1580,8 +1580,8 @@ msgstr "Bottom only"
 
 #: src/dual.rs
 #, fuzzy
-msgid "Uses a second display if there is one, or else suits the shape of the window"
-msgstr "Uses a second display if there is one, or else suits the shape of the window"
+msgid "Uses a second display if there is one, or else suits the shape of the window. A screen that an HTTP gamepad shows is left out"
+msgstr "Uses a second display if there is one, or else suits the shape of the window. A screen that an HTTP gamepad shows is left out"
 
 #: src/dual.rs
 #, fuzzy
@@ -1715,7 +1715,7 @@ msgstr "Categories updated"
 msgid "Search"
 msgstr "Search"
 
-#: src/home.rs src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#: src/home.rs src/qt/home.rs src/qt/pause.rs src/qt.cpp src/webpad/server.rs
 #, fuzzy
 msgid "Settings"
 msgstr "Settings"
@@ -2291,10 +2291,20 @@ msgstr "done"
 msgid "cancel"
 msgstr "cancel"
 
+#: src/menu.rs src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.cpp src/qt.rs
+#, fuzzy
+msgid "OK"
+msgstr "OK"
+
 #: src/menu.rs
 #, fuzzy
 msgid "hold: fine steps"
 msgstr "hold: fine steps"
+
+#: src/menu.rs
+#, fuzzy
+msgid "reset"
+msgstr "reset"
 
 #: src/menu.rs
 #, fuzzy
@@ -2370,6 +2380,11 @@ msgstr "Input Test"
 #, fuzzy
 msgid "READY"
 msgstr "READY"
+
+#: src/menu.rs src/qt.cpp
+#, fuzzy
+msgid "Gamepad via web browser"
+msgstr "Gamepad via web browser"
 
 #: src/menu.rs
 #, fuzzy
@@ -2937,11 +2952,6 @@ msgstr "Retrying every 30 seconds."
 #, fuzzy
 msgid "RetroAchievements has no achievements for this file."
 msgstr "RetroAchievements has no achievements for this file."
-
-#: src/qt/achievements.rs src/qt/game_page.rs src/qt/home.rs src/qt/netplay.rs src/qt/pause.rs src/qt/servers.rs src/qt.rs
-#, fuzzy
-msgid "OK"
-msgstr "OK"
 
 #: src/qt/achievements.rs
 #, fuzzy
@@ -3712,6 +3722,66 @@ msgstr "Suspend Menu"
 msgid "Integrations"
 msgstr "Integrations"
 
+#: src/qt/home.rs src/qt/pause.rs src/qt.cpp
+#, fuzzy
+msgid "HTTP Gamepad"
+msgstr "HTTP Gamepad"
+
+#: src/qt/home.rs src/qt.cpp src/webpad/server.rs
+#, fuzzy
+msgid "HTTP gamepad"
+msgstr "HTTP gamepad"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "A page for browsers in the network, found with the QR code in the gamepad setup"
+msgstr "A page for browsers in the network, found with the QR code in the gamepad setup"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Port"
+msgstr "Port"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Where this device waits for browsers"
+msgstr "Where this device waits for browsers"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Hostname"
+msgstr "Hostname"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Connection display"
+msgstr "Connection display"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "In the gamepad setup"
+msgstr "In the gamepad setup"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Stream scale"
+msgstr "Stream scale"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Size of the game's picture on the page, compared to the core's"
+msgstr "Size of the game's picture on the page, compared to the core's"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Stream frame rate"
+msgstr "Stream frame rate"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "How many of the game's frames are sent, or how often one is"
+msgstr "How many of the game's frames are sent, or how often one is"
+
 #: src/qt/home.rs
 #, fuzzy
 msgid "All Games"
@@ -3811,6 +3881,16 @@ msgstr "Colours, sounds, suspend menu"
 #, fuzzy
 msgid "Username, colour, stress test"
 msgstr "Username, colour, stress test"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Not supported on Android"
+msgstr "Not supported on Android"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Play with a phone's browser as the gamepad"
+msgstr "Play with a phone's browser as the gamepad"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4184,6 +4264,21 @@ msgstr "User Interface: suspend menu"
 
 #: src/qt/home.rs
 #, fuzzy
+msgid "HTTP Gamepad: hostname"
+msgstr "HTTP Gamepad: hostname"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Enter manually..."
+msgstr "Enter manually..."
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "A name or an address"
+msgstr "A name or an address"
+
+#: src/qt/home.rs
+#, fuzzy
 msgid "Library: games folders"
 msgstr "Library: games folders"
 
@@ -4342,6 +4437,16 @@ msgstr "Calculating disk usage"
 #, fuzzy
 msgid "API Key"
 msgstr "API Key"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Default: {port}"
+msgstr "Default: {port}"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "A name or an address, with a port if it is another one"
+msgstr "A name or an address, with a port if it is another one"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -5238,16 +5343,6 @@ msgstr "No options"
 
 #: src/qt/pause.rs
 #, fuzzy
-msgid "Netplay Lockstep..."
-msgstr "Netplay Lockstep..."
-
-#: src/qt/pause.rs
-#, fuzzy
-msgid "Rollback and delay"
-msgstr "Rollback and delay"
-
-#: src/qt/pause.rs
-#, fuzzy
 msgid "Dual-screen..."
 msgstr "Dual-screen..."
 
@@ -5255,6 +5350,26 @@ msgstr "Dual-screen..."
 #, fuzzy
 msgid "Where the console's two screens are shown"
 msgstr "Where the console's two screens are shown"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "HTTP Gamepad..."
+msgstr "HTTP Gamepad..."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Streaming quality, connection display"
+msgstr "Streaming quality, connection display"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Netplay Lockstep..."
+msgstr "Netplay Lockstep..."
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "Rollback and delay"
+msgstr "Rollback and delay"
 
 #: src/qt/pause.rs
 #, fuzzy
@@ -6310,6 +6425,46 @@ msgstr "On gamepad disconnect:"
 
 #: src/qt.cpp
 #, fuzzy
+msgid "Port:"
+msgstr "Port:"
+
+#: src/qt.cpp src/webpad.rs
+#, fuzzy
+msgid "{name} - no address"
+msgstr "{name} - no address"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Choose one, or enter a name or an address"
+msgstr "Choose one, or enter a name or an address"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Hostname:"
+msgstr "Hostname:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Connection display:"
+msgstr "Connection display:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Stream scale:"
+msgstr "Stream scale:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Stream frame rate:"
+msgstr "Stream frame rate:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Not found at this address"
+msgstr "Not found at this address"
+
+#: src/qt.cpp
+#, fuzzy
 msgid "Account:"
 msgstr "Account:"
 
@@ -6879,3 +7034,123 @@ msgstr "Not enough disk space: {need} GiB required, {free} GiB available."
 #, fuzzy
 msgid "cannot store the game: {e}"
 msgstr "cannot store the game: {e}"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Show"
+msgstr "Show"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Hide"
+msgstr "Hide"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Top"
+msgstr "Top"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Bottom"
+msgstr "Bottom"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Both"
+msgstr "Both"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Screen"
+msgstr "Screen"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Show gamepad buttons"
+msgstr "Show gamepad buttons"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Fullscreen"
+msgstr "Fullscreen"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Stream quality configurable on host"
+msgstr "Stream quality configurable on host"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Gamepad not registered -- tap OK while RFE shows gamepad screen."
+msgstr "Gamepad not registered -- tap OK while RFE shows gamepad screen."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Connection lost"
+msgstr "Connection lost"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Reconnecting..."
+msgstr "Reconnecting..."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "This gamepad is open in another tab."
+msgstr "This gamepad is open in another tab."
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Use it here"
+msgstr "Use it here"
+
+#: src/webpad/server.rs
+#, fuzzy
+msgid "Cannot use port {port}: {e}"
+msgstr "Cannot use port {port}: {e}"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "QR only"
+msgstr "QR only"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "URL"
+msgstr "URL"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "QR+URL"
+msgstr "QR+URL"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "Max"
+msgstr "Max"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "“{typed}” is not a valid hostname."
+msgstr "“{typed}” is not a valid hostname."
+
+#: src/webpad.rs
+#, fuzzy
+msgid "“{typed}” is not a valid port."
+msgstr "“{typed}” is not a valid port."
+
+#: src/webpad.rs
+#, fuzzy
+msgid "This device's address in the local network"
+msgstr "This device's address in the local network"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "Follows network interface {name}"
+msgstr "Follows network interface {name}"
+
+#: src/webpad.rs
+#, fuzzy
+msgid "This device's name, for networks that know it, such as Tailscale's"
+msgstr "This device's name, for networks that know it, such as Tailscale's"

@@ -1,5 +1,6 @@
 //! "Header..." and "Inspect Contents...": what is in a game, in either window
 use super::*;
+use super::dns_pages::How;
 use crate::cores::Progress;
 use crate::home::Line;
 use crate::inspect::{hex_lines, text, wrapped, From, Inspector, Stream, ROW};
@@ -267,11 +268,11 @@ impl Qt {
             (self.mono, self.reading) = (false, false);
             match picked {
                 None => return Ok(()),
-                Some((n, None)) => at = n,
-                Some((_, Some(on))) => {
+                Some((_, How::Turned(on))) => {
                     page = if on { (page + 1).min(pages - 1) } else { page.saturating_sub(1) };
                     at = 0;
                 }
+                Some((n, _)) => at = n,
             }
         }
     }

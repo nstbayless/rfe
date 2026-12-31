@@ -1,4 +1,5 @@
 //! Big picture mode's main screen (`home`) and its settings: how they are worked.
+use crate::webpad::{self, Hostname};
 use crate::disk;
 use crate::netplay::identity;
 use crate::look;
@@ -31,6 +32,7 @@ pub(super) enum Group {
     Integrations,
     /// What only needs a key: a number in `keys`
     Service(usize),
+    Web,
 }
 
 /// Their names in `secrets`, what they are called, what for and where from
@@ -60,6 +62,7 @@ impl Group {
             Group::RetroAchievements => "RetroAchievements",
             Group::Integrations => t!("Integrations"),
             Group::Service(i) => keys()[i].1,
+            Group::Web => t!("HTTP Gamepad"),
         }
     }
 
@@ -104,6 +107,7 @@ enum Setting {
     RetroAchievements(Ra),
     /// A number in `keys`
     Key(usize),
+    Web(Web),
     Username,
     OwnColour,
     Stress,
@@ -112,6 +116,29 @@ enum Setting {
     #[cfg(target_os = "android")]
     Orientation,
     Exit,
+}
+
+/// About the HTTP gamepad
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Web {
+    On,
+    Port,
+    Host,
+    Display,
+    Scale,
+    Rate,
+}
+
+/// Those that can also be set during a game: name, value, and what is said of it
+pub(super) fn web_line(now: &webpad::Config, what: Web) -> (&'static str, String, &'static str) {
+    match what {
+        Web::On => (t!("HTTP gamepad"), on_off(now.on), t!("A page for browsers in the network, found with the QR code in the gamepad setup")),
+        Web::Port => (t!("Port"), now.port.to_string(), t!("Where this device waits for browsers")),
+        Web::Host => (t!("Hostname"), now.shown_host(), ""),
+        Web::Display => (t!("Connection display"), now.display.name().into(), t!("In the gamepad setup")),
+        Web::Scale => (t!("Stream scale"), webpad::scale_name(now.scale), t!("Size of the game's picture on the page, compared to the core's")),
+        Web::Rate => (t!("Stream frame rate"), now.rate.name(), t!("How many of the game's frames are sent, or how often one is")),
+    }
 }
 
 struct Line {
@@ -125,10 +152,14 @@ struct Line {
     mark: bool,
     /// For CSS
     colour: Option<String>,
+    /// Shown after the value: does it work?
+    works: Option<bool>,
 }
 
 enum Shown {
     List(Group),
+    /// What the HTTP gamepad's address has for this device
+    Hosts,
     Folders,
     /// Choosing one: where the user is looking
     Browse(PathBuf),
@@ -908,7 +939,7 @@ impl Qt {
     }
 
     fn settings_lines(&self, group: Group) -> Vec<Line> {
-        let line = |setting, name: &str, value: String, note: &str| Line { setting, name: name.into(), value, note: note.into(), swatch: None, level: None, mark: false, colour: None };
+        let line = |setting, name: &str, value: String, note: &str| Line { setting, name: name.into(), value, note: note.into(), swatch: None, level: None, mark: false, colour: None, works: None };
         let open = |group: Group, note: &str| line(Setting::Open(group), group.name(), "...".into(), note);
         let key = |i: usize| line(Setting::Key(i), t!("API Key..."), if self.secrets.get(keys()[i].0).is_empty() { t!("Not set") } else { t!("Set") }.into(), keys()[i].3);
         let look = look::now();
@@ -921,6 +952,7 @@ impl Qt {
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
                 open(Group::Interface, t!("Colours, sounds, suspend menu")),
                 open(Group::Netplay, t!("Username, colour, stress test")),
+                open(Group::Web, if cfg!(target_os = "android") { t!("Not supported on Android") } else { t!("Play with a phone's browser as the gamepad") }),
                 open(Group::Integrations, "RetroAchievements, Romhack Plaza, ScreenScraper"),
                 line(Setting::Exit, t!("Exit"), String::new(), "ReallyFriendlyEmulator"),
             ],
@@ -999,7 +1031,29 @@ impl Qt {
             Group::RetroAchievements => self.ra_lines().into_iter().map(|l| line(Setting::RetroAchievements(l.what), l.name, l.value, l.note)).chain([key(0)]).collect(),
             Group::Integrations => vec![open(Group::RetroAchievements, t!("Achievements, account, series and badges")), open(Group::Service(1), keys()[1].2), open(Group::Service(2), keys()[2].2)],
             Group::Service(i) => vec![key(i)],
+            Group::Web => {
+                let now = self.settings.web();
+                let url = now.url();
+                let web = |what| {
+                    let (name, value, note) = web_line(&now, what);
+                    line(Setting::Web(what), name, value, note)
+                };
+                vec![
+                    web(Web::On),
+                    web(Web::Port),
+                    Line { works: self.web_works(), ..line(Setting::Web(Web::Host), web_line(&now, Web::Host).0, now.shown_host(), &url) },
+                    web(Web::Display),
+                    web(Web::Scale),
+                    web(Web::Rate),
+                ]
+            }
         }
+    }
+
+    /// Is the HTTP gamepad found where others are told that it is?
+    fn web_works(&self) -> Option<bool> {
+        let now = self.settings.web();
+        now.on.then(|| webpad::is_reached(&now.url())).flatten()
     }
 
     /// Is something held for small steps?
@@ -1034,6 +1088,9 @@ impl Qt {
     fn change_setting(&mut self, setting: Setting, up: Option<bool>) -> Result<(), String> {
         if let Setting::Dual(line) = setting {
             return self.turn_dual(line, up);
+        }
+        if let Setting::Web(what) = setting {
+            return self.change_web(what, up);
         }
         let (settings, look) = (&self.settings, look::now());
         let (reserve, small) = settings.small_games();
@@ -1074,13 +1131,7 @@ impl Qt {
             }
             Setting::Colour(part) => {
                 let all = look::COLOURS.len();
-                settings.set_colour(part, (look.colours[part] + if up == Some(false) { all - 1 } else { 1 }) % all)?;
-                look::set(settings.look());
-                if part == look::BACKGROUND {
-                    self.home.iter_mut().for_each(Home::repaint);
-                    self.set_backdrop();
-                }
-                Ok(())
+                self.set_colour(part, (look.colours[part] + if up == Some(false) { all - 1 } else { 1 }) % all)
             }
             Setting::Sound(sound) => {
                 let now = look.sounds[sound];
@@ -1092,16 +1143,106 @@ impl Qt {
                     Some(false) if self.is_fine() => now.saturating_sub(1),
                     up => step(&VOLUMES, now as f64, up) as u32,
                 };
-                settings.set_sound(sound, next)?;
-                look::set(settings.look());
-                self.menu.iter().for_each(|m| m.try_sound(sound));
-                Ok(())
+                self.set_volume(sound, next)
             }
             _ => Ok(()),
         }
     }
 
     /// Is there something on this line that the Alt button deletes?
+    /// `up`: None if it was chosen
+    pub(super) fn change_web(&mut self, what: Web, up: Option<bool>) -> Result<(), String> {
+        let mut now = self.settings.web();
+        match what {
+            Web::On => now.on = !now.on,
+            Web::Display => now.display = webpad::turned(&webpad::Display::all().collect::<Vec<_>>(), now.display, up),
+            Web::Scale => now.scale = webpad::turned(&webpad::SCALES, now.scale, up),
+            Web::Rate => now.rate = webpad::turned(&webpad::RATES, now.rate, up),
+            Web::Port | Web::Host => {}
+        }
+        self.settings.set_web(&now)
+    }
+
+    pub(super) fn reset_web(&mut self, what: Web) -> Result<(), String> {
+        let (mut now, first) = (self.settings.web(), Settings::usual().web());
+        match what {
+            Web::On => now.on = first.on,
+            Web::Port => now.port = first.port,
+            Web::Host => now.host = first.host,
+            Web::Display => now.display = first.display,
+            Web::Scale => now.scale = first.scale,
+            Web::Rate => now.rate = first.rate,
+        }
+        self.settings.set_web(&now)
+    }
+
+    /// Can Alt set it back to what is usual?
+    fn resets(setting: Setting) -> bool {
+        match setting {
+            Setting::RetroAchievements(what) => what.turns(),
+            Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Stress | Setting::Dns | Setting::Exit => false,
+            _ => true,
+        }
+    }
+
+    fn reset_setting(&mut self, setting: Setting) -> Result<(), String> {
+        let (settings, usual) = (&self.settings, Settings::usual());
+        match setting {
+            Setting::Dual(line) => self.reset_dual(line),
+            Setting::RetroAchievements(what) => self.reset_ra(what),
+            Setting::Web(what) => self.reset_web(what),
+            Setting::Username | Setting::OwnColour => {
+                let Some((dirs, _)) = disk::state() else { return Ok(()) };
+                if setting == Setting::Username { identity::set_name(&dirs, "") } else { identity::set_colour(&dirs, None) }
+            }
+            #[cfg(target_os = "android")]
+            Setting::Orientation => crate::android::orientation(Some("")).map(drop),
+            Setting::Boxes => settings.set_boxes(usual.boxes()),
+            Setting::ScanAtStart => settings.set_scans_at_start(usual.scans_at_start()),
+            Setting::ShowScan => settings.set_shows_scan(usual.shows_scan()),
+            Setting::ShowFps => settings.set_shows_fps(usual.shows_fps()),
+            Setting::DeadZone => {
+                settings.set_dead_zone(usual.dead_zone())?;
+                crate::input::set_dead_zone(settings.dead_zone());
+                Ok(())
+            }
+            Setting::Cache => settings.set_cache(usual.cache()),
+            Setting::Reserve => settings.set_small_games(usual.small_games().0, settings.small_games().1),
+            Setting::Small => settings.set_small_games(settings.small_games().0, usual.small_games().1),
+            Setting::Hold | Setting::Guide | Setting::Grips | Setting::Focus | Setting::Unplug => {
+                let (mut by, first) = (settings.pause_by(), usual.pause_by());
+                match setting {
+                    Setting::Hold => by.hold = first.hold,
+                    Setting::Guide => by.guide = first.guide,
+                    Setting::Grips => by.grips = first.grips,
+                    Setting::Unplug => by.unplug = first.unplug,
+                    _ => by.focus = first.focus,
+                }
+                settings.set_pause_by(by, !self.from_steam)
+            }
+            Setting::Colour(part) => self.set_colour(part, look::DEFAULT.colours[part]),
+            Setting::Sound(sound) => self.set_volume(sound, look::DEFAULT.sounds[sound]),
+            Setting::Open(_) | Setting::Folders | Setting::Bios | Setting::Disk | Setting::Rescan | Setting::Key(_) | Setting::Stress | Setting::Dns | Setting::Exit => Ok(()),
+        }
+    }
+
+    fn set_colour(&mut self, part: usize, colour: usize) -> Result<(), String> {
+        self.settings.set_colour(part, colour)?;
+        look::set(self.settings.look());
+        if part == look::BACKGROUND {
+            self.home.iter_mut().for_each(Home::repaint);
+            self.set_backdrop();
+        }
+        Ok(())
+    }
+
+    fn set_volume(&mut self, sound: usize, volume: u32) -> Result<(), String> {
+        self.settings.set_sound(sound, volume)?;
+        look::set(self.settings.look());
+        self.menu.iter().for_each(|m| m.try_sound(sound));
+        Ok(())
+    }
+
     fn can_remove(&self, page: &Shown, line: usize) -> bool {
         match page {
             Shown::Folders => line < self.settings.folders().len(),
@@ -1125,6 +1266,9 @@ impl Qt {
         let mut lines: Vec<(String, String, String)> = Vec::new();
         let mut looks = Vec::new();
         let mut own_colours: Vec<Option<String>> = Vec::new();
+        // Of the same lines: does it work? And is there something else behind it than values?
+        let mut works: Vec<(Option<bool>, bool)> = Vec::new();
+        let mut resets: Vec<bool> = Vec::new();
         // The one that does not work now
         let mut off = None;
         let subtitle: &str;
@@ -1140,13 +1284,23 @@ impl Qt {
                     group => group.name(),
                 };
                 let single = !self.settings.dual_screen().layout.has_ratio();
-                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Dual(1) && single);
+                off = list.iter().position(|l| l.setting == Setting::Stress && self.netplay.is_some() || l.setting == Setting::Dual(1) && single || l.setting == Setting::Open(Group::Web) && cfg!(target_os = "android"));
+                resets = list.iter().map(|l| Qt::resets(l.setting)).collect();
+                works = list.iter().map(|l| (l.works, matches!(l.setting, Setting::Web(Web::Port | Web::Host)))).collect();
+                if *group == Group::Web {
+                    text = webpad::problem().unwrap_or_default();
+                }
                 own_colours = list.iter().map(|l| l.colour.clone()).collect();
                 for line in list {
                     let opens = line.value == "...";
                     lines.push(if opens { (line.name + "...", String::new(), line.note) } else { (line.name, line.value, line.note) });
                     looks.push((line.swatch, line.level, line.mark));
                 }
+            }
+            Shown::Hosts => {
+                subtitle = t!("HTTP Gamepad: hostname");
+                lines.push((t!("Enter manually...").into(), String::new(), if let Hostname::Typed(host) = self.settings.web().host { host } else { t!("A name or an address").into() }));
+                lines.extend(webpad::hosts().into_iter().map(|(_, name, note)| (name, String::new(), note)));
             }
             Shown::Folders => {
                 subtitle = t!("Library: games folders");
@@ -1236,7 +1390,7 @@ impl Qt {
         let fixed = |i: usize| own.get(i).is_some_and(|o| *o) || matches!(page, Shown::Disk if !disk::KINDS[i].0.has_list());
         let items = lines.iter().enumerate().map(|(i, (name, value, note))| {
             let (swatch, level, mark) = looks.get(i).copied().unwrap_or_default();
-            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), ..Default::default() }
+            Item { name, value: value.clone(), note: note.clone(), swatch, level, mark, colour: matches!(page, Shown::Disk).then(|| disk::KINDS[i].1).or(own_colours.get(i).and_then(|c| c.as_deref())), removable: removable.get(i).is_some_and(|r| *r), fixed: fixed(i) || off == Some(i), grey: off == Some(i), works: works.get(i).and_then(|w| w.0), still: works.get(i).is_some_and(|w| w.1), resets: resets.get(i).is_some_and(|r| *r), ..Default::default() }
         }).collect();
         // Only where something has a value
         let turns = matches!(page, Shown::Bios) || matches!(page, Shown::List(g) if !matches!(g, Group::Main | Group::Integrations | Group::Service(_)));
@@ -1307,6 +1461,7 @@ impl Qt {
         self.show_settings(&page, 0, "");
         let mut scanning = self.is_scanning();
         let mut looked = Instant::now();
+        let mut web = (None, None);
         loop {
             if self.poll().quit {
                 return None;
@@ -1319,6 +1474,15 @@ impl Qt {
                 if scanning != self.is_scanning() {
                     scanning = !scanning;
                     if matches!(page, Shown::List(Group::Main | Group::Library)) {
+                        let line = self.menu.as_ref().map_or(0, |m| m.selected());
+                        self.show_settings(&page, line, "");
+                    }
+                }
+                if matches!(page, Shown::List(Group::Web)) && looked.elapsed() > Duration::from_millis(200) {
+                    looked = Instant::now();
+                    let now = (self.web_works(), webpad::problem());
+                    if now != web {
+                        web = now;
                         let line = self.menu.as_ref().map_or(0, |m| m.selected());
                         self.show_settings(&page, line, "");
                     }
@@ -1427,12 +1591,44 @@ impl Qt {
                             }
                             Shown::List(group)
                         }
+                        Setting::Web(Web::Port | Web::Host) if up.is_some() => {
+                            page = Shown::List(group);
+                            continue;
+                        }
+                        Setting::Web(Web::Host) => {
+                            let now = self.settings.web().host;
+                            line = webpad::hosts().iter().position(|h| h.0 == now).map_or(0, |i| i + 1);
+                            Shown::Hosts
+                        }
+                        Setting::Web(Web::Port) => {
+                            let mut now = self.settings.web();
+                            if let Some(typed) = self.type_in(t!("Port"), &t!("Default: {port}", port = webpad::PORT), "", Some(&now.port.to_string())) {
+                                problem = webpad::Config::port_from(&typed).and_then(|port| {
+                                    now.port = port;
+                                    self.settings.set_web(&now)
+                                }).err().unwrap_or_default();
+                            }
+                            if self.closing {
+                                return None;
+                            }
+                            Shown::List(group)
+                        }
                         Setting::Exit => return None,
                         setting => {
                             problem = self.change_setting(setting, up).err().unwrap_or_default();
                             Shown::List(group)
                         }
                     }
+                }
+                (Shown::List(group), Answer::Reset(n)) => {
+                    line = n;
+                    if let Some(setting) = self.settings_lines(group).get(n).map(|l| l.setting) {
+                        problem = self.reset_setting(setting).err().unwrap_or_default();
+                    }
+                    if self.closing {
+                        return None;
+                    }
+                    Shown::List(group)
                 }
                 (Shown::List(group @ (Group::RetroAchievements | Group::Service(_))), Answer::Remove(n)) => {
                     problem = match self.settings_lines(group).get(n).map(|l| l.setting) {
@@ -1441,6 +1637,38 @@ impl Qt {
                     }.err().unwrap_or_default();
                     line = n;
                     Shown::List(group)
+                }
+                (Shown::Hosts, Answer::Line(n)) => {
+                    let mut now = self.settings.web();
+                    let chosen = if n == 0 {
+                        let typed = if let Hostname::Typed(host) = &now.host { host.clone() } else { String::new() };
+                        let typed = self.type_in(t!("Hostname"), t!("A name or an address, with a port if it is another one"), "", Some(&typed));
+                        if self.closing {
+                            return None;
+                        }
+                        typed.map(|t| webpad::Config::host_from(&t))
+                    } else {
+                        webpad::hosts().into_iter().nth(n - 1).map(|h| Ok(h.0))
+                    };
+                    match chosen {
+                        // Nothing was entered.
+                        None => Shown::Hosts,
+                        Some(host) => {
+                            problem = host.and_then(|host| {
+                                now.host = host;
+                                self.settings.set_web(&now)
+                            }).err().unwrap_or_default();
+                            line = 2;
+                            if problem.is_empty() { Shown::List(Group::Web) } else {
+                                line = 0;
+                                Shown::Hosts
+                            }
+                        }
+                    }
+                }
+                (Shown::Hosts, _) => {
+                    line = 2;
+                    Shown::List(Group::Web)
                 }
                 (Shown::Folders, Answer::Remove(n)) => {
                     line = 1;

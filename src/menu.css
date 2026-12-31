@@ -62,6 +62,15 @@ main .mako-list-item > .glyph, main .mako-list-item > .framed, main .mako-list-i
 .far.narrow { font-size: 14px; }
 .far .mako-window { display: inline-block; box-sizing: border-box; max-width: 100%; padding: 5px 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .far.narrow .mako-window { padding: 4px 6px; }
+/* Where the HTTP gamepad is found */
+.sign { top: 8px; right: 12px; text-align: right; font-size: 15px; }
+.sign img { display: block; width: 124px; height: 124px; margin-left: auto; border-radius: 4px; }
+/* Not down to the fourth gamepad */
+.sign.both img { width: 104px; height: 104px; }
+.sign div { margin-top: 3px; line-height: 1.1; color: #fff; opacity: .55; }
+.sign .what { color: #aaa; font-size: 14px; opacity: .8; }
+.works { margin-left: 8px; color: #4ade6a; }
+.works img { width: 26px; height: 26px; vertical-align: middle; }
 .waiting { top: 26%; left: 0; width: 100%; font-size: 30px; color: #fff; z-index: 2; }
 .waiting .mako-window { display: inline-block; padding: 12px 34px; }
 .head { font-size: 21px; text-align: center; }

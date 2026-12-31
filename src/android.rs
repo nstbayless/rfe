@@ -7,6 +7,7 @@
 //! process of its own; and processes that only help rfe (`program`
 //! in cores.rs) run librfe_helper.so, a little program that loads this library.
 use crate::qt::ZqEvents;
+use crate::sdl::Virtual;
 use crate::touchpad::{Face, Touchpad};
 use crate::video::Layer;
 use sdl3_sys::everything as sys;
@@ -461,65 +462,23 @@ struct Painter {
 
 /// The gamepad on the screen, which SDL takes for a real one
 struct Touch {
-    id: sys::SDL_JoystickID,
-    joystick: *mut sys::SDL_Joystick,
+    joystick: Virtual,
     pad: Touchpad,
     /// What of it is on the screen in the menus: the pictures and where they are
     shown: Vec<(u64, (i32, i32))>,
 }
 
-/// The numbers of the buttons that src/mappings.rs (`TOUCH`) has for the first targets; the triggers are none.
-const BUTTONS: [Option<sys::SDL_GamepadButton>; 16] = [
-    Some(sys::SDL_GAMEPAD_BUTTON_SOUTH), Some(sys::SDL_GAMEPAD_BUTTON_WEST), Some(sys::SDL_GAMEPAD_BUTTON_BACK), Some(sys::SDL_GAMEPAD_BUTTON_START),
-    Some(sys::SDL_GAMEPAD_BUTTON_DPAD_UP), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_DOWN), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_LEFT), Some(sys::SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
-    Some(sys::SDL_GAMEPAD_BUTTON_EAST), Some(sys::SDL_GAMEPAD_BUTTON_NORTH), Some(sys::SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), Some(sys::SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
-    None, None, Some(sys::SDL_GAMEPAD_BUTTON_LEFT_STICK), Some(sys::SDL_GAMEPAD_BUTTON_RIGHT_STICK),
-];
-
 impl Touch {
     fn attach() -> Option<Touch> {
-        let desc = sys::SDL_VirtualJoystickDesc {
-            r#type: sys::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16, vendor_id: crate::touchpad::IDS.0, product_id: crate::touchpad::IDS.1, naxes: 6, nbuttons: 15,
-            name: c"Touch screen".as_ptr(), ..Default::default()
-        };
-        let id = unsafe { sys::SDL_AttachVirtualJoystick(&desc) };
-        let joystick = if id.0 == 0 { std::ptr::null_mut() } else { unsafe { sys::SDL_OpenJoystick(id) } };
-        if joystick.is_null() {
-            eprintln!("rfe: no buttons on the screen: {}", sdl_error());
-            return None;
-        }
-        let mut touch = Touch { id, joystick, pad: Touchpad::new(), shown: Vec::new() };
+        let joystick = Virtual::attach("Touch screen", crate::touchpad::IDS).map_err(|e| eprintln!("rfe: no buttons on the screen: {e}")).ok()?;
+        let mut touch = Touch { joystick, pad: Touchpad::new(), shown: Vec::new() };
         touch.press();
         Some(touch)
     }
 
-    /// SDL ends them all when the last of rfe that uses gamepads does.
-    fn is_there(&self) -> bool {
-        unsafe { sys::SDL_GetJoystickFromID(self.id) == self.joystick }
-    }
-
-    fn detach(self) {
-        if self.is_there() {
-            unsafe {
-                sys::SDL_CloseJoystick(self.joystick);
-                sys::SDL_DetachVirtualJoystick(self.id);
-            }
-        }
-    }
-
     /// Tells SDL what the fingers press.
     fn press(&mut self) {
-        let held = self.pad.take().0;
-        for (target, button) in BUTTONS.iter().enumerate() {
-            if let Some(button) = button {
-                unsafe { sys::SDL_SetJoystickVirtualButton(self.joystick, button.0, held[target] > 0.5) };
-            }
-        }
-        let way = |first: usize| ((held[first + 1] - held[first]) * i16::MAX as f32) as i16;
-        let trigger = |target: usize| if held[target] > 0.5 { i16::MAX } else { i16::MIN };
-        for (axis, value) in [way(16), way(18), way(20), way(22), trigger(12), trigger(13)].into_iter().enumerate() {
-            unsafe { sys::SDL_SetJoystickVirtualAxis(self.joystick, axis as c_int, value) };
-        }
+        self.joystick.press(&self.pad.take());
     }
 }
 
@@ -745,19 +704,19 @@ impl Window {
 
     /// The gamepad on the screen is there as long as there is no other, nor a keyboard.
     fn look_for_gamepads(&mut self) {
-        if self.touch.as_ref().is_some_and(|t| !t.is_there()) {
+        if self.touch.as_ref().is_some_and(|t| !t.joystick.is_there()) {
             (self.touch, self.looked) = (None, None);
         }
         if self.looked.is_some_and(|t| t.elapsed() < LOOK) {
             return;
         }
         self.looked = Some(Instant::now());
-        let found = has_gamepad(self.touch.as_ref().map(|t| t.id));
+        let found = has_gamepad(self.touch.as_ref().map(|t| sys::SDL_JoystickID(t.joystick.id)));
         if found {
             (self.alone, self.patience) = (None, PATIENCE);
         }
         if found || !wants_touchpad() {
-            self.touch.take().into_iter().for_each(Touch::detach);
+            self.touch = None;
         } else if self.touch.is_none() && self.alone.get_or_insert_with(Instant::now).elapsed() >= self.patience {
             self.touch = Touch::attach();
             // SDL may end it, and then it is to be back at once.
@@ -1446,6 +1405,7 @@ nothing! {
     rfq_pads_rows(c_int);
     rfq_pads_row(c_int, *const c_char, *const c_char, *const u8, c_int, *const c_char, c_int, *const c_char, c_int, *const c_char, c_int, *const c_char);
     rfq_pads_taps(*const c_char, c_int);
+    rfq_pads_web(*const u8, c_int, *const c_char);
     rfq_pads_light(c_int);
     rfq_pads_others(*const c_char, *const c_char, bool);
     rfq_text(*const c_char, *const c_char);

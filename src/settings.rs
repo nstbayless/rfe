@@ -110,6 +110,11 @@ impl Settings {
         Settings { path, game: None }
     }
 
+    /// What is so as long as nobody changes it: there is no such file.
+    pub fn usual() -> Settings {
+        Settings::new(PathBuf::new())
+    }
+
     fn load(&self) -> Result<Map<String, Value>, String> {
         match std::fs::read(&self.path) {
             Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", self.path.display())),
@@ -412,6 +417,35 @@ impl Settings {
         self.set(INTERFACE, "dual screen", "ratio", how.ratio.to_string().into())
     }
 
+    /// The HTTP gamepad
+    pub fn web(&self) -> crate::webpad::Config {
+        use crate::webpad::{Config, Display, Hostname, Rate, PORT, SCALES};
+        let set = self.section(INTERFACE, "http gamepad");
+        let text = |key: &str| set.get(key).and_then(Value::as_str).unwrap_or_default();
+        let number = |key: &str| set.get(key).and_then(Value::as_u64);
+        Config {
+            on: set.get("on").is_some_and(|v| *v == true), port: number("port").and_then(|p| p.try_into().ok()).filter(|p| *p > 0).unwrap_or(PORT), 
+            host: if text("interface").is_empty() { Config::host_from(text("host")).unwrap_or_default() } else { Hostname::Interface(text("interface").into()) },
+            display: Display::from_id(text("display")), scale: number("scale").map(|s| s as u32).filter(|s| SCALES.contains(s)).unwrap_or(1), rate: Rate::from_id(text("rate")),
+        }
+    }
+
+    pub fn set_web(&self, new: &crate::webpad::Config) -> Result<(), String> {
+        use crate::webpad::Hostname;
+        let now = self.web();
+        // One of the two, or neither. Which interface it is stays, not the address that it has now.
+        let (host, interface) = match &new.host {
+            Hostname::Automatic => ("", ""),
+            Hostname::Interface(name) => ("", name.as_str()),
+            Hostname::Typed(host) => (host.as_str(), ""),
+        };
+        let all: [(&str, bool, Value); 7] = [
+            ("port", new.port != now.port, new.port.into()), ("host", new.host != now.host, host.into()), ("interface", new.host != now.host, interface.into()), ("display", new.display != now.display, new.display.id().into()),
+            ("scale", new.scale != now.scale, new.scale.into()), ("rate", new.rate != now.rate, new.rate.id().into()), ("on", new.on != now.on, new.on.into()),
+        ];
+        all.into_iter().filter(|a| a.1).try_for_each(|(key, _, value)| self.set(INTERFACE, "http gamepad", key, value))
+    }
+
     /// How far a stick has to go to press a button, in percent
     pub fn dead_zone(&self) -> u32 {
         self.section(INTERFACE, "play").get("stick_as_button").and_then(Value::as_u64).map_or(crate::input::DEAD_ZONE_AT_FIRST, |n| n.min(99) as u32)
@@ -599,6 +633,23 @@ mod tests {
         // Better an error than losing what may be mended
         assert!(s.set_shader("nes", None).is_err() && s.shader("nes").is_none());
         std::fs::remove_file(&s.path).unwrap();
+    }
+
+    #[test]
+    fn http_gamepad() {
+        use crate::webpad::{Config, Display, Hostname, Rate};
+        let path = std::env::temp_dir().join(format!("rfe-settings-web-{}", std::process::id()));
+        let s = Settings::new(path.clone());
+        assert_eq!(s.web(), Config::default());
+        let new = Config { on: true, port: 80, host: Hostname::Typed("pc.lan:81".into()), display: Display::Both, scale: 3, rate: Rate::Every(500) };
+        s.set_web(&new).unwrap();
+        assert_eq!(s.web(), new);
+        let new = Config { host: Hostname::Interface("wlan0".into()), ..new };
+        s.set_web(&new).unwrap();
+        assert_eq!(s.web(), new);
+        s.set_web(&Config::default()).unwrap();
+        assert_eq!(s.web(), Config::default());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

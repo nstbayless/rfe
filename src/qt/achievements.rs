@@ -1,5 +1,6 @@
 //! RetroAchievements in both interfaces: the account and the settings, and pages with a game's
 //! achievements and leaderboards. What the desktop window's own settings need is here, too.
+use crate::webpad::{self, Hostname};
 use super::*;
 use super::pause::ago;
 use crate::achievements::{self, Account, Achievement, Kind, Listing, Session, Status};
@@ -118,6 +119,17 @@ impl Qt {
     }
 
     /// Is there something on this line that the Alt button deletes?
+    /// Back to what is usual
+    pub(super) fn reset_ra(&mut self, what: Ra) -> Result<(), String> {
+        let is = |s: &Settings| match what {
+            Ra::Enabled => s.achievements(),
+            Ra::Hardcore => s.hardcore(),
+            Ra::Indicators => s.achievement_indicators(),
+            Ra::Account => false,
+        };
+        if is(&self.settings) == is(&Settings::usual()) { Ok(()) } else { self.change_ra(what) }
+    }
+
     pub(super) fn can_remove_ra(&self, line: usize) -> bool {
         match self.ra_lines().get(line).map(|l| l.what) {
             Some(Ra::Account) => Account::load(&self.secrets).is_some(),
@@ -343,8 +355,31 @@ extern "C" fn rfe_options() -> *mut c_char {
         "fps": settings.shows_fps(), "dual": settings.dual_screen().layout.id(), "ratio": settings.dual_screen().ratio.to_string(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "duals": Layout::all().map(|l| serde_json::json!([l.id(), l.name(), l.has_ratio()])).collect::<Vec<_>>(), "ratios": Ratio::all().iter().map(|r| r.to_string()).collect::<Vec<_>>(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
+        "web": web_json(&settings.web()),
+        "web displays": webpad::Display::all().map(|d| [d.id(), d.name()]).collect::<Vec<_>>(), "web scales": webpad::SCALES.map(|s| serde_json::json!([s, webpad::scale_name(s)])),
+        "web rates": webpad::RATES.map(|r| [r.id(), r.name()]), "web hosts": webpad::hosts().iter().map(|(host, name, note)| serde_json::json!([host_json(host), name, note])).collect::<Vec<_>>(),
     });
     c(&all.to_string()).into_raw()
+}
+
+/// "interface" or "typed" and which, or empty
+fn host_json(host: &Hostname) -> [String; 2] {
+    match host {
+        Hostname::Automatic => Default::default(),
+        Hostname::Interface(name) => ["interface".into(), name.clone()],
+        Hostname::Typed(host) => ["typed".into(), host.clone()],
+    }
+}
+
+fn web_json(web: &webpad::Config) -> serde_json::Value {
+    serde_json::json!({ "on": web.on, "port": web.port, "host": host_json(&web.host), "display": web.display.id(), "scale": web.scale, "rate": web.rate.id() })
+}
+
+/// How the HTTP gamepad is doing with the stored settings: "works" (null: not known) and "problem"
+#[no_mangle]
+extern "C" fn rfe_web_state() -> *mut c_char {
+    let works = stored().ok().map(|s| s.0.web()).filter(|w| w.on).and_then(|w| webpad::is_reached(&w.url()));
+    c(&serde_json::json!({ "works": works, "problem": webpad::problem().unwrap_or_default() }).to_string()).into_raw()
 }
 
 /// Takes the same again, without the account. Returns what went wrong, or null.
@@ -375,6 +410,15 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         let how = Arrangement { layout: Layout::from_id(text("dual")), ratio: Ratio::read(text("ratio")) };
         if how != settings.dual_screen() {
             settings.set_dual_screen(how)?;
+        }
+        let web = &all["web"];
+        if *web != web_json(&settings.web()) {
+            let word = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+            settings.set_web(&webpad::Config {
+                on: web["on"] == true, port: web["port"].as_u64().and_then(|p| p.try_into().ok()).unwrap_or(webpad::PORT),
+                host: if web["host"][0] == "interface" { Hostname::Interface(word(&web["host"][1])) } else { webpad::Config::host_from(&word(&web["host"][1]))? },
+                display: webpad::Display::from_id(&word(&web["display"])), scale: web["scale"].as_u64().unwrap_or(1) as u32, rate: webpad::Rate::from_id(&word(&web["rate"])),
+            })?;
         }
         let by = PauseBy { hold: all["hold"].as_u64().unwrap_or(0) as u32, guide: is("guide"), grips: is("grips"), focus: is("focus"), unplug: crate::settings::Unplug::from_id(all["unplug"].as_str().unwrap_or_default()) };
         if by != settings.pause_by() { settings.set_pause_by(by, true) } else { Ok(()) }

@@ -68,6 +68,7 @@ mod video;
 mod updates;
 mod vfs;
 mod warm;
+mod webpad;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

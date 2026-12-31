@@ -362,6 +362,15 @@ impl Lobby {
         (self.rules.rollback, self.rollback_set, self.dirty) = (frames, true, true);
     }
 
+    /// The rules that the game would begin with if nobody had changed them
+    pub fn usual(&self) -> Rules {
+        self.offer.as_ref().map_or_else(Rules::default, |o| Rules::usual(&o.system, &o.core, self.way == Way::Usb))
+    }
+
+    pub fn reset_rollback(&mut self) {
+        (self.rules.rollback, self.rollback_set, self.dirty) = (self.usual().rollback, false, true);
+    }
+
     pub fn set_rules(&mut self, rules: Rules) {
         (self.rules, self.dirty) = (rules, true);
     }

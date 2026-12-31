@@ -192,6 +192,8 @@ pub struct Line {
     pub about: &'static str,
     pub facts: String,
     pub boxed: Option<(String, bool)>,
+    /// Alt sets it back to what is usual.
+    pub resets: bool,
 }
 
 struct Job {

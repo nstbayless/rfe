@@ -118,6 +118,7 @@ extern "C" {
         types: *const c_char, chosen: c_int, mappings: *const c_char, mapping: c_int, warning: *const c_char,
     );
     fn rfq_pads_taps(lines: *const c_char, chosen: c_int);
+    fn rfq_pads_web(png: *const u8, size: c_int, url: *const c_char);
     fn rfq_pads_light(row: c_int);
     fn rfq_pads_others(lines: *const c_char, waiting: *const c_char, done: bool);
     fn rfq_pads_input(what: *mut c_int, row: *mut c_int, value: *mut c_int) -> bool;
@@ -416,6 +417,10 @@ pub struct Qt {
     lobby: Option<Lobby>,
     layouts: PathBuf,
     mappings: PathBuf,
+    /// Has gamepads of SDL's, so it goes before that.
+    web: crate::webpad::Web,
+    /// Whose gamepad setup was last: it has two screens.
+    is_dual: bool,
     sdl: Sdl,
 }
 
@@ -579,7 +584,7 @@ impl Qt {
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
             pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
-            pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), sdl,
+            pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), web: crate::webpad::Web::new(), is_dual: false, sdl,
         })
     }
 
@@ -705,13 +710,30 @@ impl Qt {
         let (_, _, w, h) = video.viewport;
         // As the last frame was, which may be another shape than the core said at first
         let shape = if w > 1 && h > 1 { (w as f32 / h as f32 * 50.0).round() / 50.0 } else { self.shape };
-        let player = self.pads.players.iter().find(|p| p.host.model.kind == Kind::Touch);
+        let player = self.pads.players.iter().find(|p| p.host.model.is_touch_screen());
         let pad = player.and_then(|p| self.lobby.as_ref().map(|l| l.pad(p.port).clone()));
         let face = pad.map_or(Face::Bare(shape), |p| Face::Game(p, shape));
         match crate::android::touchpad_in_game(&face) {
             Some((room, layers)) => video.set_touchpad(Some(room), layers),
             None => video.set_touchpad(None, Vec::new()),
         }
+    }
+
+    /// The gamepads on pages in browsers: tells them what there is to see. Returns who wants the pause menu.
+    fn tend_web(&mut self) -> Option<u32> {
+        use crate::webpad::{Game, Scene};
+        let is_playing = self.video.is_some() && !self.over_game;
+        let seen = self.video.as_ref().map(Video::seen).unwrap_or((None, 1.0));
+        let (players, lobby, dual) = (&self.pads.players, &self.lobby, self.is_dual);
+        let home = self.web.tend(&self.settings, |id| {
+            let at = players.iter().position(|p| p.host.id == id);
+            let pad = at.and_then(|at| Some(lobby.as_ref()?.pad(players[at].port).clone()));
+            Scene { dual, game: is_playing.then(|| Game { pad, second: at.is_some_and(|at| at > 0), console: seen.0, shape: seen.1 }) }
+        });
+        if let Some(video) = &mut self.video {
+            (video.stream, video.elsewhere) = (self.web.stream(), self.web.elsewhere);
+        }
+        home.filter(|_| is_playing)
     }
 
     /// Passes on what was done in the menu, and draws it if need be.
@@ -761,7 +783,7 @@ impl Qt {
         }
         if typed {
             // Where there are buttons on the screen, there is no keyboard: it was a finger, or Android's Back.
-            let touch = self.pads.hosts().iter().find(|h| h.model.kind == Kind::Touch).map(|h| h.id);
+            let touch = self.pads.hosts().iter().find(|h| h.model.is_touch_screen()).map(|h| h.id);
             self.used(touch.unwrap_or(KEYBOARD));
         }
         self.repeat(&mut actions);
@@ -1087,7 +1109,7 @@ impl Qt {
         };
         let tap = lobby.tapped().then(|| (lobby.setup.taps[lobby.tap].name.clone(), lobby.choosing_tap()));
         let stage = Stage::new(&drawings, if lobby.setup.cables() { lobby.sockets() } else { Vec::new() }, next.is_some(), cells, far, menu.take_stage());
-        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others: others.into_iter().map(|o| (o.1, o.2)).collect(), waiting });
+        menu.show_pads(PadsPage { stage, ports: ports.map(name).collect(), players: lobby.seats.iter().map(|s| part(lobby, s)).collect(), help, next_built_in: lobby.setup.taps.iter().all(|t| t.built_in()), tap, others: others.into_iter().map(|o| (o.1, o.2)).collect(), waiting, sign: self.web.sign(&self.settings) });
     }
 
     /// Shows on the emulated pads what everyone presses, and how far.
@@ -1396,6 +1418,7 @@ impl Qt {
         }
         let mut shown: Vec<Host> = Vec::new();
         self.open_table(&lobby.setup);
+        let mut sign = None;
         self.forget_presses();
         // In netplay: this device is ready, and the others are awaited.
         let mut done = false;
@@ -1417,6 +1440,14 @@ impl Qt {
             }
             if let Some(path) = events.open {
                 return Choice::Open(path);
+            }
+            // The settings are within reach.
+            let now = self.web.sign(&self.settings);
+            if sign.as_ref() != Some(&now) {
+                let png = now.as_ref().and_then(|s| s.qr.clone()).unwrap_or_default();
+                let url = now.as_ref().and_then(|s| s.url.clone()).unwrap_or_default();
+                unsafe { rfq_pads_web(png.as_ptr(), png.len() as c_int, c(&url).as_ptr()) };
+                sign = Some(now);
             }
             let hosts = self.pads.hosts();
             let mut show = agreed.show;
@@ -1446,7 +1477,14 @@ impl Qt {
                     unsafe { rfq_pads_light(row as c_int) };
                 }
             };
-            std::mem::take(&mut self.pressed).iter().for_each(|(id, _)| light(*id));
+            for (id, source) in std::mem::take(&mut self.pressed) {
+                light(id);
+                // Its page says that OK is the way in, also for one more than there are places.
+                if let Some(host) = shown.iter().find(|h| h.id == id && h.model.is_web() && source == Source::Button(Button::South) && lobby.seat(id).is_none()) {
+                    lobby.put_anywhere(host);
+                    show = true;
+                }
+            }
             let (mut what, mut row, mut value) = (0, 0, 0);
             while unsafe { rfq_pads_input(&mut what, &mut row, &mut value) } {
                 let host = shown.get(row as usize).cloned();
@@ -1591,7 +1629,7 @@ impl Qt {
                     (line, show) = (n, true);
                 }
                 Some(Answer::Line(_) | Answer::Back) => return None,
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..)) => {}
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Reset(_) | Answer::Moved(..)) => {}
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -1672,7 +1710,7 @@ impl Ui for Qt {
                 Some(Answer::Line(n)) if n < lines.len() => return Choice::Picked(n),
                 Some(Answer::Line(_)) => unsafe { rfq_open_bios_folder() },
                 Some(Answer::Back) => return Choice::Quit,
-                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..)) => {}
+                None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Text(_) | Answer::Turn(..) | Answer::Alt | Answer::Remove(_) | Answer::Reset(_) | Answer::Moved(..)) => {}
             }
             if looked.elapsed() > Duration::from_millis(500) {
                 if there() {
@@ -1716,6 +1754,7 @@ impl Ui for Qt {
     fn set_up_pads(&mut self, setup: &Setup) -> Choice<Plugged> {
         // It may have been changed since.
         mappings::load(&self.mappings);
+        self.is_dual = crate::dual::console(&setup.system).is_some();
         let mut lobby = match self.lobby.take().filter(|_| setup.in_game) {
             // The setup is the same one, except for this.
             Some(mut before) => {
@@ -1796,7 +1835,8 @@ impl Ui for Qt {
         }
         let by = self.pause_by.0;
         let mut quit = false;
-        let mut guide = None;
+        let mut guide = self.tend_web();
+        self.guide |= guide.is_some();
         let mut pressed = Vec::new();
         while let Some(event) = self.sdl.poll() {
             quit |= event == Event::Quit;
@@ -1901,10 +1941,17 @@ impl Ui for Qt {
         self.uncover();
         if let Some(video) = &self.video {
             // The mouse belongs to whoever has the keyboard, and a finger to whoever has the buttons beside it, unless a gamepad does the aiming.
-            let points = |p: &&crate::input::Player| !p.host.model.kind.is_mapped();
+            let points = |p: &&crate::input::Player| !p.host.model.kind.is_mapped() && !p.host.model.is_web();
             let port = self.pads.players.iter().find(points).map_or(0, |p| p.port);
             if !self.pads.players.iter().any(|p| p.port == port && p.aims && !points(&p)) {
                 add_qt_input(&mut input, port, &e, video);
+            }
+            // Someone with a page that shows the game touches it there.
+            for player in self.pads.players.iter().filter(|p| p.host.model.is_web() && !in_menu) {
+                if let Some(at) = self.web.stylus(player.host.id) {
+                    let point = &mut input.points[player.port];
+                    (point.at, point.left) = (Some(at), true);
+                }
             }
         }
         Events {

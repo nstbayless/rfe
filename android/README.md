@@ -73,6 +73,8 @@ only what those use; in a game it has the buttons of the emulated pad, about whe
 one for the pause menu. The rest of rfe takes it for a gamepad like any (`Kind::Touch`), as src/android.rs
 attaches a virtual one to SDL. A gamepad or a keyboard that is connected later replaces it: then the
 pause menu opens, and Gamepads there lets the player join with that.
+The HTTP gamepad (src/webpad.rs), a page that rfe serves for other devices' browsers, uses the same layouts.
+rfe does not serve it on Android yet.
 To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::show_all -- --ignored`
 
 ## Two screens

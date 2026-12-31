@@ -161,7 +161,8 @@ impl Qt {
 
     pub(super) fn shading_lines(&mut self, system: &str, page: &Shading) -> (String, bool, Vec<Line>) {
         let (title, turns, lines) = self.shading(system, page);
-        (title, turns, lines.into_iter().map(|l| l.1).collect())
+        let resets = |what: &Do, line: &Line| matches!(what, Do::Parameter(_) | Do::Linear(_) | Do::Scale(_)) || matches!(what, Do::Apply(_)) && line.value != t!("Not set");
+        (title, turns, lines.into_iter().map(|(what, line)| Line { resets: resets(&what, &line), ..line }).collect())
     }
 
     /// Where the hand is at first
@@ -239,6 +240,28 @@ impl Qt {
                 return Ok(Some(name));
             };
             typed = Some(name);
+        }
+    }
+
+    /// Back to what is usual. `game`: its file's name
+    pub(super) fn reset_shading(&mut self, game: &str, system: &str, page: &Shading, line: usize) -> Result<(), String> {
+        match self.shading(system, page).2.into_iter().nth(line).map(|l| l.0) {
+            Some(Do::Parameter(i)) => {
+                let Some(id) = self.settings.shader(system) else { return Ok(()) };
+                let settings = self.settings.clone();
+                let Some(p) = self.screen().parameters().get_mut(i) else { return Ok(()) };
+                p.value = p.usual;
+                // As with all of them, below
+                settings.set_parameter(&id, &p.id, settings.game_with_shader().is_some().then_some(p.usual))
+            }
+            Some(Do::Linear(i)) => self.change_passes(game, system, |r| r.set_linear(i, None)),
+            Some(Do::Scale(i)) => self.change_passes(game, system, |r| r.set_scale(i, None)),
+            Some(Do::Apply(scope)) => {
+                self.set_shader_for(system, scope, None)?;
+                self.start_with_shader(system);
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 

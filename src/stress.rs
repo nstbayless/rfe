@@ -36,6 +36,8 @@ struct Picture {
 /// One that is under way
 pub struct Stress {
     test: Test,
+    /// The rollback and the delay from the settings
+    first: (u64, u64),
     /// Frames of rollback that are possible
     most: u64,
     settles: bool,
@@ -117,7 +119,7 @@ impl Stress {
         let folder = dirs.cache.join("stress-test");
         let _ = std::fs::remove_dir_all(&folder);
         news.push_front(format!("{}\n{}", t!("Stress test"), test.about()));
-        Ok(Stress { test, most: if can.most_rollback < MOST_ROLLBACK { can.most_rollback } else { MOST_FRAMES }, settles: can.settles, connects, others: None, folder, saves: Vec::new(), shown: 0, switched: false, own: None, back: Back::default(), held: VecDeque::new(), news })
+        Ok(Stress { first: (test.rollback, test.delay), test, most: if can.most_rollback < MOST_ROLLBACK { can.most_rollback } else { MOST_FRAMES }, settles: can.settles, connects, others: None, folder, saves: Vec::new(), shown: 0, switched: false, own: None, back: Back::default(), held: VecDeque::new(), news })
     }
 
     /// What is different from the user's options
@@ -251,7 +253,7 @@ impl Stress {
     }
 
     pub fn tuning(&self) -> Tuning {
-        Tuning { rollback: self.test.rollback, delay: self.test.delay, most: self.most, most_delay: MOST_FRAMES, each: false, own: true }
+        Tuning { rollback: self.test.rollback, delay: self.test.delay, most: self.most, most_delay: MOST_FRAMES, usual: self.first, each: false, own: true }
     }
 
     /// The delay, and how many frames were run again for the last one, if there is rollback

@@ -128,6 +128,7 @@ impl Qt {
                 Some(Answer::Line(n)) => (n, How::Chosen),
                 Some(Answer::Turn(n, up)) => (n, How::Turned(up)),
                 Some(Answer::Alt) => (self.line_now(), How::Alt),
+                Some(Answer::Reset(n)) => (n, How::Alt),
                 Some(Answer::Back) => return None,
                 _ => {
                     std::thread::sleep(Duration::from_millis(8));
@@ -146,7 +147,15 @@ pub(super) enum How {
     Chosen,
     /// Left (false) or right
     Turned(bool),
+    /// Whatever Alt does there; back to what is usual on a line that `resets`
     Alt,
+}
+
+impl How {
+    /// None: it was not turned.
+    pub fn turn(self) -> Option<bool> {
+        if let How::Turned(up) = self { Some(up) } else { None }
+    }
 }
 
 fn on_off(on: bool) -> String {

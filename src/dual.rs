@@ -132,7 +132,7 @@ impl Layout {
 
     pub fn about(self) -> &'static str {
         match self {
-            Automatic => t!("Uses a second display if there is one, or else suits the shape of the window"),
+            Automatic => t!("Uses a second display if there is one, or else suits the shape of the window. A screen that an HTTP gamepad shows is left out"),
             TopOnly | BottomOnly => t!("The other screen is not shown"),
             _ => t!("Both on one display. The console's upper screen is named first"),
         }
@@ -164,12 +164,14 @@ impl std::fmt::Display for Ratio {
     }
 }
 
-/// From 1:8 to 8:1: everything in between where the smaller number is at most 5
+/// From 1:8 to 8:1. The larger one screen is, the coarser the steps: fifths up to 2, thirds up to 3.5, quarters up to 5,
+/// halves up to 7, and then only whole numbers.
 static RATIOS: LazyLock<Vec<Ratio>> = LazyLock::new(|| {
     fn divisor(a: u32, b: u32) -> u32 {
         if b == 0 { a } else { divisor(b, a % b) }
     }
-    let above = || (1..=5).flat_map(|d| (d..=8 * d).filter(move |n| divisor(*n, d) == 1).map(move |n| (n, d)));
+    let most = |d: u32| match d { 5 => 2 * d, 3 => 7 * d / 2, 4 => 5 * d, 2 => 7 * d, _ => 8 * d };
+    let above = move || (1..=5).flat_map(move |d| (d..=most(d)).filter(move |n| divisor(*n, d) == 1).map(move |n| (n, d)));
     let mut all: Vec<Ratio> = above().map(|(n, d)| Ratio(n, d)).chain(above().filter(|r| r.0 != r.1).map(|(n, d)| Ratio(d, n))).collect();
     all.sort_by(|a, b| a.value().total_cmp(&b.value()));
     all
@@ -184,9 +186,14 @@ impl Ratio {
         self.0 as f32 / self.1 as f32
     }
 
-    /// One that is not among them is taken for 1:1.
+    /// The nearest that there is, as there used to be more. What is none is taken for 1:1.
     pub fn read(text: &str) -> Ratio {
-        RATIOS.iter().find(|r| r.to_string() == text).copied().unwrap_or_default()
+        let Some((Ok(a), Ok(b))) = text.split_once(':').map(|(a, b)| (a.parse::<u32>(), b.parse::<u32>())) else { return Ratio::default() };
+        if a == 0 || b == 0 {
+            return Ratio::default();
+        }
+        let far = |r: &&Ratio| (r.value() / Ratio(a, b).value()).ln().abs();
+        RATIOS.iter().min_by(|x, y| far(x).total_cmp(&far(y))).copied().unwrap_or_default()
     }
 
     /// The next one, up to the ends. None: back to 1:1
@@ -236,7 +243,7 @@ const WIDE: f32 = 4.0 / 3.0 * 1.05;
 
 impl Console {
     /// Its part of the core's picture, which has the upper screen above the lower one
-    fn part(&self, top: bool) -> [f32; 4] {
+    pub fn part(&self, top: bool) -> [f32; 4] {
         let (width, height) = (self.top.0.max(self.bottom.0), self.top.1 + self.bottom.1);
         let (own, y) = if top { (self.top, 0.0) } else { (self.bottom, self.top.1) };
         [(width - own.0) / 2.0 / width, y / height, own.0 / width, own.1 / height]
@@ -386,10 +393,14 @@ mod tests {
     #[test]
     fn ratios() {
         let all: Vec<String> = Ratio::all().iter().map(|r| r.to_string()).collect();
-        assert_eq!((all[0].as_str(), all[all.len() - 1].as_str(), all.len()), ("1:8", "8:1", 141));
+        assert_eq!((all[0].as_str(), all[all.len() - 1].as_str(), all.len()), ("1:8", "8:1", 61));
         let middle = all.iter().position(|r| r == "1:1").unwrap();
         assert_eq!(all[middle - 3..middle + 10].join(" "), "3:4 4:5 5:6 1:1 6:5 5:4 4:3 7:5 3:2 8:5 5:3 7:4 9:5");
-        assert_eq!((Ratio::read("6:5").turned(Some(true)), Ratio::read("1:8").turned(Some(false)), Ratio::read("7:4").turned(None), Ratio::read("12:10")), (Ratio(5, 4), Ratio(1, 8), Ratio(1, 1), Ratio(1, 1)));
+        assert_eq!(all[middle..].join(" "), "1:1 6:5 5:4 4:3 7:5 3:2 8:5 5:3 7:4 9:5 2:1 9:4 7:3 5:2 8:3 11:4 3:1 13:4 10:3 7:2 15:4 4:1 17:4 9:2 19:4 5:1 11:2 6:1 13:2 7:1 8:1");
+        // The same the other way round
+        assert!(all.iter().zip(all.iter().rev()).all(|(a, b)| a.split_once(':').map(|(x, y)| format!("{y}:{x}")).as_ref() == Some(b)));
+        assert_eq!(["17:5", "4:15", "15:2", "", "0:1", "x:2"].map(Ratio::read), [Ratio(10, 3), Ratio(4, 15), Ratio(8, 1), Ratio(1, 1), Ratio(1, 1), Ratio(1, 1)]);
+        assert_eq!((Ratio::read("6:5").turned(Some(true)), Ratio::read("1:8").turned(Some(false)), Ratio::read("7:4").turned(None), Ratio::read("12:10")), (Ratio(5, 4), Ratio(1, 8), Ratio(1, 1), Ratio(6, 5)));
     }
 
     #[test]

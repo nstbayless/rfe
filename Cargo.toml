@@ -59,6 +59,9 @@ sha1 = "0.10"
 # What libretro signs its cores by (src/netplay/versions.rs); native-tls has it already.
 sha2 = "0.11"
 serde_json = "1"
+# The HTTP gamepad (src/webpad.rs): how phones find it, and the game's picture for them
+qrcodegen = "1.8"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # To ask the system for Wi-Fi (src/netplay/near)

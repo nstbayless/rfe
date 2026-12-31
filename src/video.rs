@@ -4,6 +4,8 @@
 //! other's state. They draw into a texture that the window's context shares (RetroArch's
 //! "shared context" arrangement); framebuffer objects are not shareable, so that one belongs to
 //! the core's context.
+use crate::webpad::stream::Raw;
+use crate::webpad::Pictures;
 use crate::core::{Frame, HwRender, State};
 use crate::dual::{self, Area, Arrangement, Console, Layout, Placed, Second};
 use crate::shader::{Chain, Destination, Parameter, Preset};
@@ -194,6 +196,8 @@ pub struct Picture<'a> {
     pub bottom_left_origin: bool,
     /// If the console has two screens, are they one above the other here?
     pub split: bool,
+    /// It is not the same as the last one.
+    pub fresh: bool,
 }
 
 impl<'a> Picture<'a> {
@@ -203,8 +207,17 @@ impl<'a> Picture<'a> {
             rgba: (fresh && !frame.hw).then_some(&frame.rgba[..]), width: frame.width, height: frame.height,
             aspect: s.av.geometry.aspect_ratio, rotation: s.rotation, hw: s.hw_target.as_ref().filter(|_| frame.hw),
             bottom_left_origin: s.hw.is_some_and(|h| h.bottom_left_origin),
+            fresh,
             split: s.dual.is_none_or(|d| d.is_split(|key| s.option_value(key))),
         }
+    }
+}
+
+impl Picture<'_> {
+    /// Its width by its height, as it is to be seen
+    fn shape(&self) -> f32 {
+        let shape = if self.aspect > 0.0 { self.aspect } else { self.width as f32 / self.height.max(1) as f32 };
+        if self.rotation % 2 == 1 { 1.0 / shape } else { shape }
     }
 }
 
@@ -247,10 +260,29 @@ pub struct Video {
     pub dual: Option<&'static Console>,
     /// How they are to be placed
     pub arrangement: Arrangement,
+    /// The screen that somebody's phone has (true: the upper one), which the automatic arrangement leaves out here
+    pub elsewhere: Option<bool>,
     /// What of the picture the window shows where
     shown: Vec<Placed>,
     /// The same for the second screen
     shown_second: Option<Placed>,
+    /// Where else the game is seen (src/webpad.rs), and what of that is under way
+    pub stream: Option<Pictures>,
+    reading: Vec<Reading>,
+    small: [Option<(glow::Texture, glow::Framebuffer, (u32, u32))>; 2],
+    /// Buffers can be read from later, and fences say when.
+    can_wait: bool,
+    /// The last picture: whether it was two screens, and its width by its height
+    seen: (Option<&'static Console>, f32),
+}
+
+/// A picture on its way from the graphics card: waiting for it would hold up the game.
+struct Reading {
+    display: usize,
+    buffer: glow::Buffer,
+    fence: glow::Fence,
+    size: (u32, u32),
+    rotation: u32,
 }
 
 const VERTEX: &str = "
@@ -342,7 +374,7 @@ impl Video {
             }
             (program, vertices, texture)
         };
-        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chains: Vec::new(), version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), dual: None, arrangement: Arrangement::default(), shown: Vec::new(), shown_second: None })
+        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chains: Vec::new(), version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), dual: None, arrangement: Arrangement::default(), elsewhere: None, shown: Vec::new(), shown_second: None, stream: None, reading: Vec::new(), small: [None; 2], can_wait: modern, seen: (None, 1.0) })
     }
 
     /// Leaves the core's context current.
@@ -406,6 +438,7 @@ impl Video {
         self.viewport = dual::around(&shown);
         self.shown = shown;
         self.paint_layers(self.surface.size());
+        self.give_away(p);
         self.surface.swap();
         let was_there = self.shown_second.take().is_some();
         match second {
@@ -429,18 +462,132 @@ impl Video {
         Ok(())
     }
 
+    /// The console, if this picture is its two screens
+    fn console(&self, p: &Picture) -> Option<&'static Console> {
+        self.dual.filter(|c| p.split && p.rotation == 0 && c.fits(p.width, p.height))
+    }
+
+    /// Whether the last picture was two screens, and its width by its height
+    pub fn seen(&self) -> (Option<&'static Console>, f32) {
+        self.seen
+    }
+
+    /// The same frame for those who see the game elsewhere, if there are any: as the core drew it, without the shader. The
+    /// window's context has to be current.
+    fn give_away(&mut self, p: &Picture) {
+        let Some(stream) = self.stream.clone() else { return };
+        self.seen = (self.console(p), p.shape());
+        self.collect(&stream);
+        let (displays, shrink) = stream.due(p.fresh);
+        for display in (0..2).filter(|d| displays >> d & 1 == 1) {
+            let part = match self.seen.0 {
+                Some(console) => console.part(display == 0),
+                None if display == 0 => dual::WHOLE,
+                None => continue,
+            };
+            let edge = |at: f32, of: u32| ((at * of as f32).round() as u32).min(of);
+            let (left, top, right, bottom) = (edge(part[0], p.width), edge(part[1], p.height), edge(part[0] + part[2], p.width), edge(part[1] + part[3], p.height));
+            if right <= left || bottom <= top {
+                continue;
+            }
+            let size = (right - left, bottom - top);
+            if let Some(rgba) = p.rgba {
+                let line = |y: u32| (y * p.width + left) as usize * 4..(y * p.width + right) as usize * 4;
+                let mut pixels = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+                (top..bottom).filter_map(|y| rgba.get(line(y))).for_each(|l| pixels.extend_from_slice(l));
+                if pixels.len() == (size.0 * size.1 * 4) as usize {
+                    stream.put(display, Raw { pixels, size, shrink, rotation: p.rotation });
+                }
+                continue;
+            }
+            // There has to be something to read, and only one at a time.
+            let (texture, whole) = p.hw.map_or((self.texture, self.texture_size), |t| (t.texture, (t.width, t.height)));
+            if whole.0 == 0 || self.reading.iter().any(|r| r.display == display) {
+                stream.missed(display);
+                continue;
+            }
+            let source = (texture, whole, p.hw.is_some() && p.bottom_left_origin);
+            let small = ((size.0 / shrink).max(1), (size.1 / shrink).max(1));
+            if let Err(e) = self.read(source, p, [left, top, right, bottom].map(|v| v as f32), small, display, &stream) {
+                eprintln!("rfe: HTTP gamepad: {e}");
+            }
+            self.restore();
+        }
+    }
+
+    /// Has the graphics card draw a part of the picture in this size, and begins to read that.
+    fn read(&mut self, source: (glow::Texture, (u32, u32), bool), p: &Picture, part: [f32; 4], size: (u32, u32), display: usize, stream: &Pictures) -> Result<(), String> {
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        unsafe {
+            if self.small[display].is_none_or(|s| s.2 != size) {
+                if let Some((texture, framebuffer, _)) = self.small[display].take() {
+                    self.gl.delete_framebuffer(framebuffer);
+                    self.gl.delete_texture(texture);
+                }
+                let (texture, framebuffer) = (self.gl.create_texture()?, self.gl.create_framebuffer()?);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                self.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+                self.small[display] = Some((texture, framebuffer, size));
+            }
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.small[display].map(|s| s.1));
+            // Its first line at the bottom, which is what is read first
+            self.quad(source, p.height, part, (0, 0, w, h), 0, true);
+            let length = w * h * 4;
+            if !self.can_wait {
+                let mut pixels = vec![0; length as usize];
+                self.gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+                stream.put(display, Raw { pixels, size, shrink: 1, rotation: p.rotation });
+                return Ok(());
+            }
+            let buffer = self.gl.create_buffer()?;
+            self.gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buffer));
+            self.gl.buffer_data_size(glow::PIXEL_PACK_BUFFER, length, glow::STREAM_READ);
+            self.gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::BufferOffset(0));
+            self.gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            let fence = self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)?;
+            self.reading.push(Reading { display, buffer, fence, size, rotation: p.rotation });
+        }
+        Ok(())
+    }
+
+    /// What the graphics card is done with
+    fn collect(&mut self, stream: &Pictures) {
+        let gl = &self.gl;
+        self.reading.retain(|r| unsafe {
+            if gl.get_sync_status(r.fence) != glow::SIGNALED {
+                return true;
+            }
+            let length = (r.size.0 * r.size.1 * 4) as usize;
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(r.buffer));
+            let data = gl.map_buffer_range(glow::PIXEL_PACK_BUFFER, 0, length as i32, glow::MAP_READ_BIT);
+            if !data.is_null() {
+                let pixels = std::slice::from_raw_parts(data, length).to_vec();
+                stream.put(r.display, Raw { pixels, size: r.size, shrink: 1, rotation: r.rotation });
+                gl.unmap_buffer(glow::PIXEL_PACK_BUFFER);
+            }
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            gl.delete_sync(r.fence);
+            gl.delete_buffer(r.buffer);
+            false
+        });
+    }
+
     /// Which part of the picture goes where: into this part of the window, and on the second screen. The window's context
     /// has to be current.
     fn places(&self, p: &Picture, room: Area) -> (Vec<Placed>, Option<Placed>) {
-        if let Some(console) = self.dual.filter(|c| p.split && p.rotation == 0 && c.fits(p.width, p.height)) {
+        if let Some(console) = self.console(p) {
             let second = self.surface.second().filter(|_| self.arrangement.layout == Layout::Automatic);
             let second = second.map(|size| Second { size, larger: self.surface.is_second_larger(), touch: self.surface.is_second_touched() });
-            return console.place(self.arrangement, room, second);
+            let how = match self.elsewhere.filter(|_| self.arrangement.layout == Layout::Automatic) {
+                Some(top) => Arrangement { layout: if top { Layout::BottomOnly } else { Layout::TopOnly }, ..self.arrangement },
+                None => self.arrangement,
+            };
+            return console.place(how, room, second);
         }
-        let mut aspect = if p.aspect > 0.0 { p.aspect } else { p.width as f32 / p.height.max(1) as f32 };
-        if p.rotation % 2 == 1 {
-            aspect = 1.0 / aspect;
-        }
+        let aspect = p.shape();
         let (room_w, room_h) = (room.2 as f32, room.3 as f32);
         let w = room_w.min(room_h * aspect).round();
         let h = room_h.min(room_w / aspect).round();

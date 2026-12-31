@@ -2,6 +2,7 @@
 //! lists in the desktop window.
 use super::*;
 use super::achievements::{self, Ra, RaLine};
+use super::home_screen::{web_line, Web};
 use crate::dual::Arrangement;
 use crate::overrides::SHOW_FPS;
 use crate::achievements::Account;
@@ -64,11 +65,17 @@ pub(super) struct Line {
     pub note: String,
     /// Seen, but not to be changed
     pub fixed: bool,
+    /// Alt sets it back to what is usual.
+    pub resets: bool,
 }
 
 impl Line {
     pub fn new(name: impl Into<String>, value: impl Into<String>, note: impl Into<String>) -> Line {
-        Line { name: name.into(), value: value.into(), note: note.into(), fixed: false }
+        Line { name: name.into(), value: value.into(), note: note.into(), ..Default::default() }
+    }
+
+    pub fn that_resets(self) -> Line {
+        Line { resets: true, ..self }
     }
 }
 
@@ -82,6 +89,15 @@ pub(super) enum Step {
 
 const USUAL: &str = mark!("Restore defaults");
 
+/// What the page about the HTTP gamepad has during a game
+const WEB: [Web; 4] = [Web::On, Web::Display, Web::Scale, Web::Rate];
+
+/// Those that the settings lead to, after the first line. `tunes`: with netplay's rollback and delay
+fn further(system: &str, tunes: bool) -> Vec<Place> {
+    let all = [(crate::dual::console(system).is_some(), Place::DualScreen), (!cfg!(target_os = "android"), Place::HttpGamepad), (tunes, Place::Lockstep)];
+    all.into_iter().filter(|p| p.0).map(|p| p.1).collect()
+}
+
 /// Is the game to be seen next to the menu there?
 fn is_beside(place: &Place) -> bool {
     matches!(place, Place::Shaders(_) | Place::DualScreen)
@@ -90,7 +106,7 @@ fn is_beside(place: &Place) -> bool {
 /// The settings for consoles with two screens
 pub(super) fn dual_lines(how: Arrangement) -> [Line; 2] {
     let ratio = if how.layout.has_ratio() { t!("Size of the console's upper screen to its lower one") } else { t!("Only with a layout that has both screens") };
-    [Line::new(t!("Layout"), how.layout.name(), how.layout.about()), Line { fixed: !how.layout.has_ratio(), ..Line::new(t!("Size ratio"), how.ratio.to_string(), ratio) }]
+    [Line::new(t!("Layout"), how.layout.name(), how.layout.about()).that_resets(), Line { fixed: !how.layout.has_ratio(), resets: true, ..Line::new(t!("Size ratio"), how.ratio.to_string(), ratio) }]
 }
 
 fn categories() -> Vec<(String, String)> {
@@ -148,6 +164,15 @@ impl Qt {
             _ if how.layout.has_ratio() => how.ratio = how.ratio.turned(up),
             _ => return Ok(()),
         }
+        self.set_dual(how)
+    }
+
+    pub(super) fn reset_dual(&mut self, line: usize) -> Result<(), String> {
+        let (now, usual) = (self.settings.dual_screen(), Arrangement::default());
+        self.set_dual(if line == 0 { Arrangement { layout: usual.layout, ..now } } else { Arrangement { ratio: usual.ratio, ..now } })
+    }
+
+    fn set_dual(&mut self, how: Arrangement) -> Result<(), String> {
         self.settings.set_dual_screen(how)?;
         self.video.iter_mut().for_each(|v| v.arrangement = how);
         Ok(())
@@ -242,7 +267,7 @@ impl Qt {
                     let now = state().option_value(&o.key);
                     let label = o.values.iter().find(|v| v.0 == now).map_or(now.clone(), |v| v.1.clone());
                     let about = game.overrides().option(&o.key).map_or_else(|| o.about.lines().next().unwrap_or("").into(), |o| o.about());
-                    Line::new(o.name, label, about)
+                    Line::new(o.name, label, about).that_resets()
                 }));
                 if lines.is_empty() {
                     lines.push(Line::new(t!("No options"), "", ""));
@@ -260,13 +285,21 @@ impl Qt {
                 ((subtitle, turns), beside) = ((t!("Dual-screen").into(), true), true);
                 dual_lines(self.settings.dual_screen()).into()
             }
+            Place::HttpGamepad => {
+                (subtitle, turns) = (t!("HTTP Gamepad").into(), true);
+                let now = self.settings.web();
+                WEB.iter().map(|what| web_line(&now, *what)).map(|(name, value, note)| Line::new(name, value, note).that_resets()).collect()
+            }
             Place::Settings => {
                 (subtitle, turns) = (t!("Settings").into(), true);
                 let note = game.overrides().setting(SHOW_FPS).map_or_else(|| t!("Frames per second during play").into(), |o| o.about());
-                let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note);
-                let lockstep = game.tuning().map(|_| Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")));
-                let dual = crate::dual::console(&system).map(|_| Line::new(t!("Dual-screen..."), "", t!("Where the console's two screens are shown")));
-                [fps].into_iter().chain(dual).chain(lockstep).chain(self.ra_settings().into_iter().map(|l| Line::new(l.name, l.value, l.note))).collect()
+                let fps = Line::new(t!("Show FPS"), achievements::on_off(game.shows_fps()), note).that_resets();
+                let more = further(&system, game.tuning().is_some()).into_iter().map(|page| match page {
+                    Place::DualScreen => Line::new(t!("Dual-screen..."), "", t!("Where the console's two screens are shown")),
+                    Place::HttpGamepad => Line::new(t!("HTTP Gamepad..."), "", t!("Streaming quality, connection display")),
+                    _ => Line::new(t!("Netplay Lockstep..."), "", t!("Rollback and delay")),
+                });
+                [fps].into_iter().chain(more).chain(self.ra_settings().into_iter().map(|l| Line { resets: l.what.turns(), ..Line::new(l.name, l.value, l.note) })).collect()
             }
             Place::Lockstep => {
                 (subtitle, turns) = (t!("Netplay Lockstep").into(), true);
@@ -276,8 +309,8 @@ impl Qt {
                     let host = t!("Only the host can change this");
                     let rollback = if now.each { t!("Only with one console") } else if !rolls { t!("Not supported by this core") } else if !now.own { host } else { t!("Hides delay by predicting input. Needs a fast device.") };
                     vec![
-                        Line { fixed: !rolls || !now.own, ..Line::new(t!("Rollback frames"), now.rollback.to_string(), rollback) },
-                        Line { fixed: !now.own, ..Line::new(t!("Delay frames"), now.delay.to_string(), if now.own { t!("Input delay for all clients") } else { host }) },
+                        Line { fixed: !rolls || !now.own, resets: true, ..Line::new(t!("Rollback frames"), now.rollback.to_string(), rollback) },
+                        Line { fixed: !now.own, resets: true, ..Line::new(t!("Delay frames"), now.delay.to_string(), if now.own { t!("Input delay for all clients") } else { host }) },
                     ]
                 })
             }
@@ -303,7 +336,7 @@ impl Qt {
             unsafe { rfq_turns(turns) };
             unsafe { rfq_select(line.min(lines.len().saturating_sub(1)) as c_int) };
         } else if let Some(menu) = &mut self.menu {
-            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), fixed: l.fixed, grey: l.fixed && *place == Place::DualScreen, still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
+            let items = lines.iter().map(|l| Item { name: &l.name, note: l.note.clone(), value: l.value.clone(), fixed: l.fixed, resets: l.resets, grey: l.fixed && *place == Place::DualScreen, still: *place == Place::Main && (l.name != t!("Console") || self.several == Some(1)), ..Default::default() }).collect();
             menu.show(&Page { title: &self.title, subtitle: &subtitle, text, problem, items, turns, beside, ..Default::default() });
             menu.point_at(line.min(lines.len().saturating_sub(1)));
         }
@@ -417,13 +450,17 @@ impl Qt {
                 self.choose_shading(&name, &system, page, line, turn)?
             }
             Place::Settings => {
-                let pages: Vec<Place> = crate::dual::console(&system).map(|_| Place::DualScreen).into_iter().chain(game.tuning().map(|_| Place::Lockstep)).collect();
+                let pages = further(&system, game.tuning().is_some());
                 match line.checked_sub(1 + pages.len()) {
                     None if line == 0 => game.show_fps(!game.shows_fps())?,
                     None => return Ok(if turn.is_none() { Step::Show(pages[line - 1].clone(), 0) } else { Step::Show(Place::Settings, line) }),
                     Some(n) => self.ra_settings().get(n).map(|l| l.what).map_or(Ok(()), |what| self.change_ra(what))?,
                 }
                 Step::Show(Place::Settings, line)
+            }
+            Place::HttpGamepad => {
+                WEB.get(line).map_or(Ok(()), |what| self.change_web(*what, turn))?;
+                Step::Show(Place::HttpGamepad, line)
             }
             Place::DualScreen => {
                 self.turn_dual(line, turn)?;
@@ -445,6 +482,54 @@ impl Qt {
     }
 
     /// Where the button for going back leads. `start`: where the menu was opened
+    /// The line's value is as usual again.
+    fn reset(&mut self, game: &mut dyn Game, place: &Place, line: usize) -> Result<(), String> {
+        let system = game.system().to_string();
+        match place {
+            Place::Options(category) => {
+                let above = if category.is_none() { categories().len() } else { 0 };
+                let shown = options(category.as_deref());
+                let Some(option) = line.checked_sub(above).and_then(|n| shown.get(n)) else { return Ok(()) };
+                let set = game.overrides().option(&option.key).map(|o| o.value.clone());
+                if game.achievements().is_some_and(|s| !s.allows(&option.key, set.as_ref().unwrap_or(&option.usual))) {
+                    return Err(t!("Not allowed in hardcore mode.").into());
+                }
+                state().choose_option(&option.key, set.as_deref());
+                if set.is_none() {
+                    self.settings.set_option(game.core(), &option.key, None)?;
+                }
+                self.screen().enter_core()?;
+                game.refresh_options();
+            }
+            Place::Shaders(page) => {
+                let name = game.rom().file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                self.reset_shading(&name, &system, page, line)?;
+            }
+            Place::HttpGamepad => WEB.get(line).map_or(Ok(()), |what| self.reset_web(*what))?,
+            Place::DualScreen => {
+                self.reset_dual(line)?;
+                self.backdrop(false);
+            }
+            Place::Settings if line == 0 => {
+                let on = game.overrides().setting(SHOW_FPS).map_or(Settings::usual().shows_fps(), |o| o.first);
+                game.show_fps(on)?;
+            }
+            Place::Settings => {
+                let pages = further(&system, game.tuning().is_some()).len();
+                let what = line.checked_sub(1 + pages).and_then(|n| self.ra_settings().get(n).map(|l| l.what));
+                what.map_or(Ok(()), |what| self.reset_ra(what))?;
+            }
+            Place::Lockstep => {
+                if let Some(now) = game.tuning().filter(|n| n.own) {
+                    let (rollback, delay) = if line == 0 { (now.usual.0, now.delay) } else { (now.rollback, now.usual.1) };
+                    game.tune(rollback, delay);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn back(&mut self, system: &str, place: &Place, start: &Place) -> Step {
         if let Place::Shaders(page) = place {
             if let Some((page, at)) = self.shading_back(system, page) {
@@ -464,8 +549,7 @@ impl Qt {
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
             Place::Reset => Step::Show(Place::Main, at("Reset")),
             Place::Exit => Step::Show(Place::Main, at("Exit Game")),
-            Place::DualScreen => Step::Show(Place::Settings, 1),
-            Place::Lockstep => Step::Show(Place::Settings, 1 + crate::dual::console(system).is_some() as usize),
+            Place::DualScreen | Place::HttpGamepad | Place::Lockstep => Step::Show(Place::Settings, 1 + further(system, true).iter().position(|p| p == place).unwrap_or(0)),
             Place::Settings | Place::Main => Step::Show(Place::Main, at("Settings...")),
         }
     }
@@ -548,6 +632,7 @@ impl Qt {
                 Some(Answer::Back) => (Ok(self.back(&game.system().to_string(), &place, &start)), 0),
                 Some(Answer::Line(n)) => (self.choose(game, &place, n, None), n),
                 Some(Answer::Turn(n, up)) => (self.choose(game, &place, n, Some(up)), n),
+                Some(Answer::Reset(n)) => (self.reset(game, &place, n).map(|()| Step::Show(place.clone(), n)), n),
             };
             match step {
                 Ok(Step::Show(next, line)) => {

@@ -81,6 +81,8 @@ impl Rule {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Override<T> {
     pub value: T,
+    /// What the rule says, whatever the user did since
+    pub first: T,
     why: Circumstance,
 }
 
@@ -104,8 +106,8 @@ impl Overrides {
     pub fn of(core: &str, now: &[Circumstance]) -> Overrides {
         let mut all = Overrides::default();
         for (rule, why) in RULES.iter().filter_map(|r| Some((r, r.counts(core, now)?))) {
-            all.options.extend(rule.options.iter().map(|(k, v)| (k.clone(), Override { value: v.clone(), why })));
-            all.settings.extend(rule.settings.iter().map(|(k, v)| (*k, Override { value: *v, why })));
+            all.options.extend(rule.options.iter().map(|(k, v)| (k.clone(), Override { value: v.clone(), first: v.clone(), why })));
+            all.settings.extend(rule.settings.iter().map(|(k, v)| (*k, Override { value: *v, first: *v, why })));
         }
         all
     }
@@ -145,8 +147,8 @@ impl Overrides {
     pub fn read(v: &Value) -> Option<Overrides> {
         let all = |key: &str| v[key].as_array().into_iter().flatten().map(|e| Some((e[0].as_str()?, &e[1], Circumstance::of(&e[2])?)));
         Some(Overrides {
-            options: all("options").map(|e| e.and_then(|(k, v, why)| Some((k.to_string(), Override { value: v.as_str()?.into(), why })))).collect::<Option<_>>()?,
-            settings: all("settings").map(|e| e.and_then(|(k, v, why)| Some((*SETTINGS.iter().find(|s| **s == k)?, Override { value: v.as_bool()?, why })))).collect::<Option<_>>()?,
+            options: all("options").map(|e| e.and_then(|(k, v, why)| Some((k.to_string(), Override { value: v.as_str()?.into(), first: v.as_str()?.into(), why })))).collect::<Option<_>>()?,
+            settings: all("settings").map(|e| e.and_then(|(k, v, why)| Some((*SETTINGS.iter().find(|s| **s == k)?, Override { value: v.as_bool()?, first: v.as_bool()?, why })))).collect::<Option<_>>()?,
         })
     }
 }

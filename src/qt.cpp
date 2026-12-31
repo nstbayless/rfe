@@ -54,6 +54,7 @@ extern "C" char *rfe_saves_change(bool state, int group, int line, int to_group,
 extern "C" int rfe_hacks(const char *path, int *all);
 /* qt/achievements.rs */
 extern "C" char *rfe_options();
+extern "C" char *rfe_web_state();
 extern "C" char *rfe_set_options(const char *json);
 extern "C" char *rfe_sign_in(const char *user, const char *password);
 extern "C" char *rfe_sign_out();
@@ -429,6 +430,8 @@ public:
     QComboBox *tap = new QComboBox;
     /* In netplay */
     QLabel *others = new QLabel, *waiting = new QLabel;
+    /* Where the HTTP gamepad is found */
+    QLabel *code = new QLabel, *url = new QLabel, *via = new QLabel(T("Gamepad via web browser"));
 
     PadsPage()
     {
@@ -466,10 +469,31 @@ public:
         auto *l = new QVBoxLayout(this);
         l->setContentsMargins(24, 24, 24, 24);
         l->setSpacing(12);
-        l->addWidget(title);
-        l->addWidget(system);
-        l->addWidget(help);
-        auto *taps = new QHBoxLayout;
+        auto *top = new QHBoxLayout, *taps = new QHBoxLayout;
+        auto *what = new QVBoxLayout, *web = new QVBoxLayout;
+        what->setSpacing(12);
+        what->addWidget(title);
+        what->addWidget(system);
+        what->addWidget(help);
+        what->addStretch();
+        top->addLayout(what, 1);
+        web->addWidget(code, 0, Qt::AlignRight);
+        web->addWidget(url, 0, Qt::AlignRight);
+        web->addWidget(via, 0, Qt::AlignRight);
+        web->addStretch();
+        top->addLayout(web);
+        l->addLayout(top);
+        code->hide();
+        url->hide();
+        via->hide();
+        QFont little = font();
+        little.setPointSizeF(little.pointSizeF() * 0.9);
+        via->setFont(little);
+        via->setForegroundRole(QPalette::PlaceholderText);
+        url->setTextFormat(Qt::PlainText);
+        url->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        url->setForegroundRole(QPalette::PlaceholderText);
+
         tapName->setBuddy(tap);
         tap->setSizeAdjustPolicy(QComboBox::AdjustToContents);
         taps->addWidget(tapName);
@@ -1809,6 +1833,86 @@ public:
         unplug->setCurrentIndex(std::max(0, unplug->findData(before["unplug"].toString())));
         unplug->setToolTip(T("Suspend automatically when one (or all) gamepads disconnect"));
         form->addRow(T("On gamepad disconnect:"), unplug);
+        form = tab(T("HTTP Gamepad"));
+        QJsonObject web = before["web"].toObject();
+        auto *webOn = new QCheckBox(T("HTTP gamepad"));
+        webOn->setChecked(web["on"].toBool());
+        webOn->setToolTip(T("A page for browsers in the network, found with the QR code in the gamepad setup"));
+        form->addRow("", webOn);
+        auto *port = new QSpinBox;
+        port->setRange(1, 65535);
+        port->setGroupSeparatorShown(false);
+        port->setValue(web["port"].toInt());
+        form->addRow(T("Port:"), port);
+        /* What is chosen in the list stands for something; else it is what was typed. */
+        auto *host = new QComboBox;
+        host->setEditable(true);
+        host->setInsertPolicy(QComboBox::NoInsert);
+        host->setMinimumWidth(280);
+        for (const QJsonValue &one : before["web hosts"].toArray()) {
+            host->addItem(one[1].toString(), one[0]);
+            host->setItemData(host->count() - 1, one[2].toString(), Qt::ToolTipRole);
+        }
+        auto hostNow = [host] {
+            QString text = host->currentText().trimmed();
+            int at = host->findText(text, Qt::MatchExactly | Qt::MatchCaseSensitive);
+            return at >= 0 ? host->itemData(at).toJsonValue() : QJsonValue(QJsonArray{text.isEmpty() ? "" : "typed", text});
+        };
+        QJsonValue hostBefore = web["host"];
+        int hostAt = -1;
+        for (int i = 0; i < host->count(); i++)
+            if (host->itemData(i).toJsonValue() == hostBefore)
+                hostAt = i;
+        if (hostAt < 0 && hostBefore[0].toString() == "interface") {
+            host->addItem(QString(T("{name} - no address")).replace("{name}", hostBefore[1].toString()), hostBefore);
+            hostAt = host->count() - 1;
+        }
+        host->setCurrentIndex(hostAt);
+        if (hostAt < 0)
+            host->setEditText(hostBefore[1].toString());
+        host->lineEdit()->setPlaceholderText(host->itemText(0));
+        host->setToolTip(T("Choose one, or enter a name or an address"));
+        auto *works = new QLabel;
+        auto *hostRow = new QHBoxLayout;
+        hostRow->addWidget(host, 1);
+        hostRow->addWidget(works);
+        form->addRow(T("Hostname:"), hostRow);
+        auto choice = [&](const char *key, const char *all, const char *name, const char *tip) {
+            auto *box = new QComboBox;
+            for (const QJsonValue &one : before[all].toArray()) {
+                box->addItem(one[1].toString(), one[0].toVariant());
+                if (one[0] == web[key])
+                    box->setCurrentIndex(box->count() - 1);
+            }
+            box->setToolTip(tip);
+            form->addRow(name, box);
+            return box;
+        };
+        auto *display = choice("display", "web displays", T("Connection display:"), T("In the gamepad setup"));
+        auto *scale = choice("scale", "web scales", T("Stream scale:"), T("Size of the game's picture on the page, compared to the core's"));
+        auto *rate = choice("rate", "web rates", T("Stream frame rate:"), T("How many of the game's frames are sent, or how often one is"));
+        auto webNow = [=] {
+            return QJsonObject{{"on", webOn->isChecked()}, {"port", port->value()}, {"host", hostNow()}, {"display", display->currentData().toString()},
+                               {"scale", scale->currentData().toInt()}, {"rate", rate->currentData().toString()}};
+        };
+        auto *trouble = new QLabel;
+        trouble->setWordWrap(true);
+        trouble->setStyleSheet("color: #e03c3c");
+        form->addRow("", trouble);
+        /* Only what is stored can be tried. */
+        auto tryOut = [=] {
+            QJsonObject now = webNow(), state;
+            if (now["on"].toBool() && now["on"] == web["on"] && now["port"] == web["port"] && now["host"] == web["host"])
+                state = QJsonDocument::fromJson(taken(rfe_web_state()).toUtf8()).object();
+            trouble->setText(state["problem"].toString());
+            QJsonValue ok = state["works"];
+            works->setText(!ok.isBool() ? "" : ok.toBool() ? "<b style='color: #2eaf4a'>" + QString(T("OK")) + "</b>" : "<b style='color: #e03c3c'>\u2716</b>");
+            works->setToolTip(ok.isBool() && !ok.toBool() ? T("Not found at this address") : "");
+        };
+        auto *again = new QTimer(&d);
+        connect(again, &QTimer::timeout, &d, tryOut);
+        again->start(300);
+        tryOut();
         form = tab(T("Integrations"));
         form->addRow(new QLabel("<b>RetroAchievements</b>"));
         auto *enabled = check("achievements", T("Achievements"), T("Unlock achievements while playing"));
@@ -1872,7 +1976,8 @@ public:
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
                             {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"dual", dual->currentData().toString()}, {"ratio", ratio->currentText()},
-                            {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()}};
+                            {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
+                            {"web", webNow()}};
             if (QString error = taken(rfe_set_options(QJsonDocument(now).toJson().constData())); !error.isEmpty())
                 QMessageBox::warning(this, "ReallyFriendlyEmulator", error);
         }
@@ -2245,6 +2350,24 @@ void rfq_pads_others(const char *lines, const char *waiting, bool done)
     p->waiting->setText(QString::fromUtf8(waiting));
     p->waiting->setVisible(*waiting != 0);
     p->start->setText(done ? T("Not ready") : T("Ready"));
+}
+
+/* Where the HTTP gamepad is found: a PNG, an address, both or neither */
+void rfq_pads_web(const uint8_t *png, int size, const char *url)
+{
+    PadsPage *p = window->pads;
+    QPixmap code;
+    if (size) {
+        code.loadFromData(png, uint(size), "PNG");
+        double d = window->devicePixelRatio();
+        code = code.scaled(QSize(140, 140) * d, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        code.setDevicePixelRatio(d);
+    }
+    p->code->setPixmap(code);
+    p->code->setVisible(size != 0);
+    p->url->setText(QString::fromUtf8(url));
+    p->url->setVisible(*url != 0);
+    p->via->setVisible(size != 0 || *url != 0);
 }
 
 void rfq_pads_light(int row) { window->pads->rows[row].back->light(); }

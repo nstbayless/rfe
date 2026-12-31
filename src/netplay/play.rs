@@ -179,6 +179,8 @@ pub struct Tuning {
     /// So many are possible.
     pub most: u64,
     pub most_delay: u64,
+    /// Both, as the game began
+    pub usual: (u64, u64),
     /// Each client has a console, so nothing is rolled back.
     pub each: bool,
     /// This device may change them.
@@ -198,6 +200,8 @@ pub enum Frame {
 }
 
 pub struct Playing {
+    /// The rollback and the delay that it began with
+    first: (u64, u64),
     start: Start,
     consoles: Option<Consoles>,
     how: How,
@@ -298,7 +302,7 @@ impl Playing {
             How::Together { link, session: Box::new(session) }
         };
         Ok(Playing {
-            start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, leads: Vec::new(), drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
+            first: (start.rollback, start.delay), start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, leads: Vec::new(), drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
         })
     }
 
@@ -370,7 +374,7 @@ impl Playing {
         }
         let (rollback, delay) = session.pending().into_iter().filter_map(|e| if let Event::Tune(rollback, delay) = e { Some((rollback, delay)) } else { None }).last().unwrap_or(session.tuning());
         let most = if self.start.each { 0 } else { abilities(&self.start.core).most_rollback };
-        Some(Tuning { rollback, delay, most, most_delay: MOST_DELAY, each: self.start.each, own: self.start.is_host() })
+        Some(Tuning { rollback, delay, most, most_delay: MOST_DELAY, usual: self.first, each: self.start.each, own: self.start.is_host() })
     }
 
     /// The delay, and how many frames were run again so far, if there is rollback. None: not in lockstep

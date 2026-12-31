@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 
 /// What it says are its maker's and its product's number, which nobody has
 pub const IDS: (u16, u16) = (0x7266, 0x7470);
+/// The same for one on a page in a browser (webpad.rs)
+pub const WEB_IDS: (u16, u16) = (0x7266, 0x7770);
 
 /// What it is for now
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +28,8 @@ pub enum Face {
     Game(PadType, f32),
     /// Nobody plays with it: there is only the way to the pause menu.
     Bare(f32),
+    /// There is nothing on it.
+    Nothing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,7 +171,7 @@ fn sides(face: &Face) -> [Side; 2] {
             return [Side { rest: left, small: start, ..Default::default() }, Side { rest: right, ..Default::default() }];
         }
         Face::Game(pad, aspect) => (pad, aspect),
-        Face::Bare(_) => return Default::default(),
+        Face::Bare(_) | Face::Nothing => return Default::default(),
     };
     let system = pad.system.as_str();
     let name = |target: usize| {
@@ -245,6 +249,9 @@ fn sides(face: &Face) -> [Side; 2] {
 }
 
 pub fn lay_out(face: &Face, (width, height): (u32, u32)) -> Pad {
+    if *face == Face::Nothing {
+        return Pad { keys: Vec::new(), room: (0, 0, width, height), unit: 0.0 };
+    }
     let (w, h) = (width.max(1) as f64, height.max(1) as f64);
     let upright = height > width;
     let mut sides = sides(face);
@@ -280,10 +287,11 @@ pub fn lay_out(face: &Face, (width, height): (u32, u32)) -> Pad {
     } else {
         // Beside the picture, which gives way if it leaves too little
         let aspect = match face {
-            Face::Menu => f64::INFINITY,
+            Face::Menu | Face::Nothing => f64::INFINITY,
             Face::Game(_, aspect) | Face::Bare(aspect) => (*aspect as f64).max(0.1),
         };
-        let least = if matches!(face, Face::Bare(_)) { 0.0 } else { (WIDE * 0.115 * h).min(0.2 * w) };
+        // By itself, the way to the pause menu is not on the picture either.
+        let least = if matches!(face, Face::Bare(_)) { (1.3 * 0.11 * h).min(0.2 * w) } else { (WIDE * 0.115 * h).min(0.2 * w) };
         let margin = ((w - h * aspect) / 2.0).max(least);
         unit = if tall > 0.0 { (margin / WIDE).min(h / (tall + 1.6)).min(h * 0.15) } else { h * 0.11 };
         room = (least.round() as i32, 0, (w - 2.0 * least.round()).max(1.0) as u32, height);
@@ -714,7 +722,11 @@ fn picture(pad: &PadType) -> Vec<u8> {
             }
         }
     }, &mut pixels);
-    // PNGs are not multiplied by their alpha.
+    png(pixels, (width, height))
+}
+
+/// `pixels`: RGBA, multiplied by their alpha, as PNGs are not
+pub fn png(mut pixels: Vec<u8>, (width, height): (u32, u32)) -> Vec<u8> {
     for p in pixels.chunks_exact_mut(4) {
         let a = p[3] as u32;
         if a > 0 {

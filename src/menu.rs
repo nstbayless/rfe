@@ -40,6 +40,7 @@ impl NetProvider for Assets {
             "/fonts/press-start-2p-400.woff2" => asset!("fonts/press-start-2p-400.woff2").to_vec(),
             "/fonts/promptfont.ttf" => glyphs::FONTS[0].to_vec(),
             "/fonts/kenney.ttf" => glyphs::FONTS[1].to_vec(),
+            "/disconnected.png" => crate::webpad::disconnected(),
             path if path.starts_with(touchpad::PREVIEWS) => match touchpad::preview_file(&path[touchpad::PREVIEWS.len()..]) {
                 Some(data) => data,
                 None => return handler.error(url, "no such picture".into()),
@@ -281,6 +282,8 @@ pub struct Item<'a> {
     pub count: usize,
     /// Erase/Delete/Alt2 removes it, or Alt: `Answer::Remove`
     pub removable: bool,
+    /// Alt sets it back to what is usual, unless Alt does something else here: `Answer::Reset`
+    pub resets: bool,
     /// It is only there to be read: it cannot be chosen.
     pub fixed: bool,
     /// It can be chosen, but left and right do nothing, on a page where they turn others.
@@ -305,6 +308,8 @@ pub struct Item<'a> {
     pub swatch: Option<usize>,
     /// The colour of its part of the bar
     pub colour: Option<&'a str>,
+    /// After the value: does it work?
+    pub works: Option<bool>,
     /// Percent, for a slider before the value
     pub level: Option<u32>,
     /// Before the name, and before the value
@@ -329,6 +334,8 @@ pub struct PadsPage {
     pub others: Vec<(String, bool)>,
     /// What this device waits for, or the seconds that are left
     pub waiting: Option<String>,
+    /// Where the HTTP gamepad is found
+    pub sign: Option<crate::webpad::Sign>,
 }
 
 #[derive(Default)]
@@ -420,6 +427,8 @@ pub enum Answer {
     Alt,
     /// The Alt button, on a line that is `removable`
     Remove(usize),
+    /// The same, on one that `resets`
+    Reset(usize),
     /// On a page that is `movable`: this line goes there. The page is to be shown anew.
     Moved(usize, usize),
 }
@@ -470,6 +479,7 @@ pub struct Menu {
     first: usize,
     /// Which lines are
     removable: Vec<bool>,
+    resets: Vec<bool>,
     /// See `Item::fixed`
     fixed: Vec<bool>,
     still: Vec<bool>,
@@ -727,6 +737,11 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
                 value if p.turns && !item.fixed && !item.still && value != "..." => format!(r#"<span class="value turns">&lt; {slider}<span id="value{i}" class="{}">{}</span> &gt;</span>"#, if item.level.is_some() && value.ends_with('%') { "percent" } else { "" }, escape(value)),
                 value => format!(r#"<span class="value">{after} {}</span>"#, escape(value)),
             };
+            let value = match item.works {
+                Some(true) => value.replacen("</span>", &format!(r#" <span class="works">{}</span></span>"#, t!("OK")), 1),
+                Some(false) => value.replacen("</span>", r#" <span class="works not"><img src="/disconnected.png"></span></span>"#, 1),
+                None => value,
+            };
             let grey = if item.grey { " data-disabled" } else { "" }.to_string() + if item.held { " data-selected" } else { "" };
             out += &format!(r#"<div class="mako-list-item"{grey}>{before}<span>{}</span>{mark}{swatch}{value}</div>"#, escape(item.name));
         }
@@ -746,8 +761,9 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
         }
         let fine = if p.volumes { badge(&["fine"], t!("hold: fine steps")) } else { String::new() };
         let remove = if p.items.iter().any(|i| i.removable) { format!(r#"<span id="remove">{}</span>"#, badge(&["erase"], t!("delete"))) } else { String::new() };
+        let reset = if p.items.iter().any(|i| i.resets) && p.alt.is_none() && !p.movable { format!(r#"<span id="reset">{}</span>"#, badge(&["alt"], t!("reset"))) } else { String::new() };
         let alt = p.alt.or(p.movable.then(|| t!("move"))).map(|what| badge(&["alt"], what)).unwrap_or_default();
-        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), way_back(p, t!("back")));
+        out += &format!(r#"<footer><span id="choose">{}</span>{fine}{alt}{remove}{reset}{}</footer>"#, badge(&["accept"], if p.movable { t!("toggle") } else { t!("choose") }), way_back(p, t!("back")));
     } else {
         let (alt, back) = match p.background {
             Some(what) => (badge(&["alt"], t!("cancel")), what),
@@ -1036,6 +1052,11 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
             out += &format!(r#"<div class="choice" style="{place}"><span class="mako-badge {player}">{}</span></div>"#, t!("READY"));
         }
     }
+    if let Some(sign) = &page.sign {
+        let picture = sign.picture().map(|p| format!(r#"<img src="{p}">"#)).unwrap_or_default();
+        let url = sign.url.as_ref().map(|u| format!("<div>{}</div>", escape(u))).unwrap_or_default();
+        out += &format!(r#"<div class="sign{}">{picture}{url}<div class="what">{}</div></div>"#, if sign.qr.is_some() && sign.url.is_some() { " both" } else { "" }, t!("Gamepad via web browser"));
+    }
     if let Some(waiting) = &page.waiting {
         large += &format!(r#"<div class="waiting"><span class="mako-window">{}</span></div>"#, escape(waiting));
     }
@@ -1250,7 +1271,7 @@ impl Menu {
             about_height: 0.0,
             pulled: None,
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), resets: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), started: Instant::now(), sounds,
         }
     }
 
@@ -1470,6 +1491,7 @@ impl Menu {
         }
         self.visible = page.visible();
         self.removable = page.items.iter().map(|i| i.removable).collect();
+        self.resets = page.items.iter().map(|i| i.resets && !i.removable && !i.fixed && page.alt.is_none() && !page.movable).collect();
         self.fixed = page.items.iter().map(|i| i.fixed).collect();
         self.still = page.items.iter().map(|i| i.still).collect();
         self.zoom = 1.0;
@@ -1747,9 +1769,11 @@ impl Menu {
             change.set_style_property(*share, "border-color", if i == line { "#fff" } else { "transparent" });
         }
         drop(change);
-        if let Some(remove) = self.doc.get_element_by_id("remove") {
-            let can = self.removable.get(line).is_some_and(|r| *r);
-            self.doc.mutate().set_style_property(remove, "display", if can { "inline" } else { "none" });
+        for (id, which) in [("remove", &self.removable), ("reset", &self.resets)] {
+            let can = which.get(line).is_some_and(|r| *r);
+            if let Some(hint) = self.doc.get_element_by_id(id) {
+                self.doc.mutate().set_style_property(hint, "display", if can { "inline" } else { "none" });
+            }
         }
         if let Some(choose) = self.doc.get_element_by_id("choose") {
             let can = !self.is_fixed(line);
@@ -2039,6 +2063,10 @@ impl Menu {
             Action::Alt | Action::Erase | Action::Type('s' | 'S') if self.removable.get(self.selected).is_some_and(|r| *r) => {
                 self.play(Sound::Confirm);
                 return Some(Answer::Remove(self.selected));
+            }
+            Action::Alt | Action::Type('s' | 'S') if self.resets.get(self.selected).is_some_and(|r| *r) => {
+                self.play(Sound::Confirm);
+                return Some(Answer::Reset(self.selected));
             }
             Action::Accept if self.now => {
                 self.play(Sound::Confirm);
@@ -2375,6 +2403,17 @@ mod tests {
     }
 
     #[test]
+    fn resetting() {
+        let mut m = menu();
+        let page = |alt| Page { title: "a", items: vec![Item { name: "a", resets: true, ..Default::default() }, Item { name: "b", ..Default::default() }, Item { name: "c", resets: true, removable: true, ..Default::default() }, Item { name: "d", resets: true, fixed: true, ..Default::default() }], alt, ..Default::default() };
+        m.show(&page(None));
+        assert_eq!((m.handle(Action::Alt), m.handle(Action::Erase), m.handle(Action::Down), m.handle(Action::Alt)), (Some(Answer::Reset(0)), None, None, None));
+        assert_eq!((m.handle(Action::Down), m.handle(Action::Alt)), (None, Some(Answer::Remove(2))));
+        m.show(&page(Some("b")));
+        assert_eq!(m.handle(Action::Alt), Some(Answer::Alt));
+    }
+
+    #[test]
     fn beside_cancelling() {
         let mut m = Menu::with(None);
         let lines = [true, false].map(|removable| Item { name: "a", removable, ..Default::default() }).into();
@@ -2500,7 +2539,7 @@ mod tests {
             let pad = include_str!("../assets/gamepads/emulated/n64.svg");
             PadsPage {
                 stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port: 1, place: (0, 1), covered: false }], Vec::new(), None), ports: vec![String::new(); 4],
-                players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None, others: Vec::new(), waiting: None,
+                players: vec![PlayerPart { choice: "nominal".into(), mapping, ..Default::default() }], help: "help".into(), next_built_in: false, tap: None, others: Vec::new(), waiting: None, sign: None,
             }
         };
         let bright = |m: &Menu, column: usize, from: usize, to: usize| {
@@ -2527,7 +2566,7 @@ mod tests {
         let far = (0..4).map(|port| Far { port, place: (0, 1) }).collect();
         let stage = Stage::new(&pads.map(|p| p.1), Vec::new(), false, Vec::new(), far, None);
         let others = (0..4).map(|n| (format!("Player {n}"), n % 2 == 0)).collect();
-        m.show_pads(PadsPage { stage, ports: vec![String::new(); 4], players: Vec::new(), help: String::new(), next_built_in: false, tap: None, others, waiting: None });
+        m.show_pads(PadsPage { stage, ports: vec![String::new(); 4], players: Vec::new(), help: String::new(), next_built_in: false, tap: None, others, waiting: None, sign: None });
         m.draw(SIZE).unwrap();
         let before = m.pixels.clone();
         let mut pressed = Vec::new();

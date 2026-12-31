@@ -208,6 +208,11 @@ impl Gamepad {
         text(unsafe { sys::SDL_GetGamepadName(self.raw) })
     }
 
+    /// Its own: `name` is the mapping's, which gamepads of the same kind share.
+    pub fn own_name(&self) -> String {
+        text(unsafe { sys::SDL_GetJoystickName(sys::SDL_GetGamepadJoystick(self.raw)) })
+    }
+
     pub fn serial(&self) -> String {
         text(unsafe { sys::SDL_GetGamepadSerial(self.raw) })
     }
@@ -255,6 +260,69 @@ impl Gamepad {
 impl Drop for Gamepad {
     fn drop(&mut self) {
         unsafe { sys::SDL_CloseGamepad(self.raw) }
+    }
+}
+
+/// The numbers of the buttons that src/mappings.rs (`TOUCH`) has for the first targets; the triggers are none.
+const BUTTONS: [Option<Button>; 16] = [
+    Some(Button::South), Some(Button::West), Some(Button::Back), Some(Button::Start), Some(Button::DPadUp), Some(Button::DPadDown), Some(Button::DPadLeft), Some(Button::DPadRight),
+    Some(Button::East), Some(Button::North), Some(Button::LeftShoulder), Some(Button::RightShoulder), None, None, Some(Button::LeftStick), Some(Button::RightStick),
+];
+
+/// A gamepad of buttons on a touch screen, which SDL takes for a real one
+pub struct Virtual {
+    pub id: u32,
+    joystick: *mut sys::SDL_Joystick,
+}
+
+impl Virtual {
+    /// `ids`: the maker's number and the product's
+    pub fn attach(name: &str, ids: (u16, u16)) -> Result<Virtual, String> {
+        let name = CString::new(name).unwrap_or_default();
+        let desc = sys::SDL_VirtualJoystickDesc {
+            r#type: sys::SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16, vendor_id: ids.0, product_id: ids.1, naxes: 6, nbuttons: 15, name: name.as_ptr(), ..Default::default()
+        };
+        let id = unsafe { sys::SDL_AttachVirtualJoystick(&desc) };
+        if id.0 == 0 {
+            return Err(error());
+        }
+        let joystick = unsafe { sys::SDL_OpenJoystick(id) };
+        if joystick.is_null() {
+            let e = error();
+            unsafe { sys::SDL_DetachVirtualJoystick(id) };
+            return Err(e);
+        }
+        Ok(Virtual { id: id.0, joystick })
+    }
+
+    /// SDL ends them all when the last of rfe that uses gamepads does.
+    pub fn is_there(&self) -> bool {
+        unsafe { sys::SDL_GetJoystickFromID(sys::SDL_JoystickID(self.id)) == self.joystick }
+    }
+
+    pub fn press(&self, held: &crate::touchpad::Held) {
+        let held = &held.0;
+        for (target, button) in BUTTONS.iter().enumerate() {
+            if let Some(button) = button {
+                unsafe { sys::SDL_SetJoystickVirtualButton(self.joystick, *button as c_int, held[target] > 0.5) };
+            }
+        }
+        let way = |first: usize| ((held[first + 1] - held[first]) * i16::MAX as f32) as i16;
+        let trigger = |target: usize| if held[target] > 0.5 { i16::MAX } else { i16::MIN };
+        for (axis, value) in [way(16), way(18), way(20), way(22), trigger(12), trigger(13)].into_iter().enumerate() {
+            unsafe { sys::SDL_SetJoystickVirtualAxis(self.joystick, axis as c_int, value) };
+        }
+    }
+}
+
+impl Drop for Virtual {
+    fn drop(&mut self) {
+        if self.is_there() {
+            unsafe {
+                sys::SDL_CloseJoystick(self.joystick);
+                sys::SDL_DetachVirtualJoystick(sys::SDL_JoystickID(self.id));
+            }
+        }
     }
 }
 
