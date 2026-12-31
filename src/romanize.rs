@@ -127,7 +127,8 @@ const LETTERS: &str = "\
     р r|с s c|т t|у u ou w|ф f ph|х kh h x ch|ц ts c tz z|ч ch c tch|ш sh s ch|щ shch sch sh sc|ъ - ie a|ы y i|ь - i y|э e|ю yu iu ju u|я ya ia ja a|\
     ў w u|ј j y|љ lj l|њ nj n|ћ c ch|ђ dj d|џ dz dj j|ѓ gj g|ќ kj k|ѕ dz|кс x|ий y i|ый y i|дж j g dj|\
     α a ha|β v b|γ g y gh|δ d dh|ε e|ζ z|η i e h he|θ th t|ι i y|κ k c|λ l|μ m|ν n|ξ x ks|ο o ho|π p|ρ r rh|σ s|ς s|τ t|υ y i u hy|φ f ph|χ ch h x kh|ψ ps|ω o w ho|\
-    ου ou u|αι e|ει i|οι i|αυ av af|ευ ev ef|μπ b|ντ d|γκ g ng|γγ ng|γχ nch nh|τζ j dz";
+    ου ou u|αι e|ει i|οι i|αυ av af|ευ ev ef|μπ b|ντ d|γκ g ng|γγ ng|γχ nch nh|τζ j dz|\
+    ä a ae|ö o oe|ü u ue|ø o oe|å a aa";
 
 /// Arabic, and what Persian and Urdu have too. Short vowels are not written, and neither are consonants that are said twice.
 const ARABIC: &str = "\
@@ -156,6 +157,17 @@ fn hangul(c: char) -> Option<Vec<String>> {
 fn table(all: &'static str) -> HashMap<&'static str, Vec<&'static str>> {
     let spellings = |ways: &'static str| ways.split(' ').map(|w| if w == "-" { "" } else { w }).collect();
     all.split('|').filter_map(|l| l.trim().split_once(' ')).map(|(letter, ways)| (letter, spellings(ways))).collect()
+}
+
+/// "ü" as "ue", as German has it without umlauts
+pub fn without_umlauts(text: &str) -> String {
+    text.nfkc().flat_map(char::to_lowercase).map(|c| match c {
+        'ä' => "ae".into(),
+        'ö' | 'ø' => "oe".into(),
+        'ü' => "ue".into(),
+        'å' => "aa".into(),
+        c => c.to_string(),
+    }).collect()
 }
 
 /// What is not Japanese. `chinese`: there may be hanzi. None: all of it is Latin, or cannot be read.
@@ -412,6 +424,9 @@ mod tests {
             ("Μπάτμαν", &["batman", "mpatman"]),
             ("Ευτυχία", &["eftychia", "eutuxia", "eftihia"]),
             ("Παίκτης ΟΥΡΑΝΟΣ", &["pektis", "paiktis", "ouranos", "uranos"]),
+            ("Über Größe", &["uber", "ueber", "groesse", "grosse", "ueber groesse"]),
+            ("Die Kämpfer", &["kaempfer", "kampfer", "diekaempfer"]),
+            ("Rødgrød på", &["rodgrod", "roedgroed", "paa"]),
             ("한국", &["hanguk", "hankook", "han"]),
             ("한국말", &["hangungmal", "hangukmal"]),
             ("슈퍼 마리오", &["syupeo mario", "shupeo", "mario"]),
@@ -438,7 +453,7 @@ mod tests {
             }
         }
         assert!(missed.is_empty(), "{missed:?}");
-        for (title, term) in [("三国", "sankuo"), ("Тетрис", "tetrix"), ("ماريو", "luigi"), ("한국", "hangup"), ("포켓몬", "digimon"), ("زيلدا", "zorro"), ("やゆよ三", "yusan yao")] {
+        for (title, term) in [("三国", "sankuo"), ("Тетрис", "tetrix"), ("ماريو", "luigi"), ("Über", "eber"), ("한국", "hangup"), ("포켓몬", "digimon"), ("زيلدا", "zorro"), ("やゆよ三", "yusan yao")] {
             assert!(!has(title, term), "{title}: {term}");
         }
         assert_eq!(HANGUL.map(|h| h.split('|').count()), [19, 21, 28]);
@@ -450,7 +465,7 @@ mod tests {
         for (title, term) in [("かき", "gaki"), ("やゆよ", "yoyu"), ("ゼルダの伝説", "zelda"), ("伝説", "den setsun"), ("きて", "kitte"), ("星", "ho"), ("ロックマン", "roman"), ("Mega Man と", "mega mari")] {
             assert!(!has(title, term), "{title}: {term}");
         }
-        assert!(Title::new("Pokémon II").is_none() && Word::new("伝説").is_none() && Word::new("-").is_none());
+        assert!(Title::new("Pokémon II").is_none() && without_umlauts("U\u{308}BER") == "ueber" && Word::new("伝説").is_none() && Word::new("-").is_none());
         assert!(Title::new("ゼルダの伝説").unwrap().starts_with(&Word::new("zeru").unwrap()) && !Title::new("ゼルダの伝説").unwrap().starts_with(&Word::new("densetsu").unwrap()));
     }
 

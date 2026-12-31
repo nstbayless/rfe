@@ -8,7 +8,7 @@ use crate::glyphs::Glyph;
 use crate::library::{Boxes, Entry};
 use crate::menu::{self, Action, Sprite};
 use crate::look;
-use crate::romanize::{Title, Word};
+use crate::romanize::{without_umlauts, Title, Word};
 use crate::scheme::{self, Scheme};
 use crate::tree::{self, Kind, Node, Tags};
 use crate::bios::Need;
@@ -654,13 +654,14 @@ impl Home {
 
     /// The games with all these words in their title or in that of one of their hacks, also in another script that is read so
     fn matching(&self, term: &str, entries: &[Entry]) -> Vec<usize> {
-        let words: Vec<(String, Option<Word>)> = term.split_whitespace().map(|w| (tree::plain(w), Word::new(w))).filter(|w| !w.0.is_empty()).collect();
+        // Also "über" for a title with "ueber"
+        let words: Vec<(String, String, Option<Word>)> = term.split_whitespace().map(|w| (tree::plain(w), tree::plain(&without_umlauts(w)), Word::new(w))).filter(|w| !w.0.is_empty()).collect();
         if words.is_empty() {
             return Vec::new();
         }
         let is_in = |title: &str| {
             let (title, read) = (tree::plain(title), Title::new(title));
-            words.iter().all(|(plain, said)| title.contains(plain) || read.as_ref().zip(said.as_ref()).is_some_and(|(t, w)| t.has(w)))
+            words.iter().all(|(plain, long, said)| title.contains(plain) || title.contains(long) || read.as_ref().zip(said.as_ref()).is_some_and(|(t, w)| t.has(w)))
         };
         // Those that begin with it come first.
         let start: String = words.iter().map(|w| w.0.as_str()).collect();
@@ -1768,10 +1769,13 @@ mod tests {
             assert!(h.search(term) && row(&h) == [first] && h.levels.len() == 2, "{term}");
         }
         let mut others = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
-        others.set_games(all(&["Yoshi", "いろは やゆよ", "やゆよ", "ゼルダの伝説", "Đường đua", "三国志"]));
+        others.set_games(all(&["Yoshi", "いろは やゆよ", "やゆよ", "ゼルダの伝説", "Đường đua", "三国志", "Über Alles", "Ueberfall"]));
         assert!(others.search("yaYUYo") && row(&others) == ["やゆよ", "いろは やゆよ"]);
         assert!(others.search("densetsu zeruda") && row(&others) == ["ゼルダの伝説"]);
         assert!(others.search("duong dua") && row(&others) == ["Đường đua"] && others.search("sanguo") && row(&others) == ["三国志"]);
+        for term in ["über", "ueber"] {
+            assert!(others.search(term) && row(&others) == ["Über Alles", "Ueberfall"] || row(&others) == ["Ueberfall", "Über Alles"], "{term}");
+        }
         assert!(h.search("metroid"));
         assert_eq!(row(&h), ["Metroid Fusion", "Metroid II", "Super Metroid"]);
         h.handle(Action::Right);
