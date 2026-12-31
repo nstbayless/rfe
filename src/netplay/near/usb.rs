@@ -372,8 +372,9 @@ pub fn as_accessory(file: OwnedFd, stop: &Arc<AtomicBool>) -> Result<(OwnedFd, A
             let keep = had.len().saturating_sub(MARK.len());
             had.drain(..keep);
         }
+        // First: who sees that the stream is at its end asks for this then.
+        over.store(true, Ordering::Release);
         let _ = to.shutdown(std::net::Shutdown::Both);
-        over.store(true, Ordering::Relaxed);
     });
     loop {
         match first.recv_timeout(Duration::from_millis(200)) {
