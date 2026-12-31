@@ -553,6 +553,8 @@ struct Window {
     events: ZqEvents,
     /// A menu is shown (and gets what is touched or pressed), not the game.
     in_menu: bool,
+    /// It is drawn over the game, by video.rs, until the next `rfq_menu_show`.
+    over: bool,
     /// Fingers on the screen, the first first
     fingers: Vec<sys::SDL_FingerID>,
     /// The keyboard player's keys, as Qt numbers them: each with its target, and whether it is down
@@ -813,7 +815,7 @@ impl Window {
     /// than 15 pictures per second. A menu that stands still is therefore drawn again often enough for a moment, now and
     /// then. Not for ever: a screen that nobody looks at should be protected.
     fn keep_uncovered(&mut self) {
-        if !self.in_menu || self.away || !is_ayn() || self.changed.elapsed() > UNCOVERED {
+        if !self.in_menu || self.over || self.away || !is_ayn() || self.changed.elapsed() > UNCOVERED {
             return;
         }
         if self.opened.elapsed().as_millis() % BURSTS.as_millis() < BURST.as_millis() && self.drawn.elapsed() >= Duration::from_millis(40) {
@@ -1045,7 +1047,7 @@ impl Window {
                 self.event(&e);
             }
         }
-        if std::mem::take(&mut self.back) && self.in_menu {
+        if std::mem::take(&mut self.back) && self.in_menu && !self.over {
             // The window is empty now.
             self.enter_menu();
             if let (Some(painter), Some((pixels, size))) = (&mut self.painter, self.missed.take()) {
@@ -1077,7 +1079,7 @@ fn is_ayn() -> bool {
 pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_char, _big_picture: bool) {
     // SDL has one window there, which stays while a game's activity is in front.
     let again = with(|w| {
-        (w.input, w.held, w.events, w.in_menu, w.fingers) = (VecDeque::new(), -1, no_events(), true, Vec::new());
+        (w.input, w.held, w.events, w.in_menu, w.over, w.fingers) = (VecDeque::new(), -1, no_events(), true, false, Vec::new());
         (w.keys, w.capturing, w.watching) = (Vec::new(), false, false);
         true
     });
@@ -1109,7 +1111,7 @@ pub extern "C" fn rfq_init(_bios_folder: *const c_char, _game_folder: *const c_c
         }
         sys::SDL_GL_MakeCurrent(window, menu);
         let painter = Painter::new().map_err(|e| eprintln!("rfe: cannot draw the menus: {e}")).ok();
-        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, types: None, events: no_events(), in_menu: true, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), worn: None, looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
+        Ok(Window { window, menu, painter, menu_size: (0, 0), view: None, input: VecDeque::new(), held: -1, types: None, events: no_events(), in_menu: true, over: false, fingers: Vec::new(), keys: Vec::new(), capturing: false, watching: false, away: false, back: false, missed: None, touch: None, face: Face::Bare(1.0), worn: None, looked: None, alone: None, patience: first_patience(), opened: Instant::now(), changed: Instant::now(), drawn: Instant::now() })
     })();
     match made {
         Ok(window) => WINDOW.with_borrow_mut(|w| *w = Some(window)),
@@ -1145,6 +1147,26 @@ pub fn touchpad_in_game(face: &Face) -> Option<((i32, i32, u32, u32), Vec<Layer>
         let touch = w.touch.as_mut()?;
         Some((touch.pad.pad.room, touch.pad.layers()))
     })
+}
+
+/// The same while a page of the menu is drawn over the game
+pub fn touchpad_beside() -> Option<((i32, i32, u32, u32), Vec<Layer>)> {
+    with(|w| {
+        w.lay_out_touchpad();
+        let touch = w.touch.as_mut()?;
+        Some((touch.pad.pad.room, touch.pad.layers()))
+    })
+}
+
+/// Another activity is in front.
+pub fn is_away() -> bool {
+    with(|w| w.away)
+}
+
+/// From now on a page of the menu is drawn over the game, until `rfq_menu_show` or `rfq_menu_close`.
+#[no_mangle]
+pub extern "C" fn rfq_menu_over() {
+    with(|w| (w.in_menu, w.over) = (true, true))
 }
 
 /// What the gamepad on the screen is instead of the menus' one, while another rfe's game is shown there
@@ -1185,7 +1207,7 @@ pub extern "C" fn rfq_menu_show(rgba: *const u8, width: u32, height: u32) {
             w.in_menu = true;
             w.release_keys();
         }
-        w.changed = Instant::now();
+        (w.changed, w.over) = (Instant::now(), false);
         let pixels = unsafe { std::slice::from_raw_parts(rgba, width as usize * height as usize * 4) };
         if w.away {
             w.missed = Some((pixels.to_vec(), (width, height)));
@@ -1244,7 +1266,7 @@ pub extern "C" fn rfq_menu_close(_title: *const c_char) {
     with(|w| {
         w.release_keys();
         w.set_types(false);
-        w.in_menu = false;
+        (w.in_menu, w.over) = (false, false);
         w.input.clear();
         w.held = -1;
     })
@@ -1298,7 +1320,7 @@ pub extern "C" fn rfq_view_close() {
         if let Some(core) = core {
             sys::SDL_GL_DestroyContext(core);
         }
-        w.in_menu = true;
+        (w.in_menu, w.over) = (true, false);
     })
 }
 
@@ -1355,7 +1377,7 @@ pub extern "C" fn rfq_poll(out: *mut ZqEvents) {
             let looks: Vec<_> = touch.pad.layers().iter().map(|l| (l.id, l.at)).collect();
             let room = touch.pad.pad.room;
             // The menu draws itself again if its room is another one.
-            if w.in_menu && !w.away && looks != touch.shown && w.painter.as_ref().is_some_and(|p| p.size == (room.2, room.3)) {
+            if w.in_menu && !w.over && !w.away && looks != touch.shown && w.painter.as_ref().is_some_and(|p| p.size == (room.2, room.3)) {
                 w.enter_menu();
                 w.paint_menu();
             }

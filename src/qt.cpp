@@ -216,6 +216,7 @@ enum MenuEvent { Up, Down, Left, Right, Accept, Back, Hover, Click, Type, Erase,
 struct MenuInput { int what, x, y; };
 QQueue<MenuInput> menuInput;
 int heldArrow = -1, heldKey = -1;
+bool menuOver = false; /* A page is drawn over the game, in its window, which hands on what is done there. */
 /* All that are held: 1 << Up etc. */
 int arrows = 0;
 
@@ -234,6 +235,21 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setMouseTracking(true);
         setAttribute(Qt::WA_OpaquePaintEvent);
+    }
+
+    /* What is done in the game's window while a page is over it. False: nothing of that */
+    bool take(QEvent *e)
+    {
+        switch (e->type()) {
+        case QEvent::KeyPress: keyPressEvent(static_cast<QKeyEvent *>(e)); return true;
+        case QEvent::KeyRelease: keyReleaseEvent(static_cast<QKeyEvent *>(e)); return true;
+        case QEvent::MouseMove: mouseMoveEvent(static_cast<QMouseEvent *>(e)); return true;
+        case QEvent::MouseButtonPress: mousePressEvent(static_cast<QMouseEvent *>(e)); return true;
+        case QEvent::MouseButtonRelease: mouseReleaseEvent(static_cast<QMouseEvent *>(e)); return true;
+        case QEvent::Wheel: wheelEvent(static_cast<QWheelEvent *>(e)); return true;
+        case QEvent::FocusOut: focusOutEvent(static_cast<QFocusEvent *>(e)); return false;
+        default: return false;
+        }
     }
 
 protected:
@@ -1071,7 +1087,7 @@ public:
         inGame(false);
         resize(800, 640);
         connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state != Qt::ApplicationActive && pauseOnBlur && menu && view && pages->currentWidget() == container)
+            if (state != Qt::ApplicationActive && pauseOnBlur && menu && view && !menuOver && pages->currentWidget() == container)
                 events.page = PAGE_MAIN;
         });
     }
@@ -1253,6 +1269,11 @@ protected:
         }
         if (!view || pages->currentWidget() != container)
             return false;
+        if (menuOver) {
+            if (e->type() == QEvent::KeyPress && target == view && static_cast<QKeyEvent *>(e)->key() != Qt::Key_Escape && !static_cast<QKeyEvent *>(e)->isAutoRepeat() && shortcut(static_cast<QKeyEvent *>(e)))
+                return true;
+            return (target == view || target == container) && menu->take(e);
+        }
         switch (e->type()) {
         case QEvent::KeyPress:
         case QEvent::KeyRelease: {
@@ -2515,6 +2536,7 @@ void rfq_view_close()
 {
     if (!window->view)
         return;
+    menuOver = false;
     window->inGame(false);
     if (QOpenGLContext *c = QOpenGLContext::currentContext())
         c->doneCurrent();
@@ -2660,7 +2682,8 @@ void rfq_menu_size(uint32_t *width, uint32_t *height)
     if (!window->isVisible())
         showPage(window->menu);
     /* Nothing is laid out before it is shown, but the menu will be all there is. */
-    QSizeF s = QSizeF(heldBack ? window->size() : window->menu->size()) * window->menu->devicePixelRatio();
+    /* A page that is not in front may still have an older size. */
+    QSizeF s = QSizeF(heldBack ? window->size() : menuOver ? window->pages->size() : window->menu->size()) * window->menu->devicePixelRatio();
     *width = qMax(1, qRound(s.width()));
     *height = qMax(1, qRound(s.height()));
 }
@@ -2670,12 +2693,24 @@ void rfq_menu_show(const uint8_t *rgba, uint32_t width, uint32_t height)
 {
     window->menu->picture = QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBX8888).copy();
     window->menu->update();
+    menuOver = false;
     if (window->pages->currentWidget() != window->menu) {
         menuInput.clear();
         releaseKeys();
         showPage(window->menu);
         window->menu->setFocus();
     }
+}
+
+/* From now on the game's window shows the menu, over the game, until rfq_menu_show or rfq_menu_close. */
+void rfq_menu_over()
+{
+    if (window->pages->currentWidget() != window->container) {
+        releaseKeys();
+        showPage(window->container);
+        window->container->setFocus();
+    }
+    menuOver = true;
 }
 
 /* The arrow key that is held: as `what` below, or -1 */
@@ -2704,6 +2739,7 @@ bool rfq_menu_input(int *what, int *x, int *y)
 void rfq_menu_close(const char *title)
 {
     window->setWindowTitle(str(title));
+    menuOver = false;
     releaseKeys();
     showPage(window->container);
     window->container->setFocus();

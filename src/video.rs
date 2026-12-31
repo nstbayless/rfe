@@ -235,6 +235,8 @@ pub struct Layer {
 
 pub struct Video {
     layers: Vec<Layer>,
+    /// A page of the pause menu next to which the game is seen, instead of the layers
+    page: Option<Layer>,
     /// The buttons on a touch screen, and what they leave of the window: its left and top edge, width and height
     touchpad: Vec<Layer>,
     room: Option<(i32, i32, u32, u32)>,
@@ -374,7 +376,7 @@ impl Video {
             }
             (program, vertices, texture)
         };
-        Ok(Video { layers: Vec::new(), touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chains: Vec::new(), version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), dual: None, arrangement: Arrangement::default(), elsewhere: None, shown: Vec::new(), shown_second: None, stream: None, reading: Vec::new(), small: [None; 2], can_wait: modern, seen: (None, 1.0) })
+        Ok(Video { layers: Vec::new(), page: None, touchpad: Vec::new(), room: None, layer_textures: HashMap::new(), layer_program, gl, surface, has_core_context: request.for_core, program, vertices, texture, texture_size: (0, 0), chains: Vec::new(), version: header.lines().next().filter(|_| es || modern).unwrap_or(""), es, viewport: (0, 0, 1, 1), dual: None, arrangement: Arrangement::default(), elsewhere: None, shown: Vec::new(), shown_second: None, stream: None, reading: Vec::new(), small: [None; 2], can_wait: modern, seen: (None, 1.0) })
     }
 
     /// Leaves the core's context current.
@@ -632,10 +634,15 @@ impl Video {
         self.layers = layers;
     }
 
+    /// What it puts there instead of them, as large as what `size` is of
+    pub fn set_page(&mut self, page: Option<Layer>) {
+        self.page = page;
+    }
+
     fn paint_layers(&mut self, (win_w, win_h): (u32, u32)) {
         let (left, top, _, _) = self.room();
         let gl = &self.gl;
-        let layers: Vec<(&Layer, (i32, i32))> = self.layers.iter().map(|l| (l, (l.at.0 + left, l.at.1 + top))).chain(self.touchpad.iter().map(|l| (l, l.at))).collect();
+        let layers: Vec<(&Layer, (i32, i32))> = self.page.as_slice().iter().chain(self.layers.iter().filter(|_| self.page.is_none())).map(|l| (l, (l.at.0 + left, l.at.1 + top))).chain(self.touchpad.iter().map(|l| (l, l.at))).collect();
         self.layer_textures.retain(|id, texture| {
             let used = layers.iter().any(|l| l.0.id == *id);
             if !used {

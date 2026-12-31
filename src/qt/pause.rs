@@ -11,8 +11,6 @@ use crate::core::{state, CoreOption};
 use crate::ui::Shading;
 use std::time::SystemTime;
 
-/// While a shader is chosen or adjusted, it moves in the background this often.
-const PREVIEW: Duration = Duration::from_millis(180);
 /// A game that is not paused moves behind the menu this often. It takes time that the game needs too.
 const GOING: Duration = Duration::from_millis(500);
 
@@ -104,11 +102,6 @@ const WEB: [Web; 4] = [Web::On, Web::Display, Web::Scale, Web::Rate];
 fn further(system: &str, tunes: bool) -> Vec<Place> {
     let all = [(crate::dual::console(system).is_some(), Place::DualScreen), (!cfg!(target_os = "android"), Place::HttpGamepad), (tunes, Place::Lockstep)];
     all.into_iter().filter(|p| p.0).map(|p| p.1).collect()
-}
-
-/// Is the game to be seen next to the menu there?
-fn is_beside(place: &Place) -> bool {
-    matches!(place, Place::Shaders(_) | Place::DualScreen)
 }
 
 /// The settings for consoles with two screens
@@ -227,6 +220,70 @@ impl Qt {
         match video.snapshot(&Picture::of(&s, &s.frame, fresh), size, !moving, true) {
             Ok(rgba) => menu.set_game_backdrop(rgba, size),
             Err(e) => eprintln!("{e}"),
+        }
+    }
+
+    /// The page that is open, over the game, which moves on as shaders have it, or if it is not paused
+    pub(super) fn draw_beside(&mut self) {
+        let (Some(menu), Some(video)) = (&mut self.menu, &mut self.video) else { return };
+        #[cfg(target_os = "android")]
+        {
+            // Nothing can be drawn then.
+            if crate::android::is_away() {
+                return;
+            }
+            match crate::android::touchpad_beside() {
+                Some((room, layers)) => video.set_touchpad(Some(room), layers),
+                None => video.set_touchpad(None, Vec::new()),
+            }
+        }
+        let page = menu.draw_over(video.size());
+        let is_new = page.is_some();
+        if is_new {
+            video.set_page(page);
+            self.pads.begin_quiet();
+        }
+        let now = Instant::now();
+        let next = self.beside.unwrap_or_else(|| {
+            unsafe { rfq_menu_over() };
+            now
+        });
+        let mut s = state();
+        let period = Duration::from_secs_f64(1.0 / if s.av.timing.fps > 1.0 { s.av.timing.fps } else { 60.0 });
+        let moves = if crate::netplay::play::goes_on() { s.frame.fresh } else { now >= next };
+        // Not to catch up on more than one
+        self.beside = Some(if moves { (next + period).max(now) } else { next });
+        if !moves && !is_new {
+            return;
+        }
+        let fresh = std::mem::take(&mut s.frame.fresh);
+        if let Err(e) = video.show(&Picture::of(&s, &s.frame, fresh), !moves) {
+            eprintln!("{e}");
+        }
+    }
+
+    /// The page is not over the game any more. True: it was.
+    pub(super) fn end_beside(&mut self) -> bool {
+        if let Some(video) = self.video.as_mut().filter(|_| self.beside.is_some()) {
+            video.set_page(None);
+        }
+        self.beside.take().is_some()
+    }
+
+    /// Another page is there now, with a picture of the game behind it, which may look different meanwhile.
+    pub(super) fn leave_beside(&mut self) {
+        if self.end_beside() {
+            self.backdrop(false);
+        }
+    }
+
+    /// How long the pause menu has nothing to do
+    fn rest(&self) -> Duration {
+        let usual = Duration::from_millis(8);
+        match self.beside {
+            Some(_) if crate::netplay::play::goes_on() => Duration::from_millis(2),
+            Some(next) => next.saturating_duration_since(Instant::now()).min(usual),
+            None => usual,
         }
     }
 
@@ -644,20 +701,18 @@ impl Qt {
                 self.show_place(game, &place, line, "");
             }
             tuning = now;
-            let beside = is_beside(&place);
-            // Also of a game that others go on with
-            let every = if beside { Some(PREVIEW) } else { crate::netplay::play::goes_on().then_some(GOING) };
             // Turned round
-            if self.menu.as_ref().is_some_and(Menu::has_old_backdrop) {
+            if self.beside.is_none() && self.menu.as_ref().is_some_and(Menu::has_old_backdrop) {
                 self.backdrop(false);
             }
-            if self.menu.is_some() && every.is_some_and(|e| previewed.elapsed() > e) {
+            // Also of a game that others go on with
+            if self.beside.is_none() && self.menu.is_some() && crate::netplay::play::goes_on() && previewed.elapsed() > GOING {
                 self.backdrop(true);
                 previewed = Instant::now();
             }
             let (step, line) = match self.answer() {
                 None | Some(Answer::Clear(_) | Answer::Add(_) | Answer::Alt | Answer::Remove(_) | Answer::Moved(..) | Answer::Text(_)) => {
-                    std::thread::sleep(Duration::from_millis(8));
+                    std::thread::sleep(self.rest());
                     continue;
                 }
                 Some(Answer::Back) => (Ok(self.back(&game.system().to_string(), &place, &start)), 0),
@@ -667,11 +722,7 @@ impl Qt {
             };
             match step {
                 Ok(Step::Show(next, line)) => {
-                    let was_beside = is_beside(&place);
                     place = next;
-                    if was_beside && !is_beside(&place) {
-                        self.backdrop(false);
-                    }
                     self.show_place(game, &place, line, "");
                 }
                 Ok(Step::Leave(after)) => return Choice::Picked(after),

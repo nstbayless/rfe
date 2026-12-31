@@ -10,6 +10,7 @@ use crate::sdl::{Effects, Sdl};
 use crate::scheme::{self, Scheme};
 use crate::stage::{Pressed, Stage};
 use crate::touchpad;
+use crate::video::Layer;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{qual_name, DocumentConfig, FontContext, LocalName, NodeId, QualName};
@@ -21,6 +22,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -494,6 +496,9 @@ pub struct Menu {
     /// The background's colours. None: the usual ones
     colours: Option<Scheme>,
     beside: bool,
+    /// See `draw_over`: the page with the hand at each of its places, with an id, and which was handed out last
+    sheets: [Option<(u64, Arc<Vec<u8>>)>; 2],
+    sheet: Option<usize>,
     /// While the gamepad setup is shown
     pads: Option<PadsPage>,
     /// How far the players' mappings in it are scrolled, by their gamepads
@@ -544,6 +549,8 @@ impl Bar {
 
 /// The hand moves this often.
 const STEP: Duration = Duration::from_millis(200);
+/// It is at each of its two places this long: half of `mako-cursor-bob` in menu.css.
+const BOB: Duration = Duration::from_millis(400);
 /// The place for the next letter is seen this long, and then not.
 const BLINK: Duration = Duration::from_millis(500);
 /// Longer lists scroll.
@@ -1274,7 +1281,7 @@ impl Menu {
             about_height: 0.0,
             pulled: None,
             doc: open("", &fonts, size), fonts, renderer: VelloCpuImageRenderer::new(1, 1), pixels: Vec::new(), size,
-            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), resets: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), captioned: false, started: Instant::now(), sounds,
+            lines: Vec::new(), headings: Vec::new(), asides: Vec::new(), leaves: false, ring: 0.0, visible: VISIBLE, shares: Vec::new(), bar: Bar::default(), selected: 0, keyboard: None, typist: false, columns: 1, actions: 0, below: 0, turns: false, volumes: false, toast: None, zoom: 1.0, alt: false, now: false, movable: false, held: false, dragged: None, first: 0, removable: Vec::new(), resets: Vec::new(), fixed: Vec::new(), still: Vec::new(), backdrop: None, paused: None, ground: Ground::default(), colours: None, beside: false, sheets: [None, None], sheet: None, prompts: Prompts::default(), caret: true, blinking: Instant::now(), pads: None, rolls: HashMap::new(), rolled: Instant::now(), text: None, drawn: None, desk: Vec::new(), over: Vec::new(), captioned: false, started: Instant::now(), sounds,
         }
     }
 
@@ -2230,8 +2237,74 @@ impl Menu {
         Some(&self.pixels)
     }
 
-    /// The page as RGBA, when it has to be drawn anew.
-    pub fn draw(&mut self, size: (u32, u32)) -> Option<&[u8]> {
+    /// Is the game to be seen as it is, next to this page?
+    pub fn is_beside(&self) -> bool {
+        self.beside && self.pads.is_none()
+    }
+
+    /// Such a page to put over the game, with nothing behind it, when it is not the same as before. The hand has two places,
+    /// and each is drawn only once: the game moves meanwhile, and drawing a page would hold it up.
+    pub fn draw_over(&mut self, size: (u32, u32)) -> Option<Layer> {
+        static COUNT: AtomicU64 = AtomicU64::new(1 << 48);
+        let size = self.fit(size);
+        self.toast.take_if(|t| t.1.elapsed() > TOAST).inspect(|_| self.drawn = None);
+        let since = match self.drawn {
+            Some(since) => since,
+            None => {
+                (self.sheets, self.sheet) = ([None, None], None);
+                *self.drawn.insert(Instant::now())
+            }
+        };
+        let place = (since.elapsed().as_millis() / BOB.as_millis() % 2) as usize;
+        if self.sheet == Some(place) {
+            return None;
+        }
+        if self.sheets[place].is_none() {
+            // Not the time it is, but one at which the hand is surely where it was not
+            let time = since.duration_since(self.started) + if place == 1 { BOB + Duration::from_millis(1) } else { Duration::ZERO };
+            let mut pixels = Vec::new();
+            // The hand's picture is only there after the first time.
+            self.doc.resolve(time.as_secs_f64());
+            self.render(size, time, &mut pixels);
+            self.lay_toast(size, &mut pixels);
+            self.sheets[place] = Some((COUNT.fetch_add(1, Relaxed), Arc::new(pixels)));
+        }
+        self.sheet = Some(place);
+        self.sheets[place].as_ref().map(|(id, pixels)| Layer { id: *id, size, pixels: pixels.clone(), at: (0, 0), alpha: 1.0 })
+    }
+
+    /// The page alone, as it is after this long since the start: RGBA, multiplied by its alpha
+    fn render(&mut self, size: (u32, u32), time: Duration, pixels: &mut Vec<u8>) {
+        self.doc.resolve(time.as_secs_f64());
+        self.renderer.reset();
+        let scale = self.view(size).scale_f64();
+        let doc = &mut *self.doc;
+        let pads = &mut self.pads;
+        self.renderer.render_to_vec(|scene| {
+            if let Some(page) = pads {
+                page.stage.paint(scene, size);
+            }
+            blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0);
+        }, pixels);
+    }
+
+    /// Puts the toast on a page, if there is one.
+    fn lay_toast(&self, size: (u32, u32), pixels: &mut [u8]) {
+        let Some((sprite, _)) = &self.toast else { return };
+        let edge = (18.0 * self.view(size).scale_f64()) as u32;
+        let (width, height) = (sprite.size.0.min(size.0.saturating_sub(edge)), sprite.size.1.min(size.1.saturating_sub(edge)));
+        for y in 0..height {
+            let to = (((size.1 - edge - height + y) * size.0 + edge) * 4) as usize;
+            let from = ((y * sprite.size.0) * 4) as usize;
+            for (over, new) in pixels[to..to + width as usize * 4].chunks_exact_mut(4).zip(sprite.pixels[from..].chunks_exact(4)) {
+                let through = 255 - new[3] as u32;
+                (0..4).for_each(|i| over[i] = (new[i] as u32 + over[i] as u32 * through / 255).min(255) as u8);
+            }
+        }
+    }
+
+    /// Lays the page out for a window of this size, and returns that within what is possible.
+    fn fit(&mut self, size: (u32, u32)) -> (u32, u32) {
         let size = (size.0.clamp(1, 0xffff), size.1.clamp(1, 0xffff));
         if self.size != size {
             self.size = size;
@@ -2248,6 +2321,12 @@ impl Menu {
                 self.fit_abouts();
             }
         }
+        size
+    }
+
+    /// The page as RGBA, when it has to be drawn anew.
+    pub fn draw(&mut self, size: (u32, u32)) -> Option<&[u8]> {
+        let size = self.fit(size);
         self.go_on_rolling();
         if self.keyboard.is_some() {
             self.show_caret(self.blinking.elapsed().as_millis() / BLINK.as_millis() % 2 == 0);
@@ -2258,24 +2337,15 @@ impl Menu {
         if self.drawn.is_some_and(|t| t.elapsed() < STEP) {
             return None;
         }
-        self.doc.resolve(self.started.elapsed().as_secs_f64());
-        self.renderer.reset();
-        let scale = self.view(size).scale_f64();
-            let doc = &mut *self.doc;
-        let pads = &mut self.pads;
-        self.renderer.render_to_vec(|scene| {
-            if let Some(page) = pads {
-                page.stage.paint(scene, size);
-            }
-            blitz_paint::paint_scene(scene, doc, scale, size.0, size.1, 0, 0);
-        }, &mut self.pixels);
+        let mut pixels = std::mem::take(&mut self.pixels);
+        self.render(size, self.started.elapsed(), &mut pixels);
         let picture = self.backdrop.as_ref().filter(|b| b.1 == size && self.pads.is_none()).map(|b| match &mut self.paused {
             Some(paused) if !self.beside => &*paused.get_or_insert_with(|| out_of_focus(&b.0, size)),
             _ => &b.0,
         });
         let light = if self.beside || self.pads.is_some() { 256 } else { (PAGE_LIGHT * 256.0) as u32 };
         let under = picture.unwrap_or_else(|| self.ground.paint(size, self.colours.unwrap_or_else(|| look::now().scheme()), self.pads.is_some()));
-        for (over, under) in self.pixels.chunks_exact_mut(4).zip(under.chunks_exact(4)) {
+        for (over, under) in pixels.chunks_exact_mut(4).zip(under.chunks_exact(4)) {
             let through = (255 - over[3] as u32) * light;
             for i in 0..3 {
                 // What was drawn is multiplied by its alpha already.
@@ -2284,18 +2354,8 @@ impl Menu {
             over[3] = 255;
         }
         self.toast.take_if(|t| t.1.elapsed() > TOAST);
-        if let Some((sprite, _)) = &self.toast {
-            let edge = (18.0 * scale) as u32;
-            let (width, height) = (sprite.size.0.min(size.0.saturating_sub(edge)), sprite.size.1.min(size.1.saturating_sub(edge)));
-            for y in 0..height {
-                let to = (((size.1 - edge - height + y) * size.0 + edge) * 4) as usize;
-                let from = ((y * sprite.size.0) * 4) as usize;
-                for (over, new) in self.pixels[to..to + width as usize * 4].chunks_exact_mut(4).zip(sprite.pixels[from..].chunks_exact(4)) {
-                    let through = 255 - new[3] as u32;
-                    (0..3).for_each(|i| over[i] = (new[i] as u32 + over[i] as u32 * through / 255).min(255) as u8);
-                }
-            }
-        }
+        self.lay_toast(size, &mut pixels);
+        self.pixels = pixels;
         self.drawn = Some(Instant::now());
         Some(&self.pixels)
     }
@@ -2322,6 +2382,28 @@ mod tests {
         let row: Vec<u8> = (0..width).map(|x| at(x)[0]).collect();
         assert!(row.windows(2).all(|p| p[0] >= p[1] && p[0] - p[1] < 12));
         assert_eq!(out_of_focus(&[9, 9, 9, 255], (1, 1)), [9, 9, 9, 255]);
+    }
+
+    /// The hand was once only seen half of the time.
+    #[test]
+    fn pages_over_a_game() {
+        let mut m = Menu::with(None);
+        m.show(&Page { title: "A", items: vec![Item { name: "One", ..Default::default() }, Item { name: "Two", ..Default::default() }], beside: true, ..Default::default() });
+        assert!(m.is_beside());
+        let first = m.draw_over(SIZE).unwrap();
+        assert!(m.draw_over(SIZE).is_none());
+        std::thread::sleep(BOB);
+        let second = m.draw_over(SIZE).unwrap();
+        std::thread::sleep(BOB);
+        assert_eq!(m.draw_over(SIZE).unwrap().id, first.id);
+        // Nothing is where the game is.
+        assert_eq!(first.pixels[first.pixels.len() - 4..], [0; 4]);
+        // The hand is the only thing that is grey: it is there both times, but not at the same place.
+        let hand = |l: &Layer| l.pixels.chunks_exact(4).enumerate().filter(|(i, p)| i % (SIZE.0 as usize) < 100 && p[0] > 90 && p[0].abs_diff(p[1]) < 9 && p[0].abs_diff(p[2]) < 9).count();
+        assert!(first.id != second.id && first.pixels != second.pixels);
+        assert!(hand(&first).abs_diff(hand(&second)) < 60, "{} {}", hand(&first), hand(&second));
+        m.handle(Action::Down);
+        assert_ne!(m.draw_over(SIZE).unwrap().id, second.id);
     }
 
     /// Turning the window round once gave the background other colours, and a coarser grain.

@@ -94,6 +94,7 @@ extern "C" {
     fn rfq_init(bios_folder: *const c_char, game_folder: *const c_char, big_picture: bool);
     fn rfq_menu_size(width: *mut u32, height: *mut u32);
     fn rfq_menu_show(rgba: *const u8, width: u32, height: u32);
+    fn rfq_menu_over();
     fn rfq_menu_held() -> c_int;
     fn rfq_menu_arrows() -> c_int;
     fn rfq_menu_alt() -> bool;
@@ -412,6 +413,8 @@ pub struct Qt {
     shaders: crate::shader::Library,
     /// The pause menu is open.
     pausing: bool,
+    /// The page that is open is drawn over the game itself: when the game is to be drawn next.
+    beside: Option<Instant>,
     /// The Guide button was pressed, and is ours.
     guide: bool,
     /// Who wanted the pause menu last, if it was somebody
@@ -601,7 +604,7 @@ impl Qt {
             video: None, shape: 1.0, keys: 0, primary: None, held: None, listing: false, menu, home: None, folders_changed: false, may_open: false, opened: None, usage: Default::default(), mono: false, apart: 0, reading: false, wants_server: false, wants_rescan: false, wants_netplay: false, wants_other_mode: false, from_window: false, netplay: None, launch: None, over_lobby: false, said: None, news: Vec::new(), view: None, shows_words: false, fetching: Vec::new(), copies: HashMap::new(), far_hacks: HashMap::new(), picked: HashSet::new(), picking: false, alt: None, retried: HashSet::new(), how: String::new(), offer: None, loading: false, covered: covered.then(Instant::now), revealed: None, waiting: false, searched: Vec::new(), scan: None, from_home: false, wants_done: None, closing: false, answers: VecDeque::new(), title: String::new(), secrets, mode: Mode::Menu, over_game: false, places: None,
             pause_by: (Settings::new(dirs.settings.clone()).pause_by(), None), pictures: dirs.cache.join("boxes"), passed_on: None, achieving: false, several: None, book: None,
             settings: Settings::new(dirs.settings.clone()), shaders: crate::shader::Library { folder: dirs.shaders.clone() },
-            pausing: false, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
+            pausing: false, beside: None, guide: false, opener: None, from_steam: ui::from_steam(|name| std::env::var(name).ok()),
             pressed: Vec::new(), actions: Vec::new(), captured: 0, swallow: big_picture, pads, lobby: None, layouts: dirs.layouts.clone(), mappings: dirs.mappings.clone(), web: crate::webpad::Web::new(dirs), is_dual: false, sdl,
         })
     }
@@ -835,6 +838,11 @@ impl Qt {
         } else {
             self.answers.extend(actions.into_iter().filter_map(|a| menu.handle(a)));
         }
+        if self.pausing && self.mode == Mode::Menu && self.video.is_some() && menu.is_beside() {
+            return self.draw_beside();
+        }
+        self.leave_beside();
+        let Some(menu) = &mut self.menu else { return };
         let (mut width, mut height) = (1, 1);
         unsafe { rfq_menu_size(&mut width, &mut height) };
         let drawn = match self.home.as_mut().filter(|_| self.mode == Mode::Home) {
@@ -1831,6 +1839,7 @@ impl Ui for Qt {
             self.pads.hush(self.opener.take());
         }
         let choice = self.run_pause(game, place);
+        self.end_beside();
         // What was pressed for this is not for the game.
         (self.over_game, self.pausing, self.guide, self.swallow) = (false, false, false, true);
         if let Some(menu) = &mut self.menu {
