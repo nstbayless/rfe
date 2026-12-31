@@ -9,11 +9,13 @@
     "'per client' (every device runs a console for each client), 'mixed processors' (the devices' are of different kinds).",
     "In netplay the host decides, and all devices do the same.",
     "usual: what these options of cores are if the user has not set them, instead of what the core says. The stylus is not",
-    "drawn over the game, and the user's rules decide which DNS server is asked (src/dns.rs), not the console."
+    "drawn over the game, it is wherever the mouse or a finger is on the lower screen (not moved like a mouse), and the user's rules decide which DNS server is asked (src/dns.rs), not the console."
   ],
   "usual": {
     "melonds_show_cursor": "disabled",
     "noods_touchCursor": "disabled",
+    "melonds_touch_mode": "Touch",
+    "desmume_pointer_type": "touch",
     "melonds_firmware_wfc_dns": "0.0.0.0"
   },
   "rules": [
