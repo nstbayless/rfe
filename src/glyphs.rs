@@ -126,6 +126,8 @@ const RIGHT_STICK: char = '\u{21cc}';
 /// By itself, or beside a yellow one: left, right, up, down
 const ONLY_STICK: [char; 4] = ['\u{21c7}', '\u{21c9}', '\u{21c8}', '\u{21ca}'];
 const ONLY_STICK_WHOLE: char = '\u{21cd}';
+/// A stylus that moves there
+const STYLUS: [char; 4] = ['\u{f138}', '\u{f139}', '\u{f13a}', '\u{f13b}'];
 const ARROWS: [char; 4] = ['\u{21ff}', '\u{2201}', '\u{2200}', '\u{2202}'];
 const RIGHT_TRACKPAD: [char; 4] = ['\u{226f}', '\u{2273}', '\u{2271}', '\u{2275}'];
 
@@ -247,6 +249,12 @@ fn keyboard(key: i32, name: &str) -> Glyph {
     })
 }
 
+/// Does a stick there stand for the stylus? A DS has none, whatever the core calls it; a 3DS has one or two of its own.
+fn is_stylus(system: &str, label: &str) -> bool {
+    let label = label.to_lowercase();
+    system == "nds" || system == "3ds" && ["pointer", "touch", "stylus"].iter().any(|w| label.contains(w))
+}
+
 /// `target` and `label` as in `setup::PadType`.
 pub fn emulated(system: &str, target: usize, label: &str) -> Glyph {
     let framed = || Glyph::Framed(label.into());
@@ -257,6 +265,7 @@ pub fn emulated(system: &str, target: usize, label: &str) -> Glyph {
         let (stick, way) = ((target - 16) / 4, target % 4);
         return match system {
             _ if target >= 24 => framed(),
+            _ if is_stylus(system, label) => Glyph::Icon(STYLUS[way]),
             "gc" if stick == 1 => Glyph::Yellow(ONLY_STICK[way]),
             "n64" | "gc" | "dreamcast" | "3ds" | "psp" if stick == 0 => Glyph::Icon(ONLY_STICK[way]),
             _ => Glyph::Icon(STICKS[stick * 4 + way]),
@@ -315,6 +324,10 @@ mod tests {
                 }
             }
         }
+        // What moves the stylus is no stick of a DS.
+        assert_eq!([20, 21, 22, 23].map(|t| emulated("nds", t, "Pointer")), STYLUS.map(Glyph::Icon));
+        assert!(STYLUS.iter().all(|c| skrifa::MetadataProvider::charmap(&fonts[1]).map(*c).is_some()));
+        assert_eq!((emulated("3ds", 16, "Stick left"), emulated("3ds", 20, "C-Stick left"), emulated("3ds", 20, "Touch pointer left")), (Glyph::Icon(ONLY_STICK[0]), Glyph::Icon(STICKS[4]), Glyph::Icon(STYLUS[0])));
         // Everyone's own sign on the button in the middle
         assert_eq!([Kind::Ps4, Kind::XboxOne, Kind::Steam2, Kind::SwitchPro].map(|k| button(k, Button::Guide)), ['\u{e000}', '\u{e001}', '\u{21e4}', '\u{221c}'].map(Glyph::Icon));
         assert_eq!((button(Kind::Snes, Button::Start), button(Kind::Ps3, Button::Start)), (Glyph::Word("START".into()), Glyph::Icon('\u{21f8}')));

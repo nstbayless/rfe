@@ -51,7 +51,7 @@ SIL Open Font License 1.1, see `glyphs/LICENSE.txt`. Unchanged.
 fonts in [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) 1.5A, CC0 (by way of
 [a mirror](https://github.com/Maaack/Kenney-Input-Prompts), commit 68c6f1b). Changed: put into one font, with
 other character codes (from U+F100), and in PromptFont's size. OK (U+F130) and the arrow back (U+F131), for
-touch screens, are rfe's own.
+touch screens, and the stylus that moves left, right, up and down (U+F138 to U+F13B) are rfe's own.
 
 # mappings.json
 
