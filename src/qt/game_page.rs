@@ -123,8 +123,10 @@ impl Qt {
             true => ("", ""),
             false => ("*", t!("* Download required")),
         };
+        let waiting = self.waits(dirs, &game.path);
         let mut lines = vec![match self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()) {
             Some(fetch) => line(What::Launch, &format!("{launch}{star}"), format!("{:.0}%", fetch.part() * 100.0), t!("* Downloading")),
+            None if waiting => line(What::Launch, &format!("{launch}{star}"), t!("Queued").into(), t!("* Waiting for another download. Launch to download this first")),
             None => line(What::Launch, &format!("{launch}{star}"), String::new(), first),
         }];
         if old {
@@ -143,7 +145,7 @@ impl Qt {
             let mut keep = line(What::Keep, &format!("{}{}", t!("Keep"), if on && !old { "" } else { star }), if on { t!("On") } else { t!("Off") }.into(), note);
             keep.1.turns = true;
             lines.push(keep);
-            if self.fetching.iter().any(|f| f.game == game.path && f.end.is_none()) || Warm::new(dirs, 0).has_any(&game.path) {
+            if waiting || self.fetching.iter().any(|f| f.game == game.path && f.end.is_none()) || Warm::new(dirs, 0).has_any(&game.path) {
                 lines.push(line(What::Remove, t!("Remove"), String::new(), t!("Delete the downloaded game. Saves are kept.")));
             }
         }
@@ -261,6 +263,11 @@ impl Qt {
         }
     }
 
+    /// Its file's name if it is not among these
+    pub(super) fn fetched_title(&self, games: &[Entry], fetch: &fetches::Fetch) -> String {
+        games.iter().find(|g| g.path == fetch.game).map_or_else(|| fetch.game.file_name().unwrap_or_default().to_string_lossy().into_owned(), |g| self.title_of(g))
+    }
+
     /// Looks after those in the background. What there is to say of any that are over
     pub(super) fn look_after_fetches(&mut self, dirs: &Dirs, games: &[Entry]) -> Vec<String> {
         let mut news = Vec::new();
@@ -272,7 +279,7 @@ impl Qt {
             };
             // Those that were only tried again say nothing.
             let quiet = end.is_err() && self.retried.contains(&fetch.game);
-            let title = games.iter().find(|g| g.path == fetch.game).map_or_else(|| fetch.game.file_name().unwrap_or_default().to_string_lossy().into_owned(), |g| self.title_of(g));
+            let title = self.fetched_title(games, &fetch);
             let path = fetch.game.clone();
             let result = finish(dirs, &self.settings, fetch, end);
             if !quiet {
@@ -287,10 +294,33 @@ impl Qt {
         news
     }
 
-    /// Downloads what is to be kept and is not here yet, one after another. Each is tried once, until
-    /// `retried` is cleared.
+    /// How many games wait for the one that is downloaded now
+    pub(super) fn count_waiting(&self, dirs: &Dirs) -> usize {
+        let mut all: Vec<PathBuf> = fetches::queue(dirs).into_iter().map(|q| q.0).collect();
+        // Those that were tried already are not tried again now.
+        all.extend(self.settings.wanted().into_iter().filter(|w| !self.retried.contains(w)));
+        all.retain(|g| !self.fetching.iter().any(|f| f.game == *g));
+        all.sort();
+        all.dedup();
+        all.len()
+    }
+
+    /// Is this game to be downloaded, but not yet?
+    fn waits(&self, dirs: &Dirs, game: &Path) -> bool {
+        !self.fetching.iter().any(|f| f.game == game) && (fetches::queue(dirs).iter().any(|q| q.0 == game) || !self.fetching.is_empty() && !self.retried.contains(game) && self.settings.wanted().iter().any(|w| w == game))
+    }
+
+    /// Goes on with what was put aside, then downloads what is to be kept and is not here yet, one after another. Each of
+    /// those is tried once, until `retried` is cleared.
     pub(super) fn fetch_wanted(&mut self, dirs: &Dirs) {
         if !self.fetching.is_empty() {
+            return;
+        }
+        if let Some((game, fetch)) = fetches::go_on(dirs) {
+            match fetch {
+                Ok(fetch) => self.fetching.push(fetch),
+                Err(e) => eprintln!("rfe: {}: {e}", game.display()),
+            }
             return;
         }
         let Some(game) = self.settings.wanted().into_iter().find(|w| !self.retried.contains(w)) else {
@@ -323,6 +353,12 @@ impl Qt {
 
     /// `game`: as it was recognised, without the user's edits
     pub(super) fn do_with_game(&mut self, dirs: &Dirs, game: &Entry, what: What) -> Result<Done, String> {
+        // One that waits goes first if the user does something with it. What the others do about downloads they see to.
+        if !matches!(what, What::Launch | What::LaunchOld | What::Remove | What::Keep | What::Contents) && self.waits(dirs, &game.path) {
+            let fetch = fetches::start(dirs, &game.path, self.keeps(dirs, &game.path))?;
+            self.retried.insert(game.path.clone());
+            self.fetching = vec![fetch];
+        }
         match what {
             What::Launch => Ok(Done::Nothing),
             What::LaunchOld => {
@@ -349,6 +385,7 @@ impl Qt {
     }
 
     fn cancel_fetch(&mut self, dirs: &Dirs, game: &Path) {
+        fetches::unqueue(dirs, game);
         fetches::all(dirs).into_iter().filter(|f| f.game == game && f.end.is_none()).for_each(fetches::Fetch::cancel);
         self.fetching.retain(|f| f.game != game);
     }
@@ -404,6 +441,7 @@ impl Qt {
         if !fetching.is_empty() {
             fetching.into_iter().try_for_each(|f| f.set_keep(on))?;
         } else if !on {
+            fetches::keep_queued(dirs, game, false);
             if warm.is_kept(game) {
                 warm.keep(game, false)?;
             }

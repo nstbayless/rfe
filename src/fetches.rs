@@ -1,6 +1,9 @@
 //! Downloads of games from servers that go on in the background, each in a process of its own: each game
 //! is played by a new rfe in the place of this one, which would end them otherwise. It keeps its
 //! process id, though, and so they stay its children. What they do is in a file for each.
+//!
+//! There is one at a time. A game that the user does something with goes first: the one before it is stopped, to go on
+//! from there later, and waits in a queue, which is as long-lived as they are.
 use crate::cores::{write_atomic, Dirs, Progress};
 use crate::remote::{self, Address};
 use crate::secrets::Secrets;
@@ -70,8 +73,71 @@ pub fn all(dirs: &Dirs) -> Vec<Fetch> {
     all
 }
 
-/// `keep`: to keep it
+fn queue_file(dirs: &Dirs) -> PathBuf {
+    folder(dirs).join(format!("{}-queue.json", std::process::id()))
+}
+
+/// The games that wait for their turn, and whether they are to be kept. The next one is first.
+pub fn queue(dirs: &Dirs) -> Vec<(PathBuf, bool)> {
+    std::fs::read(queue_file(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+fn set_queue(dirs: &Dirs, queue: &[(PathBuf, bool)]) {
+    if queue.is_empty() {
+        let _ = std::fs::remove_file(queue_file(dirs));
+    } else if let Err(e) = write_atomic(&queue_file(dirs), json!(queue).to_string().as_bytes()) {
+        eprintln!("rfe: the queue of downloads: {e}");
+    }
+}
+
+/// It no longer waits.
+pub fn unqueue(dirs: &Dirs, game: &Path) {
+    let mut all = queue(dirs);
+    if all.iter().any(|q| q.0 == game) {
+        all.retain(|q| q.0 != game);
+        set_queue(dirs, &all);
+    }
+}
+
+/// Whether a game that waits is to be kept. False: it does not wait.
+pub fn keep_queued(dirs: &Dirs, game: &Path, keep: bool) -> bool {
+    let mut all = queue(dirs);
+    let Some(q) = all.iter_mut().find(|q| q.0 == game) else { return false };
+    q.1 = keep;
+    set_queue(dirs, &all);
+    true
+}
+
+/// All others are put aside for this game. True: it waited, and was to be kept.
+pub fn make_way(dirs: &Dirs, game: &Path) -> bool {
+    let mut waiting = queue(dirs);
+    let keep = waiting.iter().any(|q| q.0 == game && q.1);
+    let before = waiting.len();
+    waiting.retain(|q| q.0 != game);
+    let running: Vec<Fetch> = all(dirs).into_iter().filter(|f| f.end.is_none() && f.game != game).collect();
+    if waiting.len() == before && running.is_empty() {
+        return keep;
+    }
+    waiting.retain(|q| !running.iter().any(|f| f.game == q.0));
+    let first = running.iter().rev().map(|f| (f.game.clone(), f.keep));
+    set_queue(dirs, &first.chain(waiting).collect::<Vec<_>>());
+    running.into_iter().for_each(Fetch::cancel);
+    keep
+}
+
+/// The next one that waits begins, unless there is one already.
+pub fn go_on(dirs: &Dirs) -> Option<(PathBuf, Result<Fetch, String>)> {
+    let (game, keep) = queue(dirs).into_iter().next()?;
+    if all(dirs).iter().any(|f| f.end.is_none()) {
+        return None;
+    }
+    let fetch = start(dirs, &game, keep);
+    Some((game, fetch))
+}
+
+/// `keep`: to keep it. Others wait from now on.
 pub fn start(dirs: &Dirs, game: &Path, keep: bool) -> Result<Fetch, String> {
+    let keep = make_way(dirs, game) || keep;
     static COUNT: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(folder(dirs)).map_err(|e| e.to_string())?;
     let name = || format!("{}-{:04}.json", std::process::id(), COUNT.fetch_add(1, Relaxed));
@@ -232,6 +298,37 @@ mod tests {
         now.into_iter().for_each(Fetch::cancel);
         assert!(child.try_wait().is_err() || child.try_wait().unwrap().is_some(), "it still runs");
         assert!(all(&dirs).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn one_at_a_time() {
+        let (root, dirs) = crate::warm::tests::dirs("queue");
+        std::fs::create_dir_all(folder(&dirs)).unwrap();
+        let path = |name: &str| PathBuf::from(format!("sftp://nas/{name}"));
+        let run = |name: &str, number: u32| {
+            let child = Command::new("sleep").arg("30").spawn().unwrap();
+            std::fs::write(folder(&dirs).join(format!("{}-{number:04}.json", std::process::id())), state(&path(name), child.id(), (1, 4), None)).unwrap();
+        };
+        assert!(queue(&dirs).is_empty() && go_on(&dirs).is_none());
+        run("a", 0);
+        all(&dirs)[0].clone().set_keep(true).unwrap();
+        // Another goes first, and is the only one.
+        assert!(!make_way(&dirs, &path("b")));
+        assert!(all(&dirs).is_empty());
+        run("b", 1);
+        assert_eq!(queue(&dirs), [(path("a"), true)]);
+        assert!(go_on(&dirs).is_none(), "one is running");
+        assert!(!make_way(&dirs, &path("c")));
+        assert_eq!(queue(&dirs), [(path("b"), false), (path("a"), true)]);
+        assert!(keep_queued(&dirs, &path("b"), true) && !keep_queued(&dirs, &path("c"), true));
+        // The user does something with one that waits.
+        assert!(make_way(&dirs, &path("a")));
+        assert_eq!(queue(&dirs), [(path("b"), true)]);
+        // The queue is not one of the downloads.
+        assert!(all(&dirs).is_empty());
+        unqueue(&dirs, &path("b"));
+        assert!(queue(&dirs).is_empty() && !queue_file(&dirs).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

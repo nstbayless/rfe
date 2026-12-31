@@ -571,6 +571,7 @@ fn play_loaded(
     let mut achievements: Option<Session> = None;
     let mut chime = None;
     let mut lost = false;
+    let mut queued = Instant::now();
     // What there is to say without an account
     let mut notices: Option<Overlay> = None;
     let mut changes = None;
@@ -837,6 +838,13 @@ fn play_loaded(
             match &mut achievements {
                 Some(session) => session.say(&done, t!("Download complete")),
                 None => notices.get_or_insert_with(|| Overlay::new(dirs.cache.join("boxes"))).push(Popup { title: done, about: t!("Download complete").into(), ..Default::default() }),
+            }
+        }
+        // Those that wait are downloaded while something else is played, but not at the cost of a game that is streamed.
+        if queued.elapsed() > Duration::from_secs(2) {
+            queued = Instant::now();
+            if !crate::stream::is_active() {
+                crate::fetches::go_on(dirs);
             }
         }
         counter.frame(Instant::now(), state().av.timing.fps);

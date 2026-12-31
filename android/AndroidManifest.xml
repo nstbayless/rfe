@@ -35,7 +35,7 @@
          program run from its libraries' (src/android.rs): these must be files there. Some cores keep
          things in the top bits of pointers. -->
     <application
-        android:label="RFE"
+        android:label="ReallyFriendlyEmulator"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:requestLegacyExternalStorage="true"

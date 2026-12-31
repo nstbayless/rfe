@@ -506,6 +506,9 @@ impl Qt {
             self.secrets.set(&address.secret(), &password)?;
         }
         let name = address.path.rsplit('/').next().unwrap_or_default().to_string();
+        if !warm::Warm::new(dirs, 0).is_here(&address.to_path()) || crate::updates::is_outdated(dirs, &address.to_path()) {
+            crate::fetches::make_way(dirs, &address.to_path());
+        }
         let limit = self.cache_limit();
         let known = Arc::new(crate::library::known_of(dirs, &address.to_path()));
         let mut trust: Option<String> = None;

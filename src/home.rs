@@ -733,7 +733,7 @@ impl Home {
     }
 
     /// `buttons`: to choose, to go back. `status`: what goes on. `scan`: how
-    /// far a search is, up to 1. `message`: instead
+    /// far that is, up to 1. `message`: instead
     /// of games
     pub fn say(&mut self, [accept, back]: [Glyph; 2], keys: Keys, status: String, scan: Option<f64>, message: String) {
         let mut prompts = Vec::new();
@@ -771,7 +771,8 @@ impl Home {
     }
 
     pub fn redraw(&mut self) {
-        (self.stale, self.drawn) = (true, None);
+        // Whether the game is here may be what is new.
+        (self.stale, self.drawn, self.copy) = (true, None, None);
     }
 
     pub fn is_deeper(&self) -> bool {

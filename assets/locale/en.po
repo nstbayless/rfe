@@ -3123,6 +3123,16 @@ msgstr "* Download required"
 msgid "* Downloading"
 msgstr "* Downloading"
 
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Queued"
+msgstr "Queued"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "* Waiting for another download. Launch to download this first"
+msgstr "* Waiting for another download. Launch to download this first"
+
 #: src/qt/game_page.rs src/qt.cpp
 #, fuzzy
 msgid "Current version, without updating"
@@ -3814,8 +3824,13 @@ msgstr "Downloading: {part}%"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Downloading {n} games: {part}%"
-msgstr "Downloading {n} games: {part}%"
+msgid "Downloading {title}: {part}%"
+msgstr "Downloading {title}: {part}%"
+
+#: src/qt/home.rs
+#, fuzzy
+msgid "Downloading {title}: {part}% ({n} queued)"
+msgstr "Downloading {title}: {part}% ({n} queued)"
 
 #: src/qt/home.rs
 #, fuzzy

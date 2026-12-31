@@ -254,6 +254,13 @@ fn send_games(node: &Node, games: &[Entry], copies: &Copies, depth: c_int, paren
 }
 
 /// Once after each start of rfe
+/// So much of a game's title is said beside the prompts, or there would be no room.
+const LONGEST_TITLE: usize = 32;
+
+fn shortened(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { text.into() } else { format!("{}…", text.chars().take(most - 1).collect::<String>().trim_end()) }
+}
+
 fn first_scan(settings: &crate::settings::Settings) -> Scan {
     // One that a game interrupted goes on.
     let done = crate::library::FINISHED.load(std::sync::atomic::Ordering::Relaxed) || !settings.scans_at_start();
@@ -505,6 +512,9 @@ impl Qt {
         self.forget_presses();
         let mut raw: Vec<Entry> = Vec::new();
         let mut looked = None;
+        // What the first download is called
+        let mut fetched = String::new();
+        let mut waiting = 0;
         let chosen = loop {
             let model = self.primary();
             let folders = !self.settings.folders().is_empty();
@@ -524,6 +534,8 @@ impl Qt {
                 } else {
                     self.fetch_wanted(dirs);
                 }
+                fetched = self.fetching.first().map_or(String::new(), |f| shortened(&self.fetched_title(&raw, f), LONGEST_TITLE));
+                waiting = if self.fetching.is_empty() { 0 } else { self.count_waiting(dirs) };
                 self.home.iter_mut().for_each(|h| news.iter().for_each(|n| h.warn(n.clone())));
             }
             if let Some(home) = &mut self.home {
@@ -545,17 +557,22 @@ impl Qt {
                 }
                 library.problems().into_iter().for_each(|p| home.warn(p));
                 let seen = library.progress().filter(|_| self.settings.shows_scan());
-                let status = seen.as_ref().map_or(String::new(), |p| p.text());
-                let status = match self.fetching.as_slice() {
-                    [] => status,
+                // There is room for one of the two: a download goes before a scan.
+                let (status, part) = match self.fetching.as_slice() {
+                    [] => (seen.as_ref().map_or(String::new(), |p| p.text()), seen.map(|p| p.part)),
                     all => {
-                        let (done, total) = all.iter().fold((0, 0), |s, f| (s.0 + f.done, s.1 + f.total));
-                        let part = format!("{:.0}", done as f64 * 100.0 / total.max(1) as f64);
-                        let what = if all.len() == 1 { t!("Downloading: {part}%", part) } else { t!("Downloading {n} games: {part}%", n = all.len(), part) };
-                        format!("{what}{}{status}", if status.is_empty() { "" } else { "  -  " })
+                        // One at a time: see `fetches`.
+                        let far = all[0].part();
+                        let part = format!("{:.0}", far * 100.0);
+                        let what = match (fetched.is_empty(), waiting) {
+                            // Begun just now
+                            (true, _) => t!("Downloading: {part}%", part),
+                            (_, 0) => t!("Downloading {title}: {part}%", title = fetched, part),
+                            (_, n) => t!("Downloading {title}: {part}% ({n} queued)", title = fetched, part, n),
+                        };
+                        (what, Some(far))
                     }
                 };
-                let part = seen.map(|p| p.part);
                 let keyboard = model.kind == Kind::Keyboard;
                 let key = |name: &str| Some(Glyph::Framed(name.into()));
                 let keys = if keyboard {
@@ -1838,6 +1855,11 @@ impl Qt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortening() {
+        assert_eq!([shortened("Pokémon", 7), shortened("The Legend of Zelda", 5), shortened("", 5)], ["Pokémon", "The…", ""]);
+    }
 
     #[test]
     fn steps() {
