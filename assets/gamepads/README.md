@@ -109,6 +109,8 @@ use the system's list. Each is one of these:
   With `"letters": "xbox"`, a gamepad with Nintendo's letters has it last and as "transposed".
 - `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.
   `"transposed"`: by place, but with bottom and right, and left and top, swapped.
+- On a DS or 3DS each of them is there once more as "… (touch)": L2 and R2 are L and R too, and a click on the right stick, which
+  moves the stylus, touches. On Android those come first.
 - `"automatic"`: nominal and positional if both have an A and a B, otherwise standard and transposed.
 
 **positions:** only for gamepads unlike others: which button counts as `bottom`, `right`, `left`,

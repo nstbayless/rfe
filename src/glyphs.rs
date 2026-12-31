@@ -249,10 +249,11 @@ fn keyboard(key: i32, name: &str) -> Glyph {
     })
 }
 
-/// Does a stick there stand for the stylus? A DS has none, whatever the core calls it; a 3DS has one or two of its own.
+/// Does a stick there stand for the stylus? A DS has none, whatever the core calls it; a 3DS has one or two of its own, even if
+/// the C-Stick also moves the stylus.
 fn is_stylus(system: &str, label: &str) -> bool {
     let label = label.to_lowercase();
-    system == "nds" || system == "3ds" && ["pointer", "touch", "stylus"].iter().any(|w| label.contains(w))
+    system == "nds" || system == "3ds" && !label.contains("c-stick") && ["pointer", "touch", "stylus"].iter().any(|w| label.contains(w))
 }
 
 /// `target` and `label` as in `setup::PadType`.
@@ -327,7 +328,7 @@ mod tests {
         // What moves the stylus is no stick of a DS.
         assert_eq!([20, 21, 22, 23].map(|t| emulated("nds", t, "Pointer")), STYLUS.map(Glyph::Icon));
         assert!(STYLUS.iter().all(|c| skrifa::MetadataProvider::charmap(&fonts[1]).map(*c).is_some()));
-        assert_eq!((emulated("3ds", 16, "Stick left"), emulated("3ds", 20, "C-Stick left"), emulated("3ds", 20, "Touch pointer left")), (Glyph::Icon(ONLY_STICK[0]), Glyph::Icon(STICKS[4]), Glyph::Icon(STYLUS[0])));
+        assert_eq!((emulated("3ds", 16, "Stick left"), emulated("3ds", 20, "C-Stick / Pointer left"), emulated("3ds", 20, "Touch pointer left")), (Glyph::Icon(ONLY_STICK[0]), Glyph::Icon(STICKS[4]), Glyph::Icon(STYLUS[0])));
         // Everyone's own sign on the button in the middle
         assert_eq!([Kind::Ps4, Kind::XboxOne, Kind::Steam2, Kind::SwitchPro].map(|k| button(k, Button::Guide)), ['\u{e000}', '\u{e001}', '\u{21e4}', '\u{221c}'].map(Glyph::Icon));
         assert_eq!((button(Kind::Snes, Button::Start), button(Kind::Ps3, Button::Start)), (Glyph::Word("START".into()), Glyph::Icon('\u{21f8}')));

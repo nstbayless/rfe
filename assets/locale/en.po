@@ -2197,6 +2197,26 @@ msgstr "transposed"
 
 #: src/mappings.rs
 #, fuzzy
+msgid "standard (touch)"
+msgstr "standard (touch)"
+
+#: src/mappings.rs
+#, fuzzy
+msgid "nominal (touch)"
+msgstr "nominal (touch)"
+
+#: src/mappings.rs
+#, fuzzy
+msgid "positional (touch)"
+msgstr "positional (touch)"
+
+#: src/mappings.rs
+#, fuzzy
+msgid "transposed (touch)"
+msgstr "transposed (touch)"
+
+#: src/mappings.rs
+#, fuzzy
 msgid "missing \"gamepads\""
 msgstr "missing \"gamepads\""
 

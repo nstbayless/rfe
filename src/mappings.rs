@@ -30,6 +30,8 @@ pub const MELONDS: &str = mark!("MelonDS Default");
 pub const CUSTOM: &str = mark!("custom");
 /// What the others that rfe makes are called. They have these names in mappings.json too.
 pub const NAMES: [&str; 4] = [mark!("standard"), mark!("nominal"), mark!("positional"), mark!("transposed")];
+/// The same, but made for the stylus, see `with_touch`
+pub const TOUCH_NAMES: [&str; 4] = [mark!("standard (touch)"), mark!("nominal (touch)"), mark!("positional (touch)"), mark!("transposed (touch)")];
 
 /// rfe's own menus. Of several, the first is the one to be shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -578,8 +580,32 @@ fn several(single: Single) -> Layout {
     single.map(|s| s.into_iter().collect())
 }
 
-/// The mappings to choose from, the first of which is chosen at first, unless there is `custom`.
+/// The same on a DS or 3DS, but with all four shoulder buttons as L and R, and a click on the right stick, which moves the
+/// stylus, touches. None: the core has no button for that, or the gamepad lacks one.
+fn with_touch(book: &Book, system: &str, model: Model, pad: &PadType, plain: &Layout) -> Option<Layout> {
+    if !matches!(system, "nds" | "3ds") || pad.aims || matches!(model.kind, Kind::Touch | Kind::Keyboard) {
+        return None;
+    }
+    let (touch, _) = pad.targets.iter().find(|(t, name)| *t < 16 && ["touch", "stylus"].iter().any(|w| name.to_lowercase().contains(w)))?;
+    let [left, right, click] = ["L2", "R2", "R3"].map(|n| book.at(model, n));
+    let (left, right, click) = (left?, right?, click?);
+    let mut layout = plain.clone();
+    layout.iter_mut().for_each(|l| l.retain(|s| ![left, right, click].contains(s)));
+    for (target, source) in [(10, left), (11, right), (*touch, click)] {
+        layout[target].push(source);
+    }
+    // Whatever else could touch does not have to.
+    layout[*touch] = vec![click];
+    Some(layout)
+}
+
+/// The mappings to choose from, the first of which is chosen at first, unless there is `custom`. On Android that is one for the stylus.
 pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
+    mappings_on(cfg!(target_os = "android"), system, model, pad, custom)
+}
+
+/// `touch_first`: those of `with_touch` go before the others.
+fn mappings_on(touch_first: bool, system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
     let book = book();
     let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS], shared: None, also: Vec::new() };
     let mut all: Vec<Mapping> = Vec::new();
@@ -642,11 +668,27 @@ pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout
             add(word, builder().finish(by), Vec::new());
         }
     }
+    let mut touching: Vec<Mapping> = Vec::new();
+    for plain in &all {
+        let Some(layout) = with_touch(&book, system, model, pad, &plain.layout) else { continue };
+        if !touching.iter().any(|m| m.layout == layout) {
+            touching.push(Mapping { name: format!("{} (touch)", plain.name), warnings: shortcomings(system, model, pad, &layout), layout });
+        }
+    }
+    // Some are so to begin with.
+    all.retain(|m| !touching.iter().any(|t| t.layout == m.layout));
+    let at = if touch_first { 0 } else { all.len() };
+    all.splice(at..at, touching);
+    let mut add = |name: &str, layout: Layout| {
+        if name == CUSTOM || !all.iter().any(|m| m.layout == layout) {
+            all.push(Mapping { name: name.into(), warnings: shortcomings(system, model, pad, &layout), layout });
+        }
+    };
     if pad.of_melonds && !pad.aims && !matches!(model.kind, Kind::Touch | Kind::Keyboard) {
-        add(MELONDS, builder().finish(By::Core), Vec::new());
+        add(MELONDS, builder().finish(By::Core));
     }
     if let Some(layout) = custom {
-        add(CUSTOM, layout, Vec::new());
+        add(CUSTOM, layout);
         let last = all.len() - 1;
         return (all, last);
     }
@@ -881,7 +923,7 @@ mod tests {
     #[test]
     fn four_shoulders_on_a_ds() {
         let mut pad = pad("nds");
-        pad.targets.extend([(12, "Microphone".into()), (13, "Next Layout".into()), (14, "Close Lid".into()), (15, "Touch".into())]);
+        pad.targets.extend([(12, "Microphone".into()), (13, "Next Layout".into()), (14, "Close Lid".into()), (15, "Something".into())]);
         let [l1, r1] = [Button::LeftShoulder, Button::RightShoulder].map(Source::Button);
         let [l2, r2] = [Axis::TriggerLeft, Axis::TriggerRight].map(|a| Source::Axis(a, false));
         for kind in [Kind::Standard, Kind::Xbox360, Kind::Ps5, Kind::SwitchPro, Kind::Steam2] {
@@ -898,6 +940,42 @@ mod tests {
             // A is on the right.
             assert_eq!([8, 0].map(|t| last.layout[t].clone()), [Button::East, Button::South].map(|b| vec![Source::Button(b)]), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn made_for_the_stylus() {
+        let [l1, r1, r3] = [Button::LeftShoulder, Button::RightShoulder, Button::RightStick].map(Source::Button);
+        let [l2, r2] = [Axis::TriggerLeft, Axis::TriggerRight].map(|a| Source::Axis(a, false));
+        let mut ds = pad("nds");
+        // As melonDS DS has them
+        ds.targets.extend([(12, "Alt Input".into()), (13, "Touch".into()), (14, "Microphone".into())]);
+        ds.targets.extend(crate::setup::WAYS.iter().enumerate().map(|(i, w)| (20 + i, format!("Stylus {w}"))));
+        ds.of_melonds = true;
+        let mut other = pad("3ds");
+        other.targets.extend([(14, "Home".into()), (15, "Touch".into())]);
+        other.targets.extend(crate::setup::WAYS.iter().enumerate().map(|(i, w)| (20 + i, format!("C-Stick / Pointer {w}"))));
+        for (system, pad, touch) in [("nds", &ds, 13), ("3ds", &other, 15)] {
+            for kind in [Kind::Standard, Kind::Xbox360, Kind::Ps5, Kind::SwitchPro, Kind::Steam2] {
+                let list = |first| mappings_on(first, system, kind.into(), pad, None).0;
+                let (usual, android) = (list(false), list(true));
+                let is_touch = |m: &Mapping| m.name.ends_with(" (touch)");
+                // The same ones, in another order
+                assert!(!is_touch(&usual[0]) && is_touch(&android[0]) && usual.len() == android.len() && android.iter().all(|m| usual.contains(m)), "{system} {kind:?} {:?} {:?}", names(&usual), names(&android));
+                assert_eq!(android[0].name, format!("{} (touch)", usual[0].name));
+                for m in android.iter().filter(|m| is_touch(m)) {
+                    assert!(TOUCH_NAMES.contains(&m.name.as_str()), "{}", m.name);
+                    assert_eq!((&m.layout[10], &m.layout[11], &m.layout[touch]), (&vec![l1, l2], &vec![r1, r2], &vec![r3]), "{system} {kind:?}");
+                    assert_eq!(m.layout[21], [Source::Axis(Axis::RightX, false)]);
+                    assert_eq!(m.layout.iter().flatten().filter(|s| [l2, r2, r3].contains(s)).count(), 3);
+                    assert_eq!(m.warnings, if system == "3ds" { vec!["No ZL, ZR"] } else { vec![] });
+                }
+            }
+            // A keyboard and the buttons on a touch screen are as they were, and so are gamepads without a second stick.
+            for kind in [Kind::Keyboard, Kind::Touch, Kind::Snes] {
+                assert!(mappings_on(true, system, kind.into(), pad, None) == mappings_on(false, system, kind.into(), pad, None), "{system} {kind:?}");
+            }
+        }
+        assert!(mappings_on(true, "psx", Kind::Xbox360.into(), &pad("psx"), None).0.iter().all(|m| !m.name.contains("touch")));
     }
 
     #[test]

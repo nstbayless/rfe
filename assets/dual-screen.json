@@ -29,7 +29,8 @@
     },
     "melonds": {
       "options": {"melonds_screen_layout": "Top/Bottom", "melonds_swapscreen_mode": null, "melonds_screen_gap": "0", "melonds_hybrid_small_screen": null, "melonds_hybrid_ratio": null},
-      "withheld": [13]
+      "withheld": [13],
+      "names": {"Touch joystick": "Touch", "Touch joystick X": "Stylus X", "Touch joystick Y": "Stylus Y"}
     },
     "desmume": {
       "options": {
@@ -54,14 +55,17 @@
     "azahar": {
       "options": {"citra_frontend_layout": "off", "citra_layout_option": "default", "citra_swap_screen": "Top", "citra_swap_screen_mode": "Hold", "citra_large_screen_proportion": null},
       "swaps": {"button": 14, "option": "citra_swap_screen", "value": "Bottom", "name": "Home"},
+      "names": {"Touch Screen Touch": "Touch"},
       "one picture": {"citra_render_3d": ["side-by-side", "side-by-side-full", "cardboard"]}
     },
     "citra": {
       "options": {"citra_layout_option": "Default Top-Bottom Screen", "citra_swap_screen": "Top", "citra_swap_screen_mode": "Hold"},
-      "swaps": {"button": 14, "option": "citra_swap_screen", "value": "Bottom", "name": "Home"}
+      "swaps": {"button": 14, "option": "citra_swap_screen", "value": "Bottom", "name": "Home"},
+      "names": {"Touch Screen Touch": "Touch"}
     },
     "citra2018": {
-      "options": {"citra2018_layout_option": "Default Top-Bottom Screen", "citra2018_swap_screen": "Top"}
+      "options": {"citra2018_layout_option": "Default Top-Bottom Screen", "citra2018_swap_screen": "Top"},
+      "names": {"Touch Screen Touch": "Touch"}
     }
   }
 }

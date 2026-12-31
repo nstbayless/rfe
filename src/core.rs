@@ -1299,7 +1299,7 @@ mod tests {
         s.dual = crate::dual::Rules::of(Path::new("melondsds_libretro.so"));
         s.define(old_option("melonds_show_cursor", "Cursor; disabled|touching|timeout|always").unwrap());
         let told = |s: &State| s.hides_cursor(c"melonds_show_cursor", &s.options[c"melonds_show_cursor"]).is_none();
-        let mut frame = |s: &mut State, at, left, x| {
+        let frame = |s: &mut State, at, left, x| {
             (s.input.points[0].at, s.input.points[0].left, s.input.sticks[0][2]) = (at, left, x);
             s.follow_stylus();
             (told(s), std::mem::take(&mut s.options_changed))
@@ -1312,7 +1312,7 @@ mod tests {
         assert_eq!(frame(&mut s, Some((5, 5)), true, 0), (false, true));
         assert_eq!(frame(&mut s, Some((5, 5)), false, 0), (false, false));
         // A mouse that only lies there does not matter.
-        (0..RESTED).for_each(|_| drop(frame(&mut s, Some((5, 5)), false, 9000)));
+        (0..RESTED).for_each(|_| { frame(&mut s, Some((5, 5)), false, 9000); });
         assert_eq!(frame(&mut s, Some((5, 5)), false, 9000).0, true);
         assert_eq!(s.option_value("melonds_show_cursor"), "timeout");
         // What else the user chooses counts as it is.
