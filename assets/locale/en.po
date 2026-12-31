@@ -5300,7 +5300,7 @@ msgstr "Not supported by this core"
 msgid "Rollback frames"
 msgstr "Rollback frames"
 
-#: src/qt/netplay.rs
+#: src/qt/netplay.rs src/qt/pause.rs
 #, fuzzy
 msgid "Auto ({n})"
 msgstr "Auto ({n})"

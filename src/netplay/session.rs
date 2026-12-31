@@ -10,9 +10,12 @@
 //! Events of step s have their effect in step s + `rollback`: by then they are known, and never undone. For some steps
 //! after a reset or a changed option nothing is guessed: cores may count down something then that is not in their states.
 //!
-//! The rollback and the delay can be changed (`Event::Tune`): that counts in a step for which nothing is guessed either, so
-//! that all machines are the same after it. From there each device goes on with a new session, of the next epoch, and
-//! keeps the one before until the others have got as far.
+//! The rollback and the delay can be changed (`Event::Tune`). Another rollback counts in a step for which nothing is guessed
+//! either, so that all machines are the same after it. From there each device goes on with a new session, of the next epoch,
+//! and keeps the one before until the others have got as far.
+//!
+//! For another delay nobody has to wait. While it grows, each device gives two turns in a step instead of one, the second as
+//! the first. While it shrinks, it gives none in every other step, and the next turn has what was done in both.
 //!
 //! Turns are only taken in their order. Those that a peer has not acknowledged are sent again and again, so a lost
 //! datagram does no harm.
@@ -32,6 +35,10 @@ const CALM: u64 = 15;
 /// One sum of several, which depends on their order
 pub fn mixed(all: u64, one: u64) -> u64 {
     (all ^ one).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23)
+}
+
+fn slots_in(bits: u64) -> impl Iterator<Item = u8> {
+    (0..SLOT_COUNT as u8).filter(move |s| bits >> s & 1 != 0)
 }
 
 /// What is kept in step
@@ -151,7 +158,14 @@ pub struct Session {
     pub me: u8,
     pub epoch: u32,
     rollback: u64,
+    /// What it is to be. How many turns ahead this device really is comes closer by at most one in a step.
     delay: u64,
+    /// The last step for which something was taken from this device's players
+    taken: u64,
+    /// Nothing was yet.
+    fresh: bool,
+    /// What they did since our last turn, if there was none for it
+    kept: Option<Vec<(u8, Pad)>>,
     /// Nothing gets lost on the way.
     reliable: bool,
     clients: Vec<Client>,
@@ -194,7 +208,7 @@ impl Session {
         let has: BTreeMap<u8, u64> = all.iter().map(|c| (c.id, after)).collect();
         let peers = all.iter().filter(|c| c.id != me && (me == HOST || c.id == HOST)).map(|c| Peer { id: c.id, has: has.clone(), ahead: 0, sent: has.clone(), heard: false }).collect();
         Session {
-            me, epoch, rollback: rollback.min(MOST_ROLLBACK), delay: delay.min(MOST_DELAY), reliable, clients: all, peers, now: after, begun: Some(after), last: None, next: Vec::new(), before: BTreeMap::new(), wrong: None, calm: 0,
+            me, epoch, rollback: rollback.min(MOST_ROLLBACK), delay: delay.min(MOST_DELAY), taken: after, fresh: true, kept: None, reliable, clients: all, peers, now: after, begun: Some(after), last: None, next: Vec::new(), before: BTreeMap::new(), wrong: None, calm: 0,
             events: Vec::new(), hashes: BTreeMap::new(), marks: BTreeMap::new(), heard: Vec::new(), drifted: None, agreed: 0, again: 0,
         }
     }
@@ -245,6 +259,7 @@ impl Session {
         (new.events, new.begun, new.calm, new.agreed, new.again) = (self.pending(), None, self.calm, self.agreed, self.again);
         let mut old = std::mem::replace(self, new);
         old.before.clear();
+        self.kept = old.kept.take();
         old.last = None;
         let came = std::mem::take(&mut old.next);
         self.last = Some(Box::new(old));
@@ -271,23 +286,14 @@ impl Session {
     pub fn tick(&mut self, machine: &mut impl Machine, pad: impl Fn(u8) -> Pad) -> Result<Tick, String> {
         let (step, rollback) = (self.now + 1, self.rollback);
         // Once for each step, even if that has to wait then
-        let blank = self.begun == Some(self.now) && self.now == self.own().last();
-        while self.own().last() < step + self.delay {
-            let slots = self.slots();
-            // At the very start nothing can have been done for the steps that the delay skips.
-            let early = blank && self.own().last() + 1 < step + self.delay;
-            let pads = (0..SLOT_COUNT as u8).filter(|s| slots >> s & 1 != 0).map(|s| (s, if early { Pad::default() } else { pad(s) })).collect();
-            let mut turn = Turn { events: std::mem::take(&mut self.events), pads };
-            // With no rollback a claim counts at once, also for this turn.
-            if let Some(Event::Claim(slots)) = turn.events.iter().rev().find(|e| matches!(e, Event::Claim(_))).filter(|_| rollback == 0) {
-                turn.pads = (0..SLOT_COUNT as u8).filter(|s| slots >> s & 1 != 0).map(|s| (s, pad(s))).collect();
-            }
-            let me = self.me;
-            self.clients.iter_mut().find(|c| c.id == me).expect("this device").add(turn, rollback)?;
+        if self.taken < step {
+            self.taken = step;
+            self.take_own(step, rollback, &pad)?;
         }
         self.put_right(machine)?;
         let confirmed = self.confirmed();
-        if step <= confirmed.saturating_add(rollback) && self.changes(step).next().is_some() {
+        // Another delay does nothing to the machine.
+        if step <= confirmed.saturating_add(rollback) && self.changes(step).any(|e| !matches!(e, Event::Tune(r, _) if *r == rollback)) {
             self.calm = step + CALM;
         }
         let guesses = if step <= self.calm { 0 } else { rollback };
@@ -300,10 +306,41 @@ impl Session {
         let tuned = self.changes(step).filter_map(|e| if let Event::Tune(rollback, delay) = e { Some((*rollback, *delay)) } else { None }).last();
         self.compare();
         self.forget();
-        if let Some(settings) = tuned {
-            self.tune(settings)?;
+        match tuned {
+            Some((same, delay)) if same == rollback => self.delay = delay,
+            Some(settings) => self.tune(settings)?,
+            None => {}
         }
         Ok(if paused { Tick::Paused } else { Tick::Ran })
+    }
+
+    /// This device's turns that are due in this step: usually one
+    fn take_own(&mut self, step: u64, rollback: u64, pad: &impl Fn(u8) -> Pad) -> Result<(), String> {
+        let (last, due) = (self.own().last(), step + self.delay);
+        let fresh = std::mem::take(&mut self.fresh);
+        let blank = fresh && self.begun == Some(self.now);
+        if last >= due && self.kept.is_none() {
+            let slots = self.slots();
+            self.kept = Some(slots_in(slots).map(|s| (s, pad(s))).collect());
+            return Ok(());
+        }
+        let count = if fresh { due - last } else { (due.saturating_sub(last)).clamp(1, 2) };
+        let kept = self.kept.take().unwrap_or_default();
+        for n in 1..=count {
+            // At the very start nothing can have been done for the steps that the delay skips.
+            let early = blank && n < count;
+            let what = |s: u8| {
+                let now = kept.iter().find(|k| k.0 == s).map_or_else(|| pad(s), |k| k.1.then(&pad(s)));
+                (s, if early { Pad::default() } else if n > 1 && !blank { now.again() } else { now })
+            };
+            let events = std::mem::take(&mut self.events);
+            // With no rollback a claim counts at once, also for this turn.
+            let claimed = events.iter().rev().find_map(|e| if let Event::Claim(slots) = e { Some(*slots) } else { None }).filter(|_| rollback == 0);
+            let turn = Turn { pads: slots_in(claimed.unwrap_or(self.slots())).map(what).collect(), events };
+            let me = self.me;
+            self.clients.iter_mut().find(|c| c.id == me).expect("this device").add(turn, rollback)?;
+        }
+        Ok(())
     }
 
     /// Goes back if a guess was wrong.
@@ -544,10 +581,10 @@ impl Session {
         self.peers.iter().map(|p| (self.ahead_of(p.id) - p.ahead) as f64 / 2.0).fold(f64::NEG_INFINITY, f64::max).max(-99.0)
     }
 
-    /// As far as is known here: their turns come `delay` steps early.
+    /// As far as is known here: their turns come as many steps early as ours.
     fn ahead_of(&self, id: u8) -> i32 {
         let last = self.clients.iter().find(|c| c.id == id).map_or(0, Client::last);
-        (self.now as i64 + self.delay as i64 - last as i64).clamp(-999, 999) as i32
+        (self.now as i64 + self.own().last() as i64 - self.taken as i64 - last as i64).clamp(-999, 999) as i32
     }
 
     /// What is to be sent now, and to whom: what they do not have yet, and what is here. Best after each `tick`, and some
@@ -839,8 +876,90 @@ mod tests {
                 }
                 net.until(1000);
                 let what = format!("{latency} {loss} {seed}: {:?}", net.all.iter().map(|a| (a.0.now(), a.0.epoch, a.0.drifted, a.0.agreed)).collect::<Vec<_>>());
-                assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none() && a.0.agreed > 5 && (12..=16).contains(&a.0.epoch) && a.0.epoch == net.all[0].0.epoch), "{what}");
+                assert!(net.same() && net.all.iter().all(|a| a.0.drifted.is_none() && a.0.agreed > 5 && (11..=16).contains(&a.0.epoch) && a.0.epoch == net.all[0].0.epoch), "{what}");
             }
+        }
+    }
+
+    /// Two devices at a steady speed. Turns take `way` tenths of a frame, and the host says `to` in step 100. The result has for
+    /// each device when it ran each step, in tenths, and the pads that counted for the host's player.
+    fn paced(settings: (u64, u64), to: u64, way: u64, pad: impl Fn(u64) -> Pad) -> [(Vec<u64>, Vec<Pad>); 2] {
+        struct Seen(Vec<Pad>);
+        impl Machine for Seen {
+            fn save(&mut self) -> Result<Vec<u8>, String> {
+                Ok((self.0.len() as u64).to_le_bytes().to_vec())
+            }
+            fn load(&mut self, state: &[u8]) -> Result<(), String> {
+                self.0.truncate(Reader(state).u64().unwrap() as usize);
+                Ok(())
+            }
+            fn run(&mut self, pads: &[Pad; SLOT_COUNT], _: bool, _: u64) -> u64 {
+                self.0.push(pads[0]);
+                0
+            }
+            fn happen(&mut self, _: &Event) {}
+        }
+        let mut all = [0, 1].map(|me| (Session::new(me, &[(0, 1), (1, 2)], settings, true, (5, 0)), Seen(Vec::new()), Vec::new()));
+        let mut under_way: Vec<(u64, usize, u8, Message)> = Vec::new();
+        let mut due = [0, 0];
+        for time in 0..2000 {
+            let (here, later): (Vec<_>, Vec<_>) = under_way.into_iter().partition(|m| m.0 <= time);
+            under_way = later;
+            here.into_iter().for_each(|(_, to, from, m)| all[to].0.receive(from, &m).unwrap());
+            for (i, (session, machine, ran)) in all.iter_mut().enumerate() {
+                if time < due[i] {
+                    continue;
+                }
+                if i == 0 && session.now() == 100 && session.tuning().1 != to && session.pending().is_empty() {
+                    session.say(Event::Tune(settings.0, to));
+                }
+                let step = session.now() + 1;
+                if !matches!(session.tick(machine, |_| if i == 0 { pad(step) } else { Pad::default() }).unwrap(), Tick::Waiting(_)) {
+                    ran.push(time);
+                    due[i] = time + 10;
+                }
+                under_way.extend(session.send().into_iter().map(|(to, m)| (time + way, to as usize, i as u8, m)));
+            }
+        }
+        assert!(all.iter().all(|a| a.0.tuning() == (settings.0, to) && a.0.epoch == 5));
+        all.map(|a| (a.2, a.1.0))
+    }
+
+    #[test]
+    fn nobody_waits_for_another_delay() {
+        for rollback in [0, 5] {
+            for (from, to, way) in [(2, 3, 18), (3, 2, 18), (4, 12, 35), (12, 4, 35), (1, 9, 5), (9, 1, 5)] {
+                // The first steps are at the start of the game.
+                for (ran, _) in paced((rollback, from), to, way, |_| Pad::default()) {
+                    assert!(ran.len() > 180 && ran[20..].windows(2).all(|r| r[1] - r[0] == 10), "{rollback} {from} {to} {way} {ran:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_done_stays_while_the_delay_changes() {
+        // Each step another number, and a mouse that goes by one in each
+        let number = |step: u64| Pad { triggers: [step as i16, 0], buttons: 1 << (step % 16), point: crate::core::Point { moved: (1, 0), ..Default::default() }, ..Pad::default() };
+        for rollback in [0, 5] {
+            let [(_, more), (_, also)] = paced((rollback, 0), 8, 0, number);
+            // The last ones may still be guesses.
+            assert_eq!(more[..160], also[..160]);
+            let steps = |pads: &[Pad]| pads.iter().map(|p| p.triggers[0]).collect::<Vec<_>>();
+            let begins = steps(&more).windows(2).position(|w| w[0] == w[1]).unwrap();
+            // Eight in a row count twice each, and then it goes on as before.
+            let first = more[begins].triggers[0];
+            let expected: Vec<i16> = (0..8).flat_map(|n| [first + n; 2]).chain((8..40).map(|n| first + n)).collect();
+            assert_eq!(steps(&more[begins..begins + 48]), expected);
+            assert_eq!(more[..begins + 48].iter().map(|p| p.point.moved.0 as usize).sum::<usize>(), begins + 40);
+
+            let [(_, less), (_, also)] = paced((rollback, 8), 0, 0, number);
+            assert_eq!(less[..160], also[..160]);
+            // Two in one, eight times: every button and all of the movement is there.
+            let begins = less.iter().position(|p| p.point.moved.0 == 2).unwrap();
+            assert!(less[begins..begins + 8].iter().all(|p| p.point.moved.0 == 2 && p.buttons.count_ones() == 2), "{:?}", &less[begins..begins + 10]);
+            assert!(less[begins + 8..begins + 40].iter().all(|p| p.point.moved.0 == 1 && p.buttons.count_ones() == 1));
+            assert_eq!(steps(&less[begins..begins + 40]), (0..8).map(|n| less[begins].triggers[0] + 2 * n).chain((0..32).map(|n| less[begins + 8].triggers[0] + n)).collect::<Vec<_>>());
         }
     }
 

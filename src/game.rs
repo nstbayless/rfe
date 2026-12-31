@@ -240,9 +240,9 @@ impl Game for Running<'_> {
         self.stress.as_ref().map(|s| s.tuning()).or_else(play::tuning)
     }
 
-    fn tune(&mut self, rollback: u64, delay: u64) {
+    fn tune(&mut self, rollback: u64, delay: Option<u64>) {
         match &mut self.stress {
-            Some(stress) => stress.tune(rollback, delay),
+            Some(stress) => stress.tune(rollback, delay.unwrap_or(0)),
             None => play::tune(rollback, delay),
         }
     }

@@ -82,6 +82,8 @@ const PART: usize = 60_000;
 /// So many pieces are on their way at most.
 const WINDOW: usize = 128;
 const PING_EVERY: Duration = Duration::from_millis(500);
+/// So many answers are what is recent.
+const RECENT: usize = 5;
 /// Who says nothing for so long is gone.
 const SILENCE: Duration = Duration::from_secs(8);
 /// What one message may grow to
@@ -100,6 +102,20 @@ pub enum Incoming {
     Gone(u8),
     /// Somebody looks for lobbies and says this. To be answered with `reply`, if at all
     Asked(SocketAddr, Vec<u8>),
+}
+
+/// See `Link::recent_ping`. None: there are not enough of them yet.
+fn recent(mut pings: Vec<f64>) -> Option<(f64, f64)> {
+    if pings.len() < RECENT {
+        return None;
+    }
+    let newest = pings[RECENT - 1];
+    pings.sort_by(f64::total_cmp);
+    let middle = pings[RECENT / 2];
+    let mut off: Vec<f64> = pings.iter().map(|p| (p - middle).abs()).collect();
+    off.sort_by(f64::total_cmp);
+    // Not while they get shorter: that is a change, too.
+    Some((pings[RECENT - 2], if newest < middle { 0.0 } else { off[RECENT / 2] }))
 }
 
 struct Peer {
@@ -122,6 +138,8 @@ struct Peer {
     pinged: Instant,
     /// Milliseconds there and back, and how much that varies
     ping: Option<(f64, f64)>,
+    /// The last few by themselves, in milliseconds, the newest last
+    pings: VecDeque<f64>,
     /// What it was welcomed with, for when that was lost
     welcome: Vec<u8>,
 }
@@ -131,7 +149,7 @@ impl Peer {
         let now = Instant::now();
         Peer {
             addr, key, stream, read: Vec::new(), unsent: VecDeque::new(), broken: false, pieces: VecDeque::new(), first: 0, wanted: 0, early: BTreeMap::new(), whole: Vec::new(),
-            ack_due: false, heard: now, pinged: now.checked_sub(PING_EVERY).unwrap_or(now), ping: None, welcome: Vec::new(),
+            ack_due: false, heard: now, pinged: now.checked_sub(PING_EVERY).unwrap_or(now), ping: None, pings: VecDeque::new(), welcome: Vec::new(),
         }
     }
 }
@@ -310,6 +328,12 @@ impl Link {
     /// Milliseconds there and back, and how much that varies
     pub fn ping(&self, id: u8) -> Option<(f64, f64)> {
         self.peers.get(&id)?.ping
+    }
+
+    /// As `ping`, but only from the last few answers, so that it follows a change at once. A single late one does not count: it
+    /// is the second longest, and by how much half of them differ from the one in the middle.
+    pub fn recent_ping(&self, id: u8) -> Option<(f64, f64)> {
+        recent(self.peers.get(&id)?.pings.iter().copied().collect())
     }
 
     /// Bytes that this peer has not got yet
@@ -603,6 +627,10 @@ impl Link {
                 PONG => {
                     if let Some(sent) = r.u64() {
                         let ms = (start.elapsed().as_micros() as u64).saturating_sub(sent) as f64 / 1000.0;
+                        peer.pings.push_back(ms);
+                        if peer.pings.len() > RECENT {
+                            peer.pings.pop_front();
+                        }
                         let (mean, varies) = peer.ping.unwrap_or((ms, 0.0));
                         peer.ping = Some((mean + (ms - mean) / 8.0, varies + ((ms - mean).abs() - varies) / 4.0));
                     }
@@ -840,6 +868,15 @@ pub fn is_turn(m: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_pings() {
+        assert_eq!((recent(vec![20.0; 4]), recent(vec![20.0, 21.0, 300.0, 19.0, 20.0])), (None, Some((21.0, 1.0))));
+        // Two of them are a change, in both directions without taking it for something that varies.
+        assert_eq!((recent(vec![20.0, 20.0, 20.0, 90.0, 90.0]), recent(vec![90.0, 90.0, 20.0, 20.0, 20.0]), recent(vec![90.0, 20.0, 20.0, 20.0, 20.0])), (Some((90.0, 0.0)), Some((90.0, 0.0)), Some((20.0, 0.0))));
+        assert_eq!(recent(vec![160.0, 150.0, 90.0, 20.0, 20.0]), Some((150.0, 0.0)));
+        assert_eq!(recent(vec![20.0, 60.0, 40.0, 25.0, 55.0]), Some((55.0, 15.0)));
+    }
 
     fn pump(links: &mut [&mut Link], until: &mut dyn FnMut(usize, Incoming, &mut Link) -> bool) {
         let start = Instant::now();

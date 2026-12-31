@@ -2,7 +2,7 @@
 //! file (`Start`), whose name this process gets with `START`. The connection comes with it.
 use super::consoles::Consoles;
 use super::device::{Emulated, Radio};
-use super::rules::abilities;
+use super::rules::{abilities, delay_for, Auto, LOOKED};
 use super::link::{is_turn, Incoming, Link};
 use super::session::{Machine, Session, Tick, HOST, MOST_DELAY};
 use super::wire::{Event, Message, Pad, Reader};
@@ -55,6 +55,8 @@ pub struct Start {
     pub folder: Option<PathBuf>,
     pub rollback: u64,
     pub delay: u64,
+    /// The host finds the delay again and again during the game.
+    pub auto: bool,
     pub epoch: u32,
     /// See `Machine::settles`.
     pub settles: bool,
@@ -90,7 +92,7 @@ impl Start {
     pub fn json(&self) -> Value {
         let players: Vec<Value> = self.players.iter().map(|p| json!({ "id": p.id, "name": p.name, "colour": p.colour, "slots": p.slots })).collect();
         json!({
-            "me": self.me, "players": players, "packets": self.packets, "each": self.each, "time": self.time, "folder": self.folder.as_ref().map(|s| s.to_string_lossy()), "rollback": self.rollback, "delay": self.delay, "epoch": self.epoch, "settles": self.settles,
+            "me": self.me, "players": players, "packets": self.packets, "each": self.each, "time": self.time, "folder": self.folder.as_ref().map(|s| s.to_string_lossy()), "rollback": self.rollback, "delay": self.delay, "auto": self.auto, "epoch": self.epoch, "settles": self.settles,
             "options": self.options, "overrides": self.overrides.json(), "saves": self.saves.as_ref().map(|s| s.to_string_lossy()), "link": self.link, "system": self.system, "core": self.core,
             "bios": self.bios.as_ref().map(|s| s.to_string_lossy()), "hacks": self.hacks, "same": self.same, "sets_up": self.sets_up,
         })
@@ -101,7 +103,7 @@ impl Start {
         let player = |p: &Value| Some(Player { id: byte(&p["id"])?, name: p["name"].as_str()?.into(), colour: serde_json::from_value(p["colour"].clone()).ok()?, slots: p["slots"].as_u64()? });
         Some(Start {
             me: byte(&v["me"])?, players: v["players"].as_array()?.iter().map(player).collect::<Option<_>>()?, packets: v["packets"].as_bool()?, each: v["each"] == true, time: v["time"].as_i64().unwrap_or(0), folder: v["folder"].as_str().map(PathBuf::from), rollback: v["rollback"].as_u64()?,
-            delay: v["delay"].as_u64()?, epoch: v["epoch"].as_u64()? as u32, settles: v["settles"].as_bool()?, options: serde_json::from_value(v["options"].clone()).ok()?, overrides: Overrides::read(&v["overrides"])?,
+            delay: v["delay"].as_u64()?, auto: v["auto"] == true, epoch: v["epoch"].as_u64()? as u32, settles: v["settles"].as_bool()?, options: serde_json::from_value(v["options"].clone()).ok()?, overrides: Overrides::read(&v["overrides"])?,
             saves: v["saves"].as_str().map(PathBuf::from), link: v["link"].clone(), system: v["system"].as_str().unwrap_or_default().into(), core: v["core"].as_str().unwrap_or_default().into(),
             bios: v["bios"].as_str().map(PathBuf::from), hacks: serde_json::from_value(v["hacks"].clone()).ok()?, same: v["same"] == true, sets_up: v["sets_up"] == true,
         })
@@ -179,12 +181,21 @@ pub struct Tuning {
     /// So many are possible.
     pub most: u64,
     pub most_delay: u64,
-    /// Both, as the game began
-    pub usual: (u64, u64),
+    /// Is the delay found by itself? None: that is not possible here, or only the host knows.
+    pub auto: Option<bool>,
+    /// Both, as the game began. A delay of None is "Auto".
+    pub usual: (u64, Option<u64>),
     /// Each client has a console, so nothing is rolled back.
     pub each: bool,
     /// This device may change them.
     pub own: bool,
+}
+
+impl Tuning {
+    /// As it was chosen: None for "Auto"
+    pub fn chosen_delay(&self) -> Option<u64> {
+        (self.auto != Some(true)).then_some(self.delay)
+    }
 }
 
 /// What a frame came to
@@ -201,8 +212,11 @@ pub enum Frame {
 
 pub struct Playing {
     /// The rollback and the delay that it began with
-    first: (u64, u64),
+    first: (u64, Option<u64>),
     start: Start,
+    /// Only used by the host, while `Start::auto`
+    auto: Auto,
+    looked: Instant,
     consoles: Option<Consoles>,
     how: How,
     /// What there is to say to the user
@@ -302,7 +316,7 @@ impl Playing {
             How::Together { link, session: Box::new(session) }
         };
         Ok(Playing {
-            first: (start.rollback, start.delay), start, consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, leads: Vec::new(), drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
+            first: (start.rollback, Some(start.delay).filter(|_| !start.auto)), start, auto: Auto::default(), looked: Instant::now(), consoles, how, news: VecDeque::new(), said_paused: String::new(), since: None, said_so: false, paused: false, pausing: false, reset: false, leads: Vec::new(), drifts: 0, coming: Vec::new(), alone: false, ticked: Instant::now(), speed: Speed::new(Instant::now()), patient: false, going: None,
         })
     }
 
@@ -374,7 +388,7 @@ impl Playing {
         }
         let (rollback, delay) = session.pending().into_iter().filter_map(|e| if let Event::Tune(rollback, delay) = e { Some((rollback, delay)) } else { None }).last().unwrap_or(session.tuning());
         let most = if self.start.each { 0 } else { abilities(&self.start.core).most_rollback };
-        Some(Tuning { rollback, delay, most, most_delay: MOST_DELAY, usual: self.first, each: self.start.each, own: self.start.is_host() })
+        Some(Tuning { rollback, delay, most, most_delay: MOST_DELAY, auto: self.start.is_host().then_some(self.start.auto), usual: self.first, each: self.start.each, own: self.start.is_host() })
     }
 
     /// The delay, and how many frames were run again so far, if there is rollback. None: not in lockstep
@@ -384,9 +398,39 @@ impl Playing {
         (!self.alone).then_some((delay, (rollback > 0).then_some(session.again)))
     }
 
-    /// For everybody. Only the host may.
-    pub fn tune(&mut self, rollback: u64, delay: u64) {
+    /// For everybody. Only the host may. `delay`: None for "Auto"
+    pub fn tune(&mut self, rollback: u64, delay: Option<u64>) {
         let Some(now) = self.tuning().filter(|n| n.own) else { return };
+        self.start.auto = delay.is_none();
+        if rollback != now.rollback || self.start.auto != (now.auto == Some(true)) {
+            self.auto.forget();
+        }
+        let same = self.start.auto && rollback == now.rollback && now.auto == Some(true);
+        let delay = delay.or_else(|| self.suits(rollback).filter(|_| !same)).unwrap_or(now.delay);
+        self.say_tune(now, rollback, delay);
+    }
+
+    /// The delay that suits the connections as they are now
+    fn suits(&self, rollback: u64) -> Option<u64> {
+        let How::Together { link, .. } = &self.how else { return None };
+        let pings: Vec<(f64, f64)> = self.start.players.iter().filter_map(|p| link.recent_ping(p.id)).collect();
+        (!pings.is_empty()).then(|| delay_for(&pings, rollback))
+    }
+
+    /// Every now and then, while the delay is "Auto": does it still suit the connections?
+    fn look(&mut self) {
+        if !self.start.auto || !self.start.is_host() || self.alone || self.looked.elapsed() < LOOKED {
+            return;
+        }
+        self.looked = Instant::now();
+        let Some(now) = self.tuning() else { return };
+        if let Some(delay) = self.suits(now.rollback).and_then(|wanted| self.auto.look(wanted, now.delay)) {
+            eprintln!("rfe: netplay: delay {} instead of {}", delay, now.delay);
+            self.say_tune(now, now.rollback, delay);
+        }
+    }
+
+    fn say_tune(&mut self, now: Tuning, rollback: u64, delay: u64) {
         if let How::Together { session, .. } = &mut self.how {
             if (now.rollback, now.delay) != (rollback, delay) {
                 session.say(Event::Tune(rollback.min(now.most), delay.min(MOST_DELAY)));
@@ -408,6 +452,7 @@ impl Playing {
 
     fn together(&mut self, core: &Core, input: Input, reset: bool) -> Result<Frame, String> {
         self.exchange(core)?;
+        self.look();
         let How::Together { link, session } = &mut self.how else { return Ok(Frame::Waiting) };
         if reset {
             session.say(Event::Reset);
@@ -813,7 +858,7 @@ pub fn tuning() -> Option<Tuning> {
 }
 
 /// See `Playing::tune`. For the pause menu
-pub fn tune(rollback: u64, delay: u64) {
+pub fn tune(rollback: u64, delay: Option<u64>) {
     with_playing(|p| p.tune(rollback, delay));
 }
 
@@ -880,7 +925,7 @@ mod tests {
     #[test]
     fn a_start_is_read_as_it_was_written() {
         let players = vec![Player { id: 0, name: "Ä".into(), colour: [1, 2, 255], slots: 1 }, Player { id: 1, name: "b".into(), colour: [0; 3], slots: 1 << 63 }];
-        let start = Start { me: 1, players, rollback: 5, delay: 2, epoch: 7, settles: true, options: [("k".into(), "v".into())].into(), overrides: Overrides::of("melondsds", &[crate::overrides::Circumstance::PerClient]), saves: Some("/tmp/x".into()), link: json!({ "medium": "tcp" }), packets: false, each: true, time: 1_798_000_000, folder: Some("/tmp/y".into()), system: "nes".into(), core: "c".into(), bios: Some("/b".into()), hacks: Some(vec![("h".into(), "/h".into())]), same: true, sets_up: true };
+        let start = Start { me: 1, players, rollback: 5, delay: 2, auto: true, epoch: 7, settles: true, options: [("k".into(), "v".into())].into(), overrides: Overrides::of("melondsds", &[crate::overrides::Circumstance::PerClient]), saves: Some("/tmp/x".into()), link: json!({ "medium": "tcp" }), packets: false, each: true, time: 1_798_000_000, folder: Some("/tmp/y".into()), system: "nes".into(), core: "c".into(), bios: Some("/b".into()), hacks: Some(vec![("h".into(), "/h".into())]), same: true, sets_up: true };
         let read = Start::read(&serde_json::from_str(&start.json().to_string()).unwrap()).unwrap();
         assert_eq!(format!("{read:?}"), format!("{start:?}"));
         assert!(Start::read(&json!({ "me": 300 })).is_none());

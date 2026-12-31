@@ -830,7 +830,7 @@ impl Lobby {
         let players = self.members.iter().map(|m| Player { id: m.id, name: m.name.clone(), colour: m.colour, slots: 0 }).collect();
         let facts = self.all_facts();
         let start = Start {
-            me: HOST, players, packets: self.rules.packets, each: self.rules.runs_all(), time: super::clock::now(), rollback: if self.rules.packets || self.rules.runs_all() { 0 } else { self.rules.rollback }, delay, epoch: self.epoch, settles: can.settles, options: offer.options.clone(),
+            me: HOST, players, packets: self.rules.packets, each: self.rules.runs_all(), time: super::clock::now(), rollback: if self.rules.packets || self.rules.runs_all() { 0 } else { self.rules.rollback }, delay, auto: self.rules.delay.is_none(), epoch: self.epoch, settles: can.settles, options: offer.options.clone(),
             overrides: self.overrides(),
             core: offer.core.clone(), system: offer.system.clone(), same: facts.windows(2).all(|f| f[0].is_same(&f[1])), sets_up: true, ..Default::default()
         };

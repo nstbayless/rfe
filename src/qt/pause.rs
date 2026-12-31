@@ -4,6 +4,7 @@ use super::*;
 use super::achievements::{self, Ra, RaLine};
 use super::home_screen::{web_line, Web};
 use crate::dual::Arrangement;
+use crate::netplay::rules::next_delay;
 use crate::overrides::SHOW_FPS;
 use crate::achievements::Account;
 use crate::core::{state, CoreOption};
@@ -317,7 +318,7 @@ impl Qt {
                     let rollback = if now.each { t!("Only with one console") } else if !rolls { t!("Not supported by this core") } else if !now.own { host } else { t!("Hides delay by predicting input. Needs a fast device.") };
                     vec![
                         Line { fixed: !rolls || !now.own, resets: true, ..Line::new(t!("Rollback frames"), now.rollback.to_string(), rollback) },
-                        Line { fixed: !now.own, resets: true, ..Line::new(t!("Delay frames"), now.delay.to_string(), if now.own { t!("Input delay for all clients") } else { host }) },
+                        Line { fixed: !now.own, resets: true, ..Line::new(t!("Delay frames"), if now.auto == Some(true) { t!("Auto ({n})", n = now.delay) } else { now.delay.to_string() }, if now.own { t!("Input delay for all clients") } else { host }) },
                     ]
                 })
             }
@@ -492,7 +493,12 @@ impl Qt {
             }
             Place::Lockstep => {
                 if let Some(now) = game.tuning().filter(|n| n.own) {
-                    let (rollback, delay) = if line == 0 { (stepped(now.rollback, now.most, turn), now.delay) } else { (now.rollback, stepped(now.delay, now.most_delay, turn)) };
+                    let delay = now.chosen_delay();
+                    let (rollback, delay) = match now.auto {
+                        _ if line == 0 => (stepped(now.rollback, now.most, turn), delay),
+                        None => (now.rollback, Some(stepped(now.delay, now.most_delay, turn))),
+                        Some(_) => (now.rollback, next_delay(delay, now.most_delay, turn)),
+                    };
                     game.tune(rollback, delay);
                 }
                 Step::Show(Place::Lockstep, line)
@@ -544,7 +550,7 @@ impl Qt {
             }
             Place::Lockstep => {
                 if let Some(now) = game.tuning().filter(|n| n.own) {
-                    let (rollback, delay) = if line == 0 { (now.usual.0, now.delay) } else { (now.rollback, now.usual.1) };
+                    let (rollback, delay) = if line == 0 { (now.usual.0, now.chosen_delay()) } else { (now.rollback, now.usual.1) };
                     game.tune(rollback, delay);
                 }
             }

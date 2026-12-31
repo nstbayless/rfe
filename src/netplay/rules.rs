@@ -82,6 +82,46 @@ pub fn delay_for(pings: &[(f64, f64)], rollback: u64) -> u64 {
     frames.saturating_sub(rollback / 2).clamp(LEAST_DELAY, MOST_DELAY)
 }
 
+/// The next choice for the delay, None being "Auto", which comes before 0. `up`: None if it was chosen, which goes round
+pub fn next_delay(now: Option<u64>, most: u64, up: Option<bool>) -> Option<u64> {
+    match (now, up) {
+        (None, Some(false)) | (Some(0), Some(false)) => None,
+        (None, _) => Some(0),
+        (Some(now), Some(false)) => Some(now - 1),
+        (Some(now), None) if now >= most => None,
+        (Some(now), _) => Some((now + 1).min(most)),
+    }
+}
+
+/// How often the connections are looked at during a game whose delay is "Auto"
+pub const LOOKED: std::time::Duration = std::time::Duration::from_millis(500);
+/// It grows at once, and shrinks after so many looks that all ask for less, which is 10 seconds: too much of it is better than too little.
+const SHRINKS: usize = 20;
+
+/// Finds the delay again and again during a game.
+#[derive(Default)]
+pub struct Auto {
+    /// What `delay_for` said, the newest last
+    wanted: std::collections::VecDeque<u64>,
+}
+
+impl Auto {
+    /// `wanted`: what would suit the connections right now. The result is what the delay should be instead of `now`.
+    pub fn look(&mut self, wanted: u64, now: u64) -> Option<u64> {
+        self.wanted.push_back(wanted);
+        if self.wanted.len() > SHRINKS {
+            self.wanted.pop_front();
+        }
+        let most = *self.wanted.iter().max()?;
+        if wanted > now { Some(wanted) } else { Some(most).filter(|m| *m < now && self.wanted.len() == SHRINKS) }
+    }
+
+    /// Another rollback asks for another delay.
+    pub fn forget(&mut self) {
+        self.wanted.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +140,24 @@ mod tests {
         assert!(Rules::usual("nds", "melondsds", true).packets && !Rules::usual("nds", "melondsds", false).packets);
         let r = Rules { packets: true, each: true, rollback: 3, delay: Some(4) };
         assert_eq!((Rules::read(&r.json()), Rules::read(&json!({ "packets": false, "rollback": 31, "delay": null }))), (Some(r), None));
+    }
+
+    #[test]
+    fn auto() {
+        let run = |auto: &mut Auto, now: &mut u64, all: &[u64]| all.iter().filter_map(|w| auto.look(*w, *now).inspect(|d| *now = *d)).collect::<Vec<_>>();
+        let (mut auto, mut now) = (Auto::default(), 3);
+        assert_eq!(run(&mut auto, &mut now, &[3, 2, 3, 5, 5, 6, 6]), [5, 6]);
+        // Better: after a while, and not if it was needed in between
+        assert!(run(&mut auto, &mut now, &[[4; 15].as_slice(), &[6], &[4; 18]].concat()).is_empty());
+        assert_eq!(run(&mut auto, &mut now, &[4, 4, 4]), [4]);
+        assert!(run(&mut auto, &mut now, &[4, 3, 4, 3, 4, 3].repeat(9)).is_empty());
+    }
+
+    #[test]
+    fn choices() {
+        let go = |up| std::iter::successors(Some(Some(1)), |d| Some(next_delay(*d, 2, up))).take(5).collect::<Vec<_>>();
+        assert_eq!((go(None), go(Some(true)), go(Some(false))), (vec![Some(1), Some(2), None, Some(0), Some(1)], vec![Some(1), Some(2), Some(2), Some(2), Some(2)], vec![Some(1), Some(0), None, None, None]));
+        assert_eq!(next_delay(None, 2, Some(true)), Some(0));
     }
 
     #[test]

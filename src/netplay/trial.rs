@@ -30,8 +30,39 @@ fn devices() {
     assert_eq!(ok, [true, true]);
 }
 
+/// Between the two, for UDP: what goes through is as late as the file says at that time, in milliseconds. Its port
+fn relay(host: SocketAddr, file: String) -> SocketAddr {
+    use std::net::UdpSocket;
+    let [front, back] = [0, 1].map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+    [&front, &back].iter().for_each(|s| s.set_nonblocking(true).unwrap());
+    let at = front.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut client, mut late, mut looked) = (None, Duration::ZERO, None::<Instant>);
+        let mut under_way = std::collections::VecDeque::new();
+        let mut buf = [0u8; 1 << 16];
+        loop {
+            if looked.is_none_or(|l| l.elapsed() > Duration::from_millis(100)) {
+                late = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse().ok()).map_or(late, |ms: f64| Duration::from_secs_f64(ms / 1000.0));
+                looked = Some(Instant::now());
+            }
+            while let Ok((n, from)) = front.recv_from(&mut buf) {
+                client = Some(from);
+                under_way.push_back((Instant::now() + late, true, buf[..n].to_vec()));
+            }
+            while let Ok((n, _)) = back.recv_from(&mut buf) {
+                under_way.push_back((Instant::now() + late, false, buf[..n].to_vec()));
+            }
+            while let Some((_, to_host, data)) = under_way.pop_front_if(|m| m.0 <= Instant::now()) {
+                let _ = if to_host { back.send_to(&data, host) } else { front.send_to(&data, client.expect("it asked")) };
+            }
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    });
+    at
+}
+
 /// Two of rfe's own windows play. RFE_TRIAL_EXE is rfe, RFE_TRIAL_ROMS "a,b" the game for each, RFE_TRIAL_HOMES two folders
-/// for their XDG_CONFIG_HOME and so on, RFE_TRIAL_START what else there is in `Start`, as JSON.
+/// for their XDG_CONFIG_HOME and so on, RFE_TRIAL_LATE a file for `relay`, RFE_TRIAL_START what else there is in `Start`, as JSON.
 #[test]
 #[ignore = "needs a display, a core and a game"]
 fn windows() {
@@ -39,7 +70,8 @@ fn windows() {
     use std::os::unix::process::CommandExt;
     let tcp = var("TCP").is_some();
     let mut host = Link::host(tcp, 0).unwrap();
-    let mut client = Link::join(tcp, SocketAddr::new("127.0.0.1".parse().unwrap(), host.port().unwrap()), Vec::new()).unwrap();
+    let at = SocketAddr::new("127.0.0.1".parse().unwrap(), host.port().unwrap());
+    let mut client = Link::join(tcp, var("LATE").map_or(at, |file| relay(at, file)), Vec::new()).unwrap();
     let mut welcome = false;
     while !welcome {
         for incoming in host.receive() {

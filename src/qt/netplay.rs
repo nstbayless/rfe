@@ -10,7 +10,7 @@ use crate::netplay::find::{self, Finder};
 use crate::netplay::link::{Way, PORT};
 use crate::netplay::near::{self, Band};
 use crate::netplay::lobby::{Choice as Game, Launch, Lobby as Session, Stage};
-use crate::netplay::rules::{abilities, Rules};
+use crate::netplay::rules::{abilities, next_delay, Rules};
 use crate::stress::{frames, MOST_CONSOLES, MOST_FRAMES};
 use crate::netplay::session::{HOST, MOST_DELAY, MOST_ROLLBACK};
 use crate::netplay::{identity, versions};
@@ -860,13 +860,7 @@ impl Qt {
             Do::Consoles => session.set_rules(Rules { each: !rules.each, ..rules }),
             Do::Rollback => session.set_rollback(step(rules.rollback, most)),
             Do::Delay => {
-                let delay = match (rules.delay, up) {
-                    (Some(0), Some(false)) | (Some(MOST_DELAY), None) => None,
-                    (None, Some(false)) => None,
-                    (None, _) => Some(0),
-                    (Some(now), _) => Some(step(now, MOST_DELAY)),
-                };
-                session.set_rules(Rules { delay, ..rules });
+                session.set_rules(Rules { delay: next_delay(rules.delay, MOST_DELAY, up), ..rules });
             }
             Do::Proceed => {
                 if let Err(e) = session.start() {

@@ -253,7 +253,7 @@ impl Stress {
     }
 
     pub fn tuning(&self) -> Tuning {
-        Tuning { rollback: self.test.rollback, delay: self.test.delay, most: self.most, most_delay: MOST_FRAMES, usual: self.first, each: false, own: true }
+        Tuning { rollback: self.test.rollback, delay: self.test.delay, most: self.most, most_delay: MOST_FRAMES, auto: None, usual: (self.first.0, Some(self.first.1)), each: false, own: true }
     }
 
     /// The delay, and how many frames were run again for the last one, if there is rollback

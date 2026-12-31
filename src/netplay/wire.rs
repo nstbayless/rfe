@@ -218,6 +218,24 @@ impl Pad {
         (has < 32).then_some(pad)
     }
 
+    /// Both in one, of the same player: `later` came after this. Nothing that was pressed is lost, however short, and a mouse
+    /// goes as far as it did in both.
+    pub fn then(mut self, later: &Pad) -> Pad {
+        let (a, b) = (self.point, later.point);
+        self.point = Point::default();
+        let point = Point {
+            at: b.at.or(a.at), moved: (a.moved.0.saturating_add(b.moved.0), a.moved.1.saturating_add(b.moved.1)),
+            left: a.left || b.left, right: a.right || b.right,
+        };
+        Pad { point, ..self.with(later) }
+    }
+
+    /// Once more: what is held still is, but a mouse does not go on.
+    pub fn again(mut self) -> Pad {
+        self.point.moved = (0, 0);
+        self
+    }
+
     /// Several players may share a slot: every button that one of them holds, each stick and trigger as whoever moves it the
     /// furthest does, and one pointer. The result does not depend on anything but the order, which is that of the clients' numbers.
     pub fn with(mut self, other: &Pad) -> Pad {

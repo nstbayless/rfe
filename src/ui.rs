@@ -123,8 +123,8 @@ pub trait Game {
     fn tuning(&self) -> Option<Tuning>;
     /// What is not as in the settings now, and not to be saved
     fn overrides(&self) -> &crate::overrides::Overrides;
-    /// For everybody, until the game ends
-    fn tune(&mut self, rollback: u64, delay: u64);
+    /// For everybody, until the game ends. `delay`: None for "Auto"
+    fn tune(&mut self, rollback: u64, delay: Option<u64>);
     /// Lets the core say which options are visible.
     fn refresh_options(&mut self);
     /// None: RetroAchievements are off, or there is no account.
