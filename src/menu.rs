@@ -784,8 +784,9 @@ fn markup(p: &Page, scale: Option<f32>) -> String {
             out += r#"<div class="mako-window"><div id="log">-</div></div>"#;
         }
         let not_now = p.not_now.map(|why| format!(r#"<span class="not-now">{}</span>"#, escape(why))).unwrap_or_default();
-        let now = p.now.map_or(not_now, |what| badge(&["accept"], what));
-        out += &format!("<footer>{now}{alt}{}</footer>", way_back(p, back));
+        let now = p.now.map_or_else(String::new, |what| badge(&["accept"], what));
+        // Why there is no such button is said after the others.
+        out += &format!("<footer>{now}{alt}{}{}</footer>", way_back(p, back), if p.now.is_none() { &not_now } else { "" });
         if let Some(cover) = beside {
             out += &format!(r#"</div><div class="right"><div class="mako-window"><img id="aside" class="cover" src="{}"></div></div></div>"#, picture_address(cover));
         }

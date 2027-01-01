@@ -7461,8 +7461,8 @@ msgstr "Delay: {frames}"
 
 #: src/tree.rs
 #, fuzzy
-msgid "Misc"
-msgstr "Misc"
+msgid "By Console"
+msgstr "By Console"
 
 #: src/warm.rs
 #, fuzzy

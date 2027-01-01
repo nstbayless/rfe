@@ -1,4 +1,4 @@
-//! How the main screen sorts the games: by series and licence, and what is left by console.
+//! How the main screen sorts the games: by series and licence, and all of them by console.
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
@@ -50,7 +50,8 @@ pub enum Kind {
     Series,
     Subseries,
     License,
-    Misc,
+    /// Of all consoles, with every game
+    Consoles,
     Console,
     Publisher,
     /// Games that were searched for; the tree itself has none.
@@ -222,22 +223,19 @@ pub fn build(games: &[Tags]) -> Node {
     if games.len() <= FEW {
         return root(level(Vec::new(), &all, games));
     }
-    let (in_series, no_series) = groups(&all, 2, |i| games[i].series.iter().map(String::as_str).collect());
+    let (in_series, _) = groups(&all, 2, |i| games[i].series.iter().map(String::as_str).collect());
     // Those of a series count here as well: all of Disney's games are under Disney.
-    let (licensed, no_license) = groups(&all, 2, |i| games[i].licenses.iter().map(String::as_str).collect());
-    let left: Vec<usize> = no_series.into_iter().filter(|i| no_license.contains(i)).collect();
-    // One list of both, by name. Only what is in neither comes after them.
+    let (licensed, _) = groups(&all, 2, |i| games[i].licenses.iter().map(String::as_str).collect());
+    // One list of both, by name. The consoles come after them.
     let licensed = licensed.into_iter().map(|(name, members)| Node::category(Kind::License, name, level(Vec::new(), &members, games)));
     let mut top = sorted(in_series.into_iter().map(|(name, members)| series(name, &members, games)).chain(licensed).collect());
-    if !left.is_empty() {
-        let (consoles, _) = groups(&left, 1, |i| vec![games[i].console.as_str()]);
-        // One with a single game comes to nothing but that game, which then goes after the others.
-        let (one, mut more): (Vec<_>, Vec<_>) = consoles.into_iter().partition(|c| c.1.len() == 1);
-        more.sort_by(|a, b| games[a.1[0]].launch.cmp(&games[b.1[0]].launch).then_with(|| order(a.0, b.0)));
-        let consoles = more.into_iter().map(|(name, members)| console(name, &members, games)).collect();
-        let single: Vec<usize> = one.into_iter().map(|c| c.1[0]).collect();
-        top.push(Node::category(Kind::Misc, t!("Misc"), level(consoles, &single, games)));
-    }
+    let (consoles, _) = groups(&all, 1, |i| vec![games[i].console.as_str()]);
+    // One with a single game comes to nothing but that game, which then goes after the others.
+    let (one, mut more): (Vec<_>, Vec<_>) = consoles.into_iter().partition(|c| c.1.len() == 1);
+    more.sort_by(|a, b| games[a.1[0]].launch.cmp(&games[b.1[0]].launch).then_with(|| order(a.0, b.0)));
+    let consoles = more.into_iter().map(|(name, members)| console(name, &members, games)).collect();
+    let single: Vec<usize> = one.into_iter().map(|c| c.1[0]).collect();
+    top.push(Node::category(Kind::Consoles, t!("By Console"), level(consoles, &single, games)));
     let mut tree = root(top).plain();
     // Nothing to choose between
     while tree.children.len() == 1 && !tree.children[0].children.is_empty() {
@@ -439,7 +437,8 @@ pub mod tests {
         let mut games: Vec<_> = (1..=8).map(|i| of(&format!("Mario {i}"), &["Mario"], &[], &[])).collect();
         assert!(build(&games).children.iter().all(|n| matches!(n.kind, Kind::Game(_))));
         games.push(game("Tetris", "NES"));
-        assert_eq!(names(&build(&games).children), ["Mario", "Tetris"]); // Misc would have one entry
+        assert_eq!(names(&build(&games).children), ["Mario", "By Console"]);
+        assert_eq!(names(&child(&build(&games), "By Console").children), ["SNES", "Tetris"]);
         assert!(build(&[]).children.is_empty());
     }
 
@@ -458,17 +457,18 @@ pub mod tests {
         games.extend((1..=6).map(|i| Tags { publisher: Some("Konami".into()), ..game(&format!("Game {i}"), "SNES") }));
         games.push(game("Zoop", "SNES"));
         let tree = build(&games);
-        assert_eq!(names(&tree.children), ["Disney", "Mario", "Misc"]);
+        assert_eq!(names(&tree.children), ["Disney", "Mario", "By Console"]);
         assert_eq!(names(&child(&tree, "Mario").children), ["Paper Mario", "Mario Kart", "Super Mario World"]);
         assert_eq!(names(&child(child(&tree, "Mario"), "Paper Mario").children), ["Paper Mario", "Paper Mario 2"]);
         assert_eq!(names(&child(&tree, "Disney").children), ["Aladdin", "The Lion King"]);
-        let misc = child(&tree, "Misc");
-        assert_eq!(names(&misc.children), ["SNES", "Gradius"]);
-        assert_eq!(names(&child(misc, "SNES").children), ["Konami", "Batman", "Zoop"]);
-        assert_eq!(child(misc, "SNES").games().len(), 8);
+        // Every game, also those of a series
+        let consoles = child(&tree, "By Console");
+        assert_eq!(names(&consoles.children), ["SNES", "Gradius"]);
+        assert_eq!(names(&child(consoles, "SNES").children), ["Konami", "Aladdin", "Batman", "The Lion King", "Mario Kart", "Paper Mario", "Paper Mario 2", "Super Mario World", "Zoop"]);
+        assert_eq!((child(consoles, "SNES").games().len(), consoles.games().len()), (14, 15));
         // Four of a publisher's are not enough.
         games.drain(9..11);
-        assert_eq!(child(child(&build(&games), "Misc"), "SNES").children.len(), 6);
+        assert_eq!(child(child(&build(&games), "By Console"), "SNES").children.len(), 12);
     }
 
     #[test]
@@ -479,7 +479,7 @@ pub mod tests {
         // The one subseries stands for the whole series.
         let mut games: Vec<_> = (1..=5).map(|i| of(&format!("X{i}"), &["Mega Man"], &[("Mega Man", "Mega Man X")], &[])).collect();
         games.extend((1..=5).map(|i| game(&format!("G{i}"), "NES")));
-        assert_eq!(names(&build(&games).children), ["Mega Man X", "NES"]);
+        assert_eq!(names(&build(&games).children), ["Mega Man X", "By Console"]);
     }
 
     #[test]

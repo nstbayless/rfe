@@ -443,7 +443,7 @@ pub struct Home {
     /// The buttons for the box, for search, and with a keyboard for each of its entries
     keys: Keys,
     /// The entry that the cursor is on, while it is in the box
-    boxed: Option<usize>,
+    boxed: Option<Corner>,
     /// `Corner::Leave` is in it.
     pub leaves: bool,
     /// Where the box is: left, top, width, height
@@ -812,13 +812,12 @@ impl Home {
         }
     }
 
-    /// What is selected. Consoles and publishers say little without what they are in: "Misc NES (Hudson)"
+    /// What is selected. Publishers say little without their console: "NES (Hudson)"
     fn heading(&self) -> String {
         let below = self.levels.last().and_then(|l| self.items[l.item].children.get(l.selected)).copied();
         self.levels.iter().skip(1).map(|l| l.item).chain(below).fold(String::new(), |before, item| {
             let Item { kind, name, .. } = &self.items[item];
             match kind {
-                Kind::Console if !before.is_empty() => format!("{before} {name}"),
                 Kind::Publisher if !before.is_empty() => format!("{before} ({name})"),
                 _ => name.clone(),
             }
@@ -910,9 +909,9 @@ impl Home {
     }
 
     /// While the cursor is in the box at the top right
-    fn act_in_corner(&mut self, action: Action, at: usize) -> Outcome {
+    fn act_in_corner(&mut self, action: Action, at: Corner) -> Outcome {
         let all = self.in_corner();
-        let at = at.min(all.len() - 1);
+        let at = all.iter().position(|c| *c == at).unwrap_or(0);
         let to = match action {
             Action::Up => at.saturating_sub(1),
             Action::Down if at + 1 < all.len() => at + 1,
@@ -927,16 +926,18 @@ impl Home {
             }
             _ => at,
         };
-        self.boxed = Some(to);
+        self.boxed = Some(all[to]);
         self.stale |= to != at;
         if to == at { Outcome::Nothing } else { Outcome::Moved }
     }
 
-    fn corner_at(&self, x: i32, y: i32) -> Option<usize> {
+    fn corner_at(&self, x: i32, y: i32) -> Option<Corner> {
         let (left, top, width, height) = self.corner;
         let (x, y) = (x as f64 - left, y as f64 - top);
         let unit = menu::unit(self.size);
-        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| ((y / unit / menu::closer(self.size) - ENTRIES_AROUND) / ENTRY.1).max(0.0) as usize)
+        let at = ((y / unit / menu::closer(self.size) - ENTRIES_AROUND) / ENTRY.1).max(0.0) as usize;
+        let all = self.in_corner();
+        ((0.0..width).contains(&x) && (0.0..height).contains(&y)).then(|| all[at.min(all.len() - 1)])
     }
 
     fn act(&mut self, action: Action) -> Outcome {
@@ -963,7 +964,7 @@ impl Home {
                     return self.act_in_corner(action, at);
                 }
                 if action == Action::Alt {
-                    (self.boxed, self.stale) = (Some(0), true);
+                    (self.boxed, self.stale) = (Some(Corner::Settings), true);
                     return Outcome::Moved;
                 }
             }
@@ -1491,17 +1492,21 @@ impl Home {
             fading |= self.put(Key::Update, left, (inset + 0.03 + self.fold * (box_size.1 + CORNER_GAP)) * height, self.fold);
         }
         let keys = &self.keys;
-        let entries: String = boxed.iter().enumerate().map(|(i, what)| {
+        let entries: String = boxed.iter().map(|what| {
             let (name, key) = match what {
                 Corner::Search => (t!("Search"), keys.search.as_ref().filter(|_| self.entries.len() >= SEARCHABLE.1)),
                 Corner::Settings => (t!("Settings"), keys.settings.as_ref()),
                 Corner::Netplay => (self.netplay.0.unwrap_or(t!("Netplay")), keys.netplay.as_ref()),
                 Corner::Leave => (t!("Exit Big Picture"), None),
             };
-            let class = if self.boxed.map(|b| b.min(boxed.len() - 1)) == Some(i) { "entry here" } else { "entry" };
+            let class = if self.boxed == Some(*what) { "entry here" } else { "entry" };
             format!(r#"<div class="{class}">{name}{}</div>"#, key.map(menu::glyph).unwrap_or_default())
         }).collect();
-        let before = keys.enter.as_ref().map(|g| format!(r#"<div class="enter">{}</div>"#, menu::glyph(g))).unwrap_or_default();
+        // The button is beside the entry that it leads to.
+        let before = keys.enter.as_ref().map(|g| {
+            let rows: String = boxed.iter().map(|what| format!("<div>{}</div>", if *what == Corner::Settings { menu::glyph(g) } else { String::new() })).collect();
+            format!(r#"<div class="enter">{rows}</div>"#)
+        }).unwrap_or_default();
         self.corner = ((wide - box_size.0 - 0.03) * height, (inset + 0.03) * height, box_size.0 * height, box_size.1 * height);
         self.ask_for_words(Key::Corner, format!(r#"<div class="corner-box mako-window">{before}<div class="entries">{entries}</div></div>"#), box_size);
         fading |= self.put(Key::Corner, self.corner.0, self.corner.1, 1.0);
@@ -1597,7 +1602,7 @@ mod tests {
         Boxes::new(&dirs(), false)
     }
 
-    /// Mario (3 games), then Misc with NES (4) and SNES (4)
+    /// Mario (3 games), then By Console with NES (those and 4) and SNES (4)
     fn entries() -> Vec<Entry> {
         let entry = |title: String, console: &str, series: &[&str]| {
             let tags = Tags { series: series.iter().map(|s| s.to_string()).collect(), ..game(&title, console) };
@@ -1648,7 +1653,7 @@ mod tests {
         [Right, PageDown, PageDown, Right, PageUp].into_iter().for_each(|a| drop(h.handle(a)));
         assert_eq!(selected(&h), 4);
         // Games are in the order of their dates.
-        [PageDown, PageDown, Accept].into_iter().for_each(|a| drop(h.handle(a)));
+        [PageDown, PageDown, Accept, Accept].into_iter().for_each(|a| drop(h.handle(a)));
         let there: Vec<usize> = (0..4).map(|_| { h.handle(PageDown); selected(&h) }).collect();
         assert_eq!(there, [10, 20, 24, 24]);
     }
@@ -1689,11 +1694,11 @@ mod tests {
         assert_eq!(again.handle(Accept), Outcome::Chosen);
         assert_eq!((again.handle(Back), again.handle(Accept), again.handle(Accept)), (Outcome::Closed, Outcome::Opened, Outcome::Chosen));
         assert_eq!((h.handle(Action::Erase), h.handle(Action::Type('c'))), (Outcome::Corner(Corner::Search), Outcome::Corner(Corner::Settings)));
-        // The box: search is its first entry
+        // The box: search is its first entry, but Alt leads to the settings
         let depth = h.levels.len();
-        assert_eq!((h.handle(Action::Alt), h.handle(Accept)), (Outcome::Moved, Outcome::Corner(Corner::Search)));
-        assert_eq!((h.handle(Action::Alt), h.handle(Down), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Netplay)));
-        assert_eq!((h.handle(Action::Alt), h.handle(Action::Up), h.handle(Right), h.boxed), (Outcome::Moved, Outcome::Nothing, Outcome::Nothing, Some(0)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Action::Up), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Search)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Netplay)));
+        assert_eq!((h.handle(Action::Alt), h.handle(Action::Up), h.handle(Action::Up), h.handle(Right), h.boxed), (Outcome::Moved, Outcome::Moved, Outcome::Nothing, Outcome::Nothing, Some(Corner::Search)));
         // What moved is also drawn.
         h.stale = false;
         assert_eq!((h.handle(Down), h.stale, h.handle(Action::Up)), (Outcome::Moved, true, Outcome::Moved));
@@ -1712,7 +1717,7 @@ mod tests {
         assert_eq!((h.handle(Action::Alt), h.handle(Down), h.handle(Down), h.handle(Accept)), (Outcome::Moved, Outcome::Moved, Outcome::Moved, Outcome::Corner(Corner::Leave)));
         h.leaves = false;
         // Only Alt leads to the box.
-        assert_eq!((h.handle(Action::Alt), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(0), Outcome::Moved, Outcome::Closed, None));
+        assert_eq!((h.handle(Action::Alt), h.boxed, h.handle(Down), h.handle(Down), h.boxed), (Outcome::Moved, Some(Corner::Settings), Outcome::Moved, Outcome::Closed, None));
     }
 
     #[test]
@@ -1720,9 +1725,9 @@ mod tests {
         use Action::{Accept, Back, Down, Right};
         let at = |h: &Home| h.selected().map(|e| e.path.display().to_string()).unwrap_or_default();
         let mut h = home();
-        // Mario 2, then NES in Misc: N3
+        // Mario 2, then NES in By Console: its third, Mario 3
         [Down, Right, Back, Right, Down, Down, Right, Right].into_iter().for_each(|a| { h.handle(a); });
-        assert_eq!(at(&h), "/games/N3");
+        assert_eq!(at(&h), "/games/Mario 3");
         [Back, Right, Down].into_iter().for_each(|a| { h.handle(a); });
         assert_eq!(at(&h), "/games/S1");
         // Not only until the rows are gone. (Without games it is as at the start; each `Home` has threads.)
@@ -1734,11 +1739,11 @@ mod tests {
         };
         restart(&mut h, entries());
         assert_eq!(at(&h), "/games/Mario 2");
-        // SNES was open last in Misc.
+        // SNES was open last in By Console.
         [Back, Right, Down, Down].into_iter().for_each(|a| { h.handle(a); });
         assert_eq!(at(&h), "/games/S1");
         [Back, Action::Left, Down].into_iter().for_each(|a| { h.handle(a); });
-        assert_eq!(at(&h), "/games/N3");
+        assert_eq!(at(&h), "/games/Mario 3");
         // By path: another place in the row does not matter, another file of the game takes over, and
         // one that is missing for a while is not forgotten.
         let mut more = entries();
@@ -1749,7 +1754,7 @@ mod tests {
         restart(&mut h, more.clone());
         assert_eq!(at(&h), "/games/Mario 2 (Japan)");
         [Back, Right, Down, Down].into_iter().for_each(|a| { h.handle(a); });
-        assert_eq!(at(&h), "/games/N3");
+        assert_eq!(at(&h), "/games/Mario 3");
         restart(&mut h, more.iter().filter(|e| e.path != japan).cloned().collect());
         assert_eq!(at(&h), "/games/Mario 1");
         restart(&mut h, more);
@@ -1995,17 +2000,17 @@ mod tests {
         assert_eq!(h.heading(), "Mario 1");
         h.handle(Action::Back);
         h.handle(Action::Right);
-        assert_eq!(h.heading(), "Misc");
+        assert_eq!(h.heading(), "By Console");
         h.handle(Action::Accept);
-        assert_eq!(h.heading(), "Misc NES");
+        assert_eq!(h.heading(), "NES");
         h.handle(Action::Accept);
-        assert_eq!(h.heading(), "N1");
+        assert_eq!(h.heading(), "Mario 1");
         // Publishers are in a console
         let publisher = h.items.len();
         h.items.push(Item { kind: Kind::Publisher, name: "Hudson".into(), id: "x".into(), children: Vec::new(), games: Vec::new() });
         let nes = h.levels.last().unwrap().item;
         h.items[nes].children = vec![publisher];
-        assert_eq!(h.heading(), "Misc NES (Hudson)");
+        assert_eq!(h.heading(), "NES (Hudson)");
     }
 
     #[test]
@@ -2020,7 +2025,7 @@ mod tests {
         for a in [Action::Back, Action::Right, Action::Accept] {
             h.handle(a);
         }
-        assert_eq!(h.scheme(), BLUE, "Misc");
+        assert_eq!(h.scheme(), BLUE, "By Console");
     }
 
     #[test]

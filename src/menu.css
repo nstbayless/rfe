@@ -131,7 +131,8 @@ main .mako-list-item .value.turns { white-space: nowrap; }
 .corner { display: flex; justify-content: flex-end; gap: 12px; font-size: 22px; white-space: nowrap; }
 .corner .mako-window { padding: 5px 16px; }
 .corner-box { box-sizing: border-box; display: flex; align-items: center; height: 100vh; padding: 0 8px; font-size: 21px; line-height: 1.2; white-space: nowrap; color: #fff; }
-.corner-box .enter { width: 44px; text-align: center; }
+.corner-box .enter { width: 44px; }
+.corner-box .enter div { display: flex; justify-content: center; align-items: center; height: 41.6px; }
 .corner-box .entries { flex: 1; }
 .corner-box .entry { box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; height: 41.6px; padding: 0 12px; border-radius: 7px; }
 .corner-box .here { background: rgba(255, 255, 255, .28); }
