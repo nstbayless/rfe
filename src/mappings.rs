@@ -855,12 +855,12 @@ mod tests {
         assert_eq!(on("megadrive", SwitchPro, &m[0], &["A", "B", "X", "Y", "C", "Z"]), ["A", "B", "X", "Y", "L", "R"]);
         for kind in [Standard, Xbox, Xbox360, XboxOne, Steam2, Dreamcast] {
             let m = all("megadrive", kind);
-            assert_eq!(names(&m), ["standard", "nominal"], "{kind:?}");
+            assert_eq!(names(&m), ["nominal", "alternate"], "{kind:?}");
             let shoulders = if kind == Dreamcast { ["L", "R"] } else { [Button::LeftShoulder, Button::RightShoulder].map(|b| Source::Button(b).label(kind.into())) };
             assert_eq!(on("megadrive", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "Y", "X", shoulders[0], shoulders[1]], "{kind:?}");
             let m = all("saturn", kind);
             assert_eq!(on("saturn", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "Y", "X", shoulders[0], shoulders[1]], "{kind:?}");
-            assert_eq!(names(&m)[..2], ["standard", "nominal"], "{kind:?}");
+            assert_eq!(names(&m), ["nominal", "alternate"], "{kind:?}");
         }
         // Nintendo's: also as on an Xbox gamepad
         for kind in [SwitchPro, WiiUPro, Snes, JoyConPair] {

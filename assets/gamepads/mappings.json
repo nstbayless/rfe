@@ -13,17 +13,20 @@
         ],
         "wiisideways": [{ "name": "standard", "buttons": { "1": "right", "2": "bottom", "A": "left", "B": "top" } }],
         "megadrive, segacd, 32x": [
-          { "name": "standard", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
+          { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
+          { "name": "alternate", "for": "xbox", "rest": "nominal", "buttons": {} },
           { "name": "standard", "for": "nintendo", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left", "X": ["L1", "L2"], "Y": "top", "Z": ["R1", "R2"] } },
           "nominal"
         ],
         "megadrive3": [
-          { "name": "standard", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top" } },
+          { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top" } },
+          { "name": "alternate", "for": "xbox", "rest": "nominal", "buttons": {} },
           "nominal",
           { "name": "standard", "for": "nintendo", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left" } }
         ],
         "saturn": [
-          { "name": "standard", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
+          { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
+          { "name": "alternate", "for": "xbox", "rest": "nominal", "buttons": {} },
           "automatic"
         ]
       }
@@ -236,8 +239,8 @@
         "psx, ps2": [{ "name": "standard", "buttons": { "L1": "L", "R1": "R" } }, "transposed"],
         "3ds": [{ "name": "nominal", "buttons": { "A": "A", "B": "B", "X": "X", "Y": "Y", "L": "L", "R": "R" } }],
         "saturn": [
-          { "name": "standard", "buttons": { "A": "A", "B": "B", "C": "Y", "X": "X", "Y": "L", "Z": "R" } },
-          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "R", "X": "X", "Y": "Y", "Z": "L" } }
+          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "Y", "X": "X", "Y": "L", "Z": "R" } },
+          { "name": "alternate", "buttons": { "A": "A", "B": "B", "C": "R", "X": "X", "Y": "Y", "Z": "L" } }
         ]
       }
     },
