@@ -260,7 +260,8 @@ fn draw(artist: &mut menu::Artist, key: Key, what: What) -> Vec<(Key, Sprite)> {
             vec![(key, window)]
         }
         (What::Lock { opens, side }, key) => {
-            let mut window = artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 50.0);
+            let class = if opens { "available" } else { "missing" };
+            let mut window = artist.draw(&format!(r#"<div class="mako-window tile bios {class}"></div>"#), (side, side), side as f32 / 50.0);
             artwork::lock(&mut window, opens);
             vec![(key, window)]
         }

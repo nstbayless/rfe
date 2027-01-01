@@ -448,15 +448,10 @@ pub fn cross(on: &mut Sprite) {
     stamp(on, shape(include_str!("../assets/home/icons/close.svg"), on.size, 0.66));
 }
 
-/// For an encrypted game: a green key if it `opens`, else a red padlock
+/// For an encrypted game: a key if it `opens`, else a padlock
 pub fn lock(on: &mut Sprite, opens: bool) {
-    let (icon, colour) = if opens { (include_str!("../assets/home/icons/vpn_key.svg"), [80, 220, 110]) } else { (include_str!("../assets/home/icons/lock.svg"), [255, 64, 64]) };
-    let mut mask = shape(icon, on.size, 0.7);
-    // White, times its alpha
-    for p in mask.chunks_exact_mut(4) {
-        (0..3).for_each(|i| p[i] = (p[i] as u32 * colour[i] / 255) as u8);
-    }
-    stamp(on, mask);
+    let icon = if opens { include_str!("../assets/home/icons/vpn_key.svg") } else { include_str!("../assets/home/icons/lock.svg") };
+    stamp(on, shape(icon, on.size, 0.7));
 }
 
 fn stamp(on: &mut Sprite, mask: Vec<u8>) {
