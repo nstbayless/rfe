@@ -14,6 +14,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 const UNIT: u64 = 0x200;
@@ -454,8 +455,20 @@ pub fn begin(dirs: &Dirs, core: &str, content: &mut Content) -> Result<(), Strin
     Ok(())
 }
 
+/// The next game may be one. It is only known for sure when its core is there, but the core asks for libretro's file system
+/// as soon as it is.
+static EXPECTED: AtomicBool = AtomicBool::new(false);
+
+/// Before the core itself is loaded
+pub fn expect(system: &str, rom: &Path) {
+    let source = FileSrc(rom.into());
+    let is_archive = || ["zip", "7z"].contains(&gamechecker::readers::ext_of(&rom.to_string_lossy()).as_str());
+    EXPECTED.store(system == "3ds" && (is_archive() || Cia::of(&source).is_some() || crate::cartridge::is_encrypted(&source)), Relaxed);
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub fn is_active() -> bool {
-    now().is_some()
+    EXPECTED.load(Relaxed) || now().is_some()
 }
 
 pub fn find(path: &Path) -> Option<Arc<Unlocked>> {
@@ -706,6 +719,19 @@ pub mod tests {
         }
         c.extend(game);
         (c, plain)
+    }
+
+    #[test]
+    fn is_expected() {
+        let path = std::env::temp_dir().join(format!("rfe-unlock-expected-{}", std::process::id()));
+        let of = |system: &str, data: &[u8]| {
+            std::fs::write(&path, data).unwrap();
+            expect(system, &path);
+            EXPECTED.load(Relaxed)
+        };
+        let (locked, plain) = part(0);
+        assert_eq!([of("3ds", &cia(0).0), of("3ds", &locked), of("3ds", &plain), of("nds", &locked)], [true, true, false, false]);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

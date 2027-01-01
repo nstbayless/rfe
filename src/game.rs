@@ -296,6 +296,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
     };
     options.extend(overrides.values());
     let each = netplay.as_ref().filter(|n| n.each).and_then(|n| n.folder.clone());
+    crate::unlock::expect(system, rom);
     let mut core = match (&netplay, &each) {
         (Some(n), Some(folder)) => {
             crate::netplay::clock::begin(n.time);
