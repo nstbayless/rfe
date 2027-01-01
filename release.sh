@@ -1,21 +1,26 @@
 #!/bin/bash
 # Makes a release: the Android app, and the program for a PC with Linux. The rfe that people have then finds it.
-# Usage: ./release.sh [--publish] VERSION NOTES
+# Usage: ./release.sh [--publish | --alpha] VERSION NOTES
 #   VERSION    such as 0.2.0; written to Cargo.toml and committed if it is another one there
 #   NOTES      a file that says what is new, as plain text: the users see it
 #   --publish  also push, and put it on GitHub, for everybody. Needs `gh auth login`. Without it
 #              everything is only made, in target/release-VERSION
+#   --alpha    the same, but only for who follows the stream alpha
+# rfe reads version.json: the one in the branch `stable`, or for alpha the one in `main`. It is pushed last.
 # The keys are in ~/pastel/keys, or $RFE_KEYS: see android/README.md.
 set -euo pipefail
 cd "$(dirname "$0")"
-repo=nstbayless/rfe-releases
+repo=nstbayless/rfe
 keys="${RFE_KEYS:-$HOME/pastel/keys}"
 export RFE_KEYS="$keys"
 die() { echo "release.sh: $1" >&2; exit 1; }
 
 publish=
-[ "${1:-}" = --publish ] && { publish=1; shift; }
-[ $# = 2 ] || die "usage: ./release.sh [--publish] VERSION NOTES"
+case "${1:-}" in
+    --publish) publish=stable; shift ;;
+    --alpha) publish=alpha; shift ;;
+esac
+[ $# = 2 ] || die "usage: ./release.sh [--publish | --alpha] VERSION NOTES"
 version=$1 notes=$2
 [[ $version =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || die "$version is no version such as 0.2.0"
 [ -s "$notes" ] || die "$notes is not there or empty"
@@ -47,18 +52,26 @@ rm -rf "$out"
 mkdir -p "$out"
 cp android/out/rfe.apk "$out/rfe-$version.apk"
 strip -o "$out/rfe-$version-linux-x86_64" target/release/rfe
-python3 - "$out" "$version" "$notes" "$keys/rfe-update.pem" <<'END'
-import hashlib, json, subprocess, sys
-out, version, notes, key = sys.argv[1:]
-def file(name):
+python3 - "$out" "$version" "$notes" "$keys/rfe-update.pem" "$repo" <<'END'
+import datetime, hashlib, json, subprocess, sys
+out, version, notes, key, repo = sys.argv[1:]
+files = {"linux-x86": f"rfe-{version}-linux-x86_64", "apk-arm64": f"rfe-{version}.apk"}
+def about(name):
     data = open(f"{out}/{name}", "rb").read()
-    return {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-signed = json.dumps({
-    "version": version, "notes": open(notes, encoding="utf-8").read().strip(),
-    "files": {"android": file(f"rfe-{version}.apk"), "linux-x86_64": file(f"rfe-{version}-linux-x86_64")},
-}, ensure_ascii=False)
-signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=signed.encode(), stdout=subprocess.PIPE, check=True).stdout
-json.dump({"signed": signed, "signature": signature.hex()}, open(f"{out}/update.json", "w", encoding="utf-8"), ensure_ascii=False)
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+says = {
+    "version": version,
+    "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    "streams": {stream: [f"https://raw.githubusercontent.com/{repo}/{branch}/version.json"] for stream, branch in [("stable", "stable"), ("alpha", "main")]},
+    "release": {platform: f"https://github.com/{repo}/releases/download/v{version}/{name}" for platform, name in files.items()},
+    "files": {platform: about(name) for platform, name in files.items()},
+    "notes": open(notes, encoding="utf-8").read().strip(),
+}
+# As src/releases.rs writes it
+signed = json.dumps(says, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+says["signature"] = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=signed.encode(), stdout=subprocess.PIPE, check=True).stdout.hex()
+with open(f"{out}/version.json", "w", encoding="utf-8") as f:
+    f.write(json.dumps(says, ensure_ascii=False, indent=2) + "\n")
 END
 # As rfe itself would
 RFE_RELEASE="$PWD/$out" cargo test --quiet real_release -- --ignored
@@ -71,5 +84,12 @@ git push --quiet origin main
 # It may be there from an attempt that failed below.
 [ "$(git rev-parse -q --verify "v$version")" = "$(git rev-parse HEAD)" ] || git tag "v$version"
 git push --quiet origin "v$version"
-# They are only seen once all files are there.
-gh release create "v$version" --repo $repo --title "ReallyFriendlyEmulator $version" --notes-file "$notes" --latest "$out/rfe-$version.apk" "$out/rfe-$version-linux-x86_64" "$out/update.json"
+kind=--latest
+[ $publish = alpha ] && kind=--prerelease
+gh release create "v$version" --repo $repo --title "ReallyFriendlyEmulator $version" --notes-file "$notes" $kind "$out/rfe-$version.apk" "$out/rfe-$version-linux-x86_64"
+# Only now does any rfe hear of it.
+cp "$out/version.json" version.json
+git add version.json
+git commit --quiet -m "version.json: $version" version.json
+git push --quiet origin main
+[ $publish = alpha ] || git push --quiet origin main:stable

@@ -1,6 +1,6 @@
-//! Newer versions of rfe itself: release.sh puts them on GitHub, with a file that says what the newest is.
-//! That file is signed with a key that is not on GitHub, and has the SHA-256 of the program for each
-//! platform: so who gets into the account there cannot give anybody another rfe.
+//! Newer versions of rfe itself: release.sh puts them on GitHub. version.json, in the branch `stable` there, says what the
+//! newest is and where its files are. It is signed with a key that is not on GitHub, and has the SHA-256 of the program for
+//! each platform: so who gets into the account there cannot give anybody another rfe.
 //!
 //! On a PC one that is found is downloaded, and takes the place of the program when that is started next
 //! (`apply`). On Android the system installs it: src/qt/releases.rs.
@@ -12,13 +12,21 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// The newest release's, always; the files themselves are taken from the one that it names.
-const RELEASES: &str = "https://github.com/nstbayless/rfe-releases/releases";
+/// What says which is the newest. That file can name other places for the next time.
+const NEWEST: &str = "https://raw.githubusercontent.com/nstbayless/rfe/stable/version.json";
+/// The one of its `streams` that is followed
+const STREAM: &str = "stable";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What this rfe is called in the file
-const PLATFORM: &str = if cfg!(target_os = "android") { "android" } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) { "linux-x86_64" } else { "" };
-/// Starts that follow each other this closely do not all look.
-const SOON: Duration = Duration::from_secs(60 * 60);
+const PLATFORM: &str = if cfg!(all(target_os = "android", target_arch = "aarch64")) {
+    "apk-arm64"
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "linux-x86"
+} else {
+    ""
+};
+/// Starts that follow each other this closely do not all look: GitHub itself gives out the same file for as long.
+const SOON: Duration = Duration::from_secs(5 * 60);
 /// More than what release.sh lets through
 const MOST: u64 = 1 << 16;
 
@@ -34,7 +42,8 @@ pub struct Release {
     pub version: String,
     /// What is new, as plain text
     pub notes: String,
-    /// The app's file there
+    /// Where its program for this platform is, and the file's name
+    url: String,
     name: String,
     size: u64,
     sha256: String,
@@ -58,53 +67,84 @@ fn is_newer(version: &str, than: &str) -> bool {
     matches!((numbers(version), numbers(than)), (Some(a), Some(b)) if a > b)
 }
 
-/// What the file says: {"signed": "what is below, as text", "signature": "hex, of ECDSA P-256 over the text's SHA-256"}
-/// The text: {"version", "notes", "files": {"android": {"name", "size", "sha256"}, "linux-x86_64": ...}}
-/// `platform`: the one that is meant. If there is nothing for it, the name is empty.
-fn read(key: &[u8; 65], file: &[u8], platform: &str) -> Option<Release> {
-    let outer: Value = serde_json::from_slice(file).ok()?;
-    let (signed, signature) = (outer["signed"].as_str()?, outer["signature"].as_str()?);
+/// What the file says: {"version", "timestamp", "notes", "streams": {"stable": [addresses of this file], "alpha": ...},
+/// "release": {"linux-x86": address, "apk-arm64": ...}, "files": {"linux-x86": {"size", "sha256"}, ...},
+/// "signature": "hex, of ECDSA P-256 over the SHA-256 of all the rest, as JSON without spaces and with sorted keys"}
+fn verified(key: &[u8; 65], file: &[u8]) -> Option<Value> {
+    let mut says: Value = serde_json::from_slice(file).ok()?;
+    let signature = says.as_object_mut()?.remove("signature")?;
+    let signature = signature.as_str()?;
     let bytes: Vec<u8> = (0..signature.len()).step_by(2).map(|i| u8::from_str_radix(signature.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
-    VerifyingKey::from_sec1_bytes(key).ok()?.verify_prehash(&Sha256::digest(signed), &Signature::from_der(&bytes).ok()?).ok()?;
-    let says: Value = serde_json::from_str(signed).ok()?;
-    let none = serde_json::json!({ "name": "", "size": 0, "sha256": "" });
-    let app = says["files"].get(platform).unwrap_or(&none);
-    let text = |v: &Value| v.as_str().map(String::from);
-    let release = Release { version: text(&says["version"])?, notes: text(&says["notes"])?, name: text(&app["name"])?, size: app["size"].as_u64()?, sha256: text(&app["sha256"])?, file: file.to_vec() };
-    // These become part of an address.
-    let is_plain = release.name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    (numbers(&release.version).is_some() && is_plain).then_some(release)
+    VerifyingKey::from_sec1_bytes(key).ok()?.verify_prehash(&Sha256::digest(says.to_string()), &Signature::from_der(&bytes).ok()?).ok()?;
+    Some(says)
 }
 
-/// Where the releases are. For trying: $RFE_RELEASES, or `adb shell setprop debug.rfe.releases http://...`. What is there
-/// must be signed too.
-fn releases() -> String {
+/// `platform`: the one that is meant. If there is nothing for it, the name is empty.
+fn read(key: &[u8; 65], file: &[u8], platform: &str) -> Option<Release> {
+    let says = verified(key, file)?;
+    let text = |v: &Value| v.as_str().map(String::from);
+    let (version, notes) = (text(&says["version"])?, text(&says["notes"])?);
+    let mut release = Release { version, notes, url: String::new(), name: String::new(), size: 0, sha256: String::new(), file: file.to_vec() };
+    if let Some(url) = says["release"][platform].as_str().filter(|u| !u.is_empty()) {
+        let of = &says["files"][platform];
+        (release.url, release.size, release.sha256) = (url.into(), of["size"].as_u64()?, text(&of["sha256"])?);
+        release.name = url.rsplit('/').next()?.into();
+        // It becomes a file here.
+        if !release.name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) || release.name.trim_matches('.').is_empty() || release.name == SAYS {
+            return None;
+        }
+    }
+    numbers(&release.version).is_some().then_some(release)
+}
+
+/// For trying: the address of another version.json, in $RFE_RELEASES or by `adb shell setprop debug.rfe.releases http://...`.
+/// It must be signed too.
+fn other() -> Option<String> {
     #[cfg(target_os = "android")]
-    if let Some(other) = crate::android::property("debug.rfe.releases") {
-        return other;
-    }
+    return crate::android::property("debug.rfe.releases");
     #[cfg(not(target_os = "android"))]
-    if let Ok(other) = std::env::var("RFE_RELEASES") {
-        return other;
+    std::env::var("RFE_RELEASES").ok()
+}
+
+/// The last version.json that was seen: it says where to look next.
+fn seen_file(dirs: &Dirs) -> PathBuf {
+    dirs.cache.join("version.json")
+}
+
+/// Where to look, in this order. `NEWEST` is always among them: the other places might be gone.
+fn places(key: &[u8; 65], dirs: &Dirs) -> Vec<String> {
+    let seen = std::fs::read(seen_file(dirs)).ok().and_then(|f| verified(key, &f));
+    let mut all: Vec<String> = seen.iter().filter_map(|s| s["streams"][STREAM].as_array()).flatten().filter_map(|u| u.as_str().map(String::from)).collect();
+    if !all.iter().any(|u| u == NEWEST) {
+        all.push(NEWEST.into());
     }
-    RELEASES.into()
+    all
 }
 
 /// The newest one, if it is newer than this rfe
-pub fn look() -> Result<Option<Release>, String> {
-    look_at(&KEY, &releases(), VERSION)
+pub fn look(dirs: &Dirs) -> Result<Option<Release>, String> {
+    look_at(&KEY, &other().map_or_else(|| places(&KEY, dirs), |o| vec![o]), dirs, VERSION)
 }
 
-fn look_at(key: &[u8; 65], releases: &str, version: &str) -> Result<Option<Release>, String> {
-    let failed = |e: String| t!("Cannot check for updates: {e}", e);
-    let response = match agent().get(format!("{releases}/latest/download/update.json")).call() {
-        // Nothing was released yet.
-        Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        result => result.map_err(|e| failed(e.to_string()))?,
-    };
-    let file = receive(response, &Progress::default(), MOST).map_err(failed)?;
-    let newest = read(key, &file, PLATFORM).ok_or_else(|| failed(t!("signature does not match").into()))?;
-    Ok((is_newer(&newest.version, version) && !newest.name.is_empty()).then_some(newest))
+fn look_at(key: &[u8; 65], places: &[String], dirs: &Dirs, version: &str) -> Result<Option<Release>, String> {
+    let mut failed = None;
+    for place in places {
+        let file = match agent().get(place).call() {
+            // Nothing was released yet, or it is elsewhere now.
+            Err(ureq::Error::StatusCode(404)) => continue,
+            result => result.map_err(|e| e.to_string()).and_then(|response| receive(response, &Progress::default(), MOST)),
+        };
+        match file.and_then(|f| read(key, &f, PLATFORM).ok_or_else(|| t!("signature does not match").into())) {
+            Ok(newest) => {
+                if let Err(e) = std::fs::create_dir_all(&dirs.cache).and_then(|()| crate::cores::write_atomic(&seen_file(dirs), &newest.file)) {
+                    eprintln!("rfe: {e}");
+                }
+                return Ok((is_newer(&newest.version, version) && !newest.name.is_empty()).then_some(newest));
+            }
+            Err(e) => failed = Some(e),
+        }
+    }
+    failed.map_or(Ok(None), |e| Err(t!("Cannot check for updates: {e}", e)))
 }
 
 fn folder(dirs: &Dirs) -> PathBuf {
@@ -113,18 +153,14 @@ fn folder(dirs: &Dirs) -> PathBuf {
 
 /// Downloads its app. Returns where it is.
 pub fn download(dirs: &Dirs, release: &Release, progress: &Progress) -> Result<PathBuf, String> {
-    download_from(&releases(), dirs, release, progress)
-}
-
-fn download_from(releases: &str, dirs: &Dirs, release: &Release, progress: &Progress) -> Result<PathBuf, String> {
-    let Release { version, name, .. } = release;
+    let Release { url, name, .. } = release;
     let (folder, file) = (folder(dirs), folder(dirs).join(name));
     // From before, when it was not installed after all
     if std::fs::read(&file).is_ok_and(|data| release.is(&data)) {
         return Ok(file);
     }
     clean(dirs);
-    let response = agent().get(format!("{releases}/download/v{version}/{name}")).call().map_err(|e| format!("{name}: {e}"))?;
+    let response = agent().get(url).call().map_err(|e| format!("{name}: {e}"))?;
     let data = receive(response, progress, release.size + 1)?;
     if !release.is(&data) {
         return Err(t!("{name} was damaged on the way. Try again later.", name));
@@ -138,7 +174,7 @@ fn clean(dirs: &Dirs) {
 }
 
 /// The file that says what was downloaded, beside it
-const SAYS: &str = "update.json";
+const SAYS: &str = "version.json";
 
 /// What was downloaded and is newer than this rfe. All of it is checked again. Anything else goes.
 pub fn pending(dirs: &Dirs) -> Option<(Release, PathBuf)> {
@@ -246,7 +282,7 @@ mod pc {
     /// Looks for a newer version, and downloads it for the next start. Returns it, or None if this is the newest.
     pub fn fetch(dirs: &Dirs, progress: &Progress) -> Result<Option<String>, String> {
         may_replace()?;
-        let found = look()?;
+        let found = look(dirs)?;
         has_looked(dirs);
         let Some(release) = found else { return Ok(None) };
         if is_bad(dirs, &release) {
@@ -345,11 +381,18 @@ mod tests {
         (key, public)
     }
 
-    fn file(key: &SigningKey, version: &str, name: &str, app: &[u8]) -> Vec<u8> {
-        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let signed = serde_json::json!({ "version": version, "notes": "New:\n- ü", "files": { PLATFORM: { "name": name, "size": app.len(), "sha256": hex(&Sha256::digest(app)) } } }).to_string();
-        let signature: Signature = key.sign_prehash(&Sha256::digest(&signed)).unwrap();
-        serde_json::json!({ "signed": signed, "signature": hex(signature.to_der().as_bytes()) }).to_string().into_bytes()
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn file(key: &SigningKey, version: &str, url: &str, app: &[u8]) -> Vec<u8> {
+        let mut says = serde_json::json!({
+            "version": version, "timestamp": "2027-01-01 00:00:00", "notes": "New:\n- ü", "streams": { STREAM: ["http://127.0.0.1:1/moved"] },
+            "release": { PLATFORM: url }, "files": { PLATFORM: { "size": app.len(), "sha256": hex(&Sha256::digest(app)) } },
+        });
+        let signature: Signature = key.sign_prehash(&Sha256::digest(says.to_string())).unwrap();
+        says["signature"] = hex(signature.to_der().as_bytes()).into();
+        serde_json::to_vec_pretty(&says).unwrap()
     }
 
     #[test]
@@ -364,15 +407,16 @@ mod tests {
     #[test]
     fn only_what_is_signed() {
         let (key, public) = key();
-        let good = file(&key, "0.2.0", "rfe-0.2.0.apk", b"app");
+        let good = file(&key, "0.2.0", "https://x/rfe-0.2.0.apk", b"app");
         assert_eq!(read(&public, &good, PLATFORM).map(|r| (r.version, r.notes)), Some(("0.2.0".into(), "New:\n- ü".into())));
         assert_eq!(read(&KEY, &good, PLATFORM), None);
         let changed = String::from_utf8(good).unwrap().replace("0.2.0", "0.3.0");
         assert_eq!(read(&public, changed.as_bytes(), PLATFORM), None);
-        assert_eq!(read(&public, br#"{"signed": "{}", "signature": "0"}"#, PLATFORM), None);
-        assert_eq!(read(&public, "{\"signed\": \"{}\", \"signature\": \"éé\"}".as_bytes(), PLATFORM), None);
-        assert_eq!(read(&public, &file(&key, "0.2.0", "../rfe.apk", b"app"), PLATFORM), None);
-        assert_eq!(read(&public, &file(&key, "0.2.0/..", "rfe.apk", b"app"), PLATFORM), None);
+        assert_eq!(read(&public, br#"{"version": "0.2.0", "signature": "0"}"#, PLATFORM), None);
+        assert_eq!(read(&public, "{\"signature\": \"éé\"}".as_bytes(), PLATFORM), None);
+        assert_eq!(read(&public, &file(&key, "0.2.0", "https://x/..", b"app"), PLATFORM), None);
+        assert_eq!(read(&public, &file(&key, "0.2.0", "https://x/rfe.apk?a", b"app"), PLATFORM), None);
+        assert_eq!(read(&public, &file(&key, "0.2.0/..", "https://x/rfe.apk", b"app"), PLATFORM), None);
     }
 
     /// Answers with these by their paths, for as long as the test runs.
@@ -397,35 +441,42 @@ mod tests {
         let mut dirs = Dirs::from_env().unwrap();
         dirs.cache = dir.clone();
 
-        let there = serve(vec![("/latest/download/update.json", file(&key, "0.2.0", "a.apk", b"app")), ("/download/v0.2.0/a.apk", b"app".to_vec())]);
-        assert_eq!(look_at(&public, &there, "0.2.0"), Ok(None));
-        let release = look_at(&public, &there, "0.1.0").unwrap().unwrap();
-        let app = download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        assert_eq!(places(&public, &dirs), [NEWEST]);
+        let files = serve(vec![("/a.apk", b"app".to_vec())]);
+        let there = serve(vec![("/version.json", file(&key, "0.2.0", &format!("{files}/a.apk"), b"app"))]);
+        let at = |place: &str| vec!["http://127.0.0.1:1/gone".to_string(), format!("{place}/version.json")];
+        assert_eq!(look_at(&public, &at(&there), &dirs, "0.2.0"), Ok(None));
+        // Where it says that it is from now on
+        assert_eq!(places(&public, &dirs), ["http://127.0.0.1:1/moved", NEWEST]);
+        assert_eq!(places(&KEY, &dirs), [NEWEST]);
+        let release = look_at(&public, &at(&there), &dirs, "0.1.0").unwrap().unwrap();
+        let app = download(&dirs, &release, &Progress::default()).unwrap();
         assert_eq!(std::fs::read(&app).unwrap(), b"app");
         assert_eq!(waiting_for(&public, &dirs, "0.1.0").as_deref(), Some("0.2.0"));
         assert!(waiting_for(&public, &dirs, "0.2.0").is_none());
         discard(&dirs);
         assert!(waiting_for(&public, &dirs, "0.1.0").is_none() && pending_for(&public, &dirs, "0.1.0").is_none() && !app.exists());
-        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        download(&dirs, &release, &Progress::default()).unwrap();
         // It waits for the next start, unless that is as new, or something about it is wrong.
         assert_eq!(pending_for(&public, &dirs, "0.1.0").map(|p| p.1), Some(app.clone()));
         std::fs::write(&app, b"apq").unwrap();
         assert!(pending_for(&public, &dirs, "0.1.0").is_none() && !app.exists());
-        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        download(&dirs, &release, &Progress::default()).unwrap();
         assert!(pending_for(&public, &dirs, "0.2.0").is_none() && !app.exists());
-        download_from(&there, &dirs, &release, &Progress::default()).unwrap();
+        download(&dirs, &release, &Progress::default()).unwrap();
         // It is not downloaded again.
-        assert_eq!(download_from("http://127.0.0.1:1", &dirs, &release, &Progress::default()), Ok(app));
+        assert_eq!(download(&dirs, &Release { url: "http://127.0.0.1:1/a.apk".into(), ..release.clone() }, &Progress::default()), Ok(app));
         clean(&dirs);
 
-        let damaged = serve(vec![("/download/v0.2.0/a.apk", b"apq".to_vec())]);
-        assert!(download_from(&damaged, &dirs, &release, &Progress::default()).is_err());
-        let longer = serve(vec![("/download/v0.2.0/a.apk", b"app and more".to_vec())]);
-        assert!(download_from(&longer, &dirs, &release, &Progress::default()).is_err());
+        let bad = serve(vec![("/damaged/a.apk", b"apq".to_vec()), ("/longer/a.apk", b"app and more".to_vec())]);
+        for which in ["damaged", "longer"] {
+            assert!(download(&dirs, &Release { url: format!("{bad}/{which}/a.apk"), ..release.clone() }, &Progress::default()).is_err(), "{which}");
+        }
         assert!(!folder(&dirs).join("a.apk").exists());
         // Nothing was released yet.
-        assert_eq!(look_at(&public, &damaged, "0.1.0"), Ok(None));
-        assert!(look_at(&KEY, &there, "0.1.0").is_err());
+        assert_eq!(look_at(&public, &at(&bad)[1..], &dirs, "0.1.0"), Ok(None));
+        assert!(look_at(&public, &at(&bad)[..1], &dirs, "0.1.0").is_err());
+        assert!(look_at(&KEY, &at(&there), &dirs, "0.1.0").is_err());
 
         assert!(is_due(&dirs));
         has_looked(&dirs);
@@ -472,8 +523,8 @@ mod tests {
     #[ignore = "needs a release"]
     fn real_release() {
         let folder = PathBuf::from(std::env::var("RFE_RELEASE").unwrap());
-        for platform in ["android", "linux-x86_64"] {
-            let release = read(&KEY, &std::fs::read(folder.join("update.json")).unwrap(), platform).expect("signed with the key that rfe knows");
+        for platform in ["apk-arm64", "linux-x86"] {
+            let release = read(&KEY, &std::fs::read(folder.join("version.json")).unwrap(), platform).expect("signed with the key that rfe knows");
             assert!(release.is(&std::fs::read(folder.join(&release.name)).unwrap()), "{platform}");
         }
     }

@@ -85,12 +85,14 @@ To see all of its layouts: `RFE_TOUCHPADS=FOLDER cargo test touchpad::tests::sho
 
 ## Releases and updates
 
-`./release.sh VERSION NOTES` in the folder above builds a release, and with `--publish` puts it on GitHub, in the
-public repository `rfe-releases`. The version is the one in Cargo.toml; Android's version code comes from it.
+`./release.sh VERSION NOTES` in the folder above builds a release, and with `--publish` puts it on GitHub, as a release
+of this repository. The version is the one in Cargo.toml; Android's version code comes from it.
 
-A release has the APK, the program for a PC with Linux, and `update.json`, which names the version, both files with
-their SHA-256, and what is new, and is signed with `rfe-update.pem` (beside the APK's key). rfe has the public half
-(src/releases.rs) and looks at the newest release when it starts, but not more than once an hour.
+A release has the APK and the program for a PC with Linux. `version.json` names the newest version, where both files are,
+with their SHA-256, and what is new, and is signed with `rfe-update.pem` (beside the APK's key). rfe has the public half
+(src/releases.rs) and reads that file from the branch `stable` on GitHub when it starts, but not again within 5 minutes,
+and with "Check now". It is committed to `main` and pushed to `stable` once the files are there; with `--alpha` instead of
+`--publish` it stays in `main` only. `streams` in it says where rfe looks the next time, if that ever changes.
 
 - On Android it offers a newer one on the main screen (src/qt/releases.rs). With "Install automatically", which is off
   at first, it downloads it, and installs it on the next start. Android installs the APK (Updater.java), asking for
@@ -98,10 +100,10 @@ their SHA-256, and what is new, and is signed with `rfe-update.pem` (beside the 
 - On a PC it downloads it, and on the next start puts it in its own place, if it runs there, and starts it. It does so
   only if it may write to its folder, was not built from source there (Cargo's `target`), and no other rfe is running.
 
-To try it, serve `latest/download/update.json` and `download/vVERSION/rfe-VERSION.apk` from a folder, and
+To try it, serve a signed `version.json` whose addresses are on that server too, and
 
     adb reverse tcp:8000 tcp:8000
-    adb shell setprop debug.rfe.releases http://127.0.0.1:8000
+    adb shell setprop debug.rfe.releases http://127.0.0.1:8000/version.json
 
 ## Two screens
 

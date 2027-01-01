@@ -54,7 +54,8 @@ impl Watch {
         if self.looking.is_none() && self.found.is_none() && self.tried.is_none_or(|t| t.elapsed() > AGAIN) {
             self.tried = Some(Instant::now());
             if settings.checks_updates() && releases::is_due(dirs) {
-                self.looking = Some(std::thread::spawn(releases::look));
+                let dirs = dirs.clone();
+                self.looking = Some(std::thread::spawn(move || releases::look(&dirs)));
             }
         }
         if settings.installs_updates() {
@@ -94,7 +95,8 @@ impl Qt {
 
     /// "Check now"
     pub(super) fn look_for_update(&mut self, dirs: &Dirs) -> Result<(), String> {
-        match self.wait(t!("Checking for updates"), &Arc::<Progress>::default(), releases::look).transpose()? {
+        let of = dirs.clone();
+        match self.wait(t!("Checking for updates"), &Arc::<Progress>::default(), move || releases::look(&of)).transpose()? {
             None => Ok(()),
             Some(Some(release)) => {
                 releases::has_looked(dirs);
