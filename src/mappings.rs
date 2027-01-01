@@ -630,6 +630,8 @@ fn mappings_on(touch_first: bool, system: &str, model: Model, pad: &PadType, cus
     // Those for gamepads with all of some places go before the others, if this is one.
     let suits = |one: &Value| one.get("needs").map(|n| each(n).iter().filter_map(Value::as_str).all(|place| book.at(model, place).is_some()));
     list.retain(|one| suits(one) != Some(false));
+    let other = if model.faces == Faces::Bayx { "xbox" } else { "nintendo" };
+    list.retain(|one| one.get("for").is_none_or(|f| f != other));
     if list.iter().any(|one| suits(one).is_some()) {
         list.retain(|one| suits(one).is_some());
     }
@@ -855,15 +857,23 @@ mod tests {
             let m = all("megadrive", kind);
             assert_eq!(names(&m), ["standard", "nominal"], "{kind:?}");
             let shoulders = if kind == Dreamcast { ["L", "R"] } else { [Button::LeftShoulder, Button::RightShoulder].map(|b| Source::Button(b).label(kind.into())) };
-            assert_eq!(on("megadrive", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "X", shoulders[0], "Y", shoulders[1]], "{kind:?}");
+            assert_eq!(on("megadrive", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "Y", "X", shoulders[0], shoulders[1]], "{kind:?}");
+            let m = all("saturn", kind);
+            assert_eq!(on("saturn", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "Y", "X", shoulders[0], shoulders[1]], "{kind:?}");
+            assert_eq!(names(&m)[..2], ["standard", "nominal"], "{kind:?}");
         }
         // Nintendo's: also as on an Xbox gamepad
         for kind in [SwitchPro, WiiUPro, Snes, JoyConPair] {
             assert_eq!(names(&all("megadrive", kind)), ["nominal", "transposed"], "{kind:?}");
         }
         assert_eq!(on("megadrive", SwitchPro, &all("megadrive", SwitchPro)[1], &["A", "B", "X", "Y", "C", "Z"]), ["B", "A", "L", "X", "Y", "R"]);
-        assert_eq!(all("megadrive", SwitchPro)[1].layout, all("megadrive", Xbox360)[0].layout);
-        assert_eq!(names(&all("megadrive", Ps5)), ["standard", "transposed"]);
+        assert_eq!(names(&all("saturn", SwitchPro)), ["nominal", "positional"]);
+        // PlayStation's: as on an Xbox gamepad
+        for system in ["megadrive", "saturn"] {
+            let m = all(system, Ps5);
+            assert_eq!(names(&m), ["standard", "positional", "transposed"]);
+            assert_eq!(on(system, Ps5, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["Cross", "Circle", "Triangle", "Square", "L1", "R1"]);
+        }
         // PlayStation on either side: by place
         let m = all("snes", Ps5);
         assert_eq!((names(&m), on("snes", Ps5, &m[0], &["B"])), (vec!["standard", "transposed"], vec!["Cross"]));
@@ -880,7 +890,7 @@ mod tests {
             all(system, kind)[0].layout[target].clone()
         };
         let left = vec![Source::Button(Button::LeftShoulder), Source::Axis(Axis::TriggerLeft, false)];
-        for (system, name) in [("snes", "L"), ("gba", "L"), ("nds", "L"), ("megadrive", "X")] {
+        for (system, name) in [("snes", "L"), ("gba", "L"), ("nds", "L"), ("megadrive", "Y")] {
             assert_eq!(of(system, Xbox360, name), left, "{system}");
         }
         assert_eq!(of("snes", SwitchPro, "R").len(), 2);

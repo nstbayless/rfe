@@ -107,6 +107,7 @@ use the system's list. Each is one of these:
   With `"needs": ["L2", "R2"]`, it is only for gamepads that have all of these places, and those do not
   get the ones without `needs`.
   With `"letters": "xbox"`, a gamepad with Nintendo's letters has it last and as "transposed".
+  With `"for": "nintendo"`, only gamepads with Nintendo's letters have it, and with `"for": "xbox"` only all others.
 - `"nominal"`: by the letters on the buttons. `"positional"` or `"standard"`: by place.
   `"transposed"`: by place, but with bottom and right, and left and top, swapped.
 - On a DS or 3DS each of them is there once more as "… (touch)": L2 and R2 are L and R too, and a click on the right stick, which
