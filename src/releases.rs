@@ -75,8 +75,21 @@ fn verified(key: &[u8; 65], file: &[u8]) -> Option<Value> {
     let signature = says.as_object_mut()?.remove("signature")?;
     let signature = signature.as_str()?;
     let bytes: Vec<u8> = (0..signature.len()).step_by(2).map(|i| u8::from_str_radix(signature.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
-    VerifyingKey::from_sec1_bytes(key).ok()?.verify_prehash(&Sha256::digest(says.to_string()), &Signature::from_der(&bytes).ok()?).ok()?;
+    VerifyingKey::from_sec1_bytes(key).ok()?.verify_prehash(&Sha256::digest(sorted(&says)), &Signature::from_der(&bytes).ok()?).ok()?;
     Some(says)
+}
+
+/// The same whatever order the file has them in
+fn sorted(value: &Value) -> String {
+    match value {
+        Value::Object(all) => {
+            let all: std::collections::BTreeMap<_, _> = all.iter().collect();
+            let parts: Vec<String> = all.into_iter().map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), sorted(v))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(all) => format!("[{}]", all.iter().map(sorted).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
 }
 
 /// `platform`: the one that is meant. If there is nothing for it, the name is empty.
@@ -390,7 +403,7 @@ mod tests {
             "version": version, "timestamp": "2027-01-01 00:00:00", "notes": "New:\n- ü", "streams": { STREAM: ["http://127.0.0.1:1/moved"] },
             "release": { PLATFORM: url }, "files": { PLATFORM: { "size": app.len(), "sha256": hex(&Sha256::digest(app)) } },
         });
-        let signature: Signature = key.sign_prehash(&Sha256::digest(says.to_string())).unwrap();
+        let signature: Signature = key.sign_prehash(&Sha256::digest(sorted(&says))).unwrap();
         says["signature"] = hex(signature.to_der().as_bytes()).into();
         serde_json::to_vec_pretty(&says).unwrap()
     }
@@ -402,6 +415,13 @@ mod tests {
             assert!(!is_newer(old, "0.1.0"), "{old}");
         }
         assert!(numbers(VERSION).is_some());
+    }
+
+    /// As release.sh signs it
+    #[test]
+    fn order_does_not_matter() {
+        let value = serde_json::from_str(r#"{ "b": [1, {"z": "ü\n\"", "a": {}}], "a": "x/y" }"#).unwrap();
+        assert_eq!(sorted(&value), r#"{"a":"x/y","b":[1,{"a":{},"z":"ü\n\""}]}"#);
     }
 
     #[test]
