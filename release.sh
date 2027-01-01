@@ -7,6 +7,8 @@
 #              everything is only made, in target/release-VERSION
 #   --alpha    the same, but only for who follows the stream alpha
 # rfe reads version.json: the one in the branch `stable`, or for alpha the one in `main`. It is pushed last.
+# The program for Linux needs the OpenSSL of where it is built, or a newer one: so build it where that is old (3.0).
+# RFE_APK=FILE takes an APK that android/build.sh made elsewhere, of the same commit.
 # The keys are in ~/pastel/keys, or $RFE_KEYS: see android/README.md.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -45,12 +47,13 @@ if [ "$old" != "$version" ]; then
     echo "release.sh: committed as version $version"
 fi
 
-android/build.sh
+[ "${RFE_APK:-}" ] || android/build.sh
 cargo build --release
+! grep -qaE 'OPENSSL_3\.[1-9]' target/release/rfe || die "the program would not start where OpenSSL is 3.0, such as on Ubuntu 24.04: build it on such a system"
 out=target/release-$version
 rm -rf "$out"
 mkdir -p "$out"
-cp android/out/rfe.apk "$out/rfe-$version.apk"
+cp "${RFE_APK:-android/out/rfe.apk}" "$out/rfe-$version.apk"
 strip -o "$out/rfe-$version-linux-x86_64" target/release/rfe
 python3 - "$out" "$version" "$notes" "$keys/rfe-update.pem" "$repo" <<'END'
 import datetime, hashlib, json, subprocess, sys
