@@ -986,10 +986,9 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
     for (port, name) in page.ports.iter().enumerate() {
         let place = place(stage.column(port, size));
         out += &format!(r#"<div class="type" style="{place}">{}</div>"#, escape(name));
-        if !stage.is_used(port) {
-            let (class, what) = if stage.is_next(port) { ("join next", if page.next_built_in { t!("JOIN") } else { t!("MULTITAP") }) } else { ("join", t!("JOIN")) };
-            out += &format!(r#"<div class="{class}" style="{place}">P{}<br>{what}</div>"#, port + 1);
-        }
+        // It is there unseen where somebody is, as it fades: `place_pads`
+        let (class, what) = if stage.is_next(port) { ("join next", if page.next_built_in { t!("JOIN") } else { t!("MULTITAP") }) } else { ("join", t!("JOIN")) };
+        out += &format!(r#"<div class="{class}" id="join{port}" style="{place}; opacity: {}">P{}<br>{what}</div>"#, if stage.is_used(port) { 0 } else { 1 }, port + 1);
     }
     for ((cell, player), own) in stage.cells.iter().zip(&page.players).zip(stage.colours()) {
         let (left, width) = stage.cell(cell, size);
@@ -1009,6 +1008,8 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
         let colour = format!("player{}{narrow}", own + 1);
         // For a line, without what is around it
         let room = |width: f64| width * wide * 800.0 - if narrow.is_empty() { 126.0 } else { 78.0 };
+        // All of it goes along with the picture of what they hold.
+        out += &format!(r#"<div class="mover" id="mover{}">"#, cell.host.id);
         if let Some(edit) = &player.edit {
             // The room above is this player's own, and a single player has all of it.
             let part = if stage.cells.len() == 1 { (0.75 / wide).min(0.98).max(width) } else { width };
@@ -1048,6 +1049,7 @@ fn pads_markup(page: &PadsPage, size: (u32, u32), rolls: &mut HashMap<u32, Roll>
             // Next time it begins at the top.
             rolls.remove(&cell.host.id);
         }
+        out += "</div>";
     }
     if let Some((name, others)) = &page.tap {
         let turn = |sign| if *others { format!(r#"<span class="turn">{sign}</span>"#) } else { String::new() };
@@ -2274,8 +2276,27 @@ impl Menu {
         self.sheets[place].as_ref().map(|(id, pixels)| Layer { id: *id, size, pixels: pixels.clone(), at: (0, 0), alpha: 1.0 })
     }
 
+    /// What is written in the gamepad setup moves and fades as its drawing does.
+    fn place_pads(&mut self, size: (u32, u32)) {
+        let Some(stage) = self.pads.as_mut().map(|p| &mut p.stage) else { return };
+        // Once more after the last one, which has everything at its place
+        let was_moving = stage.is_moving();
+        stage.go_on(size);
+        if !was_moving && !stage.is_moving() {
+            return;
+        }
+        let movers = stage.cells.iter().zip(stage.shifts(size)).map(|(cell, shift)| (format!("mover{}", cell.host.id), "left", format!("{:.3}%", shift * 100.0)));
+        let joins = (0..).take_while(|port| *port < stage.ports()).map(|port| (format!("join{port}"), "opacity", format!("{:.3}", stage.join(port))));
+        for (id, what, value) in movers.chain(joins) {
+            if let Some(node) = self.doc.get_element_by_id(&id) {
+                self.doc.mutate().set_style_property(node, what, &value);
+            }
+        }
+    }
+
     /// The page alone, as it is after this long since the start: RGBA, multiplied by its alpha
     fn render(&mut self, size: (u32, u32), time: Duration, pixels: &mut Vec<u8>) {
+        self.place_pads(size);
         self.doc.resolve(time.as_secs_f64());
         self.renderer.reset();
         let scale = self.view(size).scale_f64();
@@ -2684,6 +2705,47 @@ mod tests {
         m.show_pads(page(vec![(vec![Glyph::Icon('\u{21d3}')], Glyph::Framed("A".into())); 9]));
         m.draw(SIZE).unwrap();
         assert!(bright(&m, 1, 480, 672) < picture / 2);
+    }
+
+    /// What is written below a gamepad goes along with it.
+    #[test]
+    fn gamepads_move_with_their_words() {
+        use crate::{input::{Host, Kind}, multitap::Socket, stage::Cell};
+        let page = |port: usize, before: Option<Stage>| {
+            let host = Host { id: 1, model: Kind::Xbox360.into(), name: "Xbox 360".into(), bus: Bus::Bluetooth, steams: false, address: "045E:028E".into() };
+            let pad = include_str!("../assets/gamepads/emulated/n64.svg");
+            PadsPage {
+                stage: Stage::new(&[pad; 4], (0..4).map(Socket::pad).collect(), false, vec![Cell { host, port, place: (0, 1), covered: false }], Vec::new(), before), ports: vec![String::new(); 4],
+                players: vec![PlayerPart { choice: "nominal".into(), ..Default::default() }], help: String::new(), next_built_in: false, tap: None, others: Vec::new(), waiting: None, sign: None,
+            }
+        };
+        let draw = |m: &mut Menu| {
+            m.drawn = None;
+            m.draw(SIZE).unwrap();
+        };
+        // The left end of the name's lines, which are bluish, and where the gamepad begins
+        let left = |m: &Menu, rows: std::ops::Range<usize>, is: fn(&[u8]) -> bool| (0..1280).find(|x| rows.clone().any(|y| is(&m.pixels[(y * 1280 + x) * 4..][..3]))).unwrap_or(1280);
+        let ends = |m: &Menu| (left(m, 742..758, |p| p[2] > 200 && p[0] < 150), left(m, 500..670, |p| p[0] > 0xf0));
+        let (mut m, mut there) = (menu(), menu());
+        there.show_pads(page(2, None));
+        draw(&mut there);
+        m.show_pads(page(0, None));
+        draw(&mut m);
+        let (from, to) = (ends(&m), ends(&there));
+        assert!(from.0 + 600 < to.0 && from.1 + 600 < to.1, "{from:?} {to:?}");
+        let before = m.take_stage();
+        m.show_pads(page(2, before));
+        let mut between = 0;
+        for _ in 0..200 {
+            draw(&mut m);
+            let (words, picture) = ends(&m);
+            assert!(((words - from.0) as f64 - (picture - from.1) as f64).abs() < 4.0, "{words} {picture}");
+            between += (words > from.0 + 3 && words + 3 < to.0) as usize;
+            if !m.pads.as_ref().unwrap().stage.is_moving() {
+                break;
+            }
+        }
+        assert!(between > 0 && ends(&m) == to);
     }
 
     /// What is pressed says what it is called.

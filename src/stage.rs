@@ -186,6 +186,10 @@ pub struct Stage {
     pictures: Pictures,
     /// Where what each player holds comes from and goes to, in parts of the window's width, and since when
     moves: HashMap<u32, (f64, f64, Instant)>,
+    /// The same for how visible it is that somebody can join at a port, which is the next one or not
+    joins: HashMap<(usize, bool), (f64, f64, Instant)>,
+    /// The middle of what each of `cells` holds: see `go_on`
+    middles: Vec<f64>,
     moving: bool,
 }
 
@@ -206,21 +210,43 @@ impl Stage {
         self.moving
     }
 
-    /// The middle of what each of `cells` holds, in parts of the window's width
-    fn middles(&mut self, size: (u32, u32)) -> Vec<f64> {
+    /// Everything goes to where it is now, for the next picture.
+    pub fn go_on(&mut self, size: (u32, u32)) {
         let cells: Vec<_> = self.cells.iter().map(|c| (c.host.id, self.cell(c, size))).collect();
         self.moves.retain(|id, _| cells.iter().any(|c| c.0 == *id));
-        self.moving = false;
-        cells.into_iter().map(|(id, (left, width))| {
-            let to = left + width / 2.0;
-            // Whoever is new is there at once.
-            let way = self.moves.entry(id).or_insert_with(|| (to, to, Instant::now()));
+        let mut moving = false;
+        let mut towards = |way: &mut (f64, f64, Instant), to: f64| {
             if (way.1 - to).abs() > 1e-9 {
                 *way = (eased(*way), to, Instant::now());
             }
-            self.moving |= way.0 != way.1 && way.2.elapsed() < MOVE;
+            moving |= way.0 != way.1 && way.2.elapsed() < MOVE;
             eased(*way)
+        };
+        // Whoever is new is there at once.
+        let at = |to: f64| (to, to, Instant::now());
+        self.middles = cells.into_iter().map(|(id, (left, width))| {
+            let to = left + width / 2.0;
+            towards(self.moves.entry(id).or_insert_with(|| at(to)), to)
+        }).collect();
+        let joins: Vec<_> = (0..self.ports.len()).map(|port| ((port, self.is_next(port)), if self.is_used(port) { 0.0 } else { 1.0 })).collect();
+        self.joins.retain(|key, _| joins.iter().any(|j| j.0 == *key));
+        for (key, to) in joins {
+            towards(self.joins.entry(key).or_insert_with(|| at(to)), to);
+        }
+        self.moving = moving;
+    }
+
+    /// How far each of `cells` still is from its place, in parts of the window's width
+    pub fn shifts(&self, size: (u32, u32)) -> Vec<f64> {
+        self.cells.iter().zip(&self.middles).map(|(cell, middle)| {
+            let (left, width) = self.cell(cell, size);
+            middle - (left + width / 2.0)
         }).collect()
+    }
+
+    /// How visible it is that somebody can join at this port
+    pub fn join(&self, port: usize) -> f64 {
+        self.joins.get(&(port, self.is_next(port))).map_or(if self.is_used(port) { 0.0 } else { 1.0 }, |way| eased(*way))
     }
 
     /// `drawings`: the SVG of what is in each port. `before`: the last one, whose pictures are
@@ -230,8 +256,8 @@ impl Stage {
             let (path, width, height) = parse(svg);
             Outline { path, spots: spots(svg), size: (width, height) }
         }).collect();
-        let (pictures, moves) = before.map(|s| (s.pictures, s.moves)).unwrap_or_default();
-        Stage { ports, sockets, next, cells, far, pressed: Vec::new(), lights: Vec::new(), labels: Vec::new(), pictures, moves, moving: false }
+        let (pictures, moves, joins) = before.map(|s| (s.pictures, s.moves, s.joins)).unwrap_or_default();
+        Stage { ports, sockets, next, cells, far, pressed: Vec::new(), lights: Vec::new(), labels: Vec::new(), pictures, moves, joins, middles: Vec::new(), moving: false }
     }
 
     /// Which of the players' colours each of `cells` has: that of the port, or where several share one,
@@ -297,6 +323,10 @@ impl Stage {
         ((1.0 - column * n) / 2.0 + column * port as f64, column * part)
     }
 
+    pub fn ports(&self) -> usize {
+        self.ports.len()
+    }
+
     pub fn is_next(&self, port: usize) -> bool {
         self.next && port + 1 == self.ports.len()
     }
@@ -333,6 +363,7 @@ impl Stage {
         self.cells.iter().any(|c| c.port == port) || self.far.iter().any(|f| f.port == port)
     }
 
+    /// After `go_on`
     pub fn paint(&mut self, scene: &mut impl PaintScene, size: (u32, u32)) {
         let (width, height) = (size.0 as f64, size.1 as f64);
         // As if drawn for a full screen of 1080 lines
@@ -385,8 +416,7 @@ impl Stage {
             let side = (HOSTS.1 * height * 0.8).min(cell * width * 0.7);
             radiate(scene, Point::new((left + cell / 2.0) * width, (HOSTS.0 + 0.01) * height), side);
         }
-        let middles = self.middles(size);
-        let cells: Vec<_> = self.cells.iter().zip(middles).filter(|c| !c.0.covered).map(|(c, middle)| (middle, self.cell(c, size).1, c.host.model.picture(), c.host.bus, c.host.steams)).collect();
+        let cells: Vec<_> = self.cells.iter().zip(&self.middles).filter(|c| !c.0.covered).map(|(c, middle)| (*middle, self.cell(c, size).1, c.host.model.picture(), c.host.bus, c.host.steams)).collect();
         for (middle, cell, picture, bus, steams) in cells {
             let middle = middle * width;
             let area = Rect::from_center_size((middle, (HOSTS.0 + HOSTS.1 / 2.0) * height), (cell * width * 0.85, HOSTS.1 * height));
@@ -708,13 +738,19 @@ mod tests {
         let size = (1280, 720);
         let at = |port, before| Stage::new(&[nes; 2], Vec::new(), false, vec![Cell { host: Host::keyboard(), port, place: (0, 1), covered: false }], Vec::new(), before);
         let mut stage = at(0, None);
-        let from = stage.middles(size)[0];
-        assert!(!stage.is_moving());
+        let middle = |stage: &mut Stage| {
+            stage.go_on(size);
+            stage.middles[0]
+        };
+        let from = middle(&mut stage);
+        assert!(!stage.is_moving() && stage.shifts(size) == [0.0] && (stage.join(0), stage.join(1)) == (0.0, 1.0));
         let mut stage = at(1, Some(stage));
-        let (first, to) = (stage.middles(size)[0], at(1, None).middles(size)[0]);
+        let (first, to) = (middle(&mut stage), middle(&mut at(1, None)));
+        // What is written goes with it, and who can join where changes meanwhile.
+        assert!((stage.shifts(size)[0] - (first - to)).abs() < 1e-9 && stage.join(0) < 0.2 && stage.join(1) > 0.8);
         assert!(stage.is_moving() && first < from + 0.1 * (to - from) && to > from + 0.2);
         std::thread::sleep(MOVE);
-        assert!(stage.middles(size)[0] == to && !stage.is_moving());
+        assert!(middle(&mut stage) == to && !stage.is_moving() && stage.shifts(size) == [0.0] && (stage.join(0), stage.join(1)) == (1.0, 0.0));
         let since = |part: f64| Instant::now() - MOVE.mul_f64(part);
         let half = eased((0.0, 1.0, since(0.5)));
         assert!((half - 0.5).abs() < 0.1 && eased((0.0, 1.0, since(0.25))) < 0.25, "{half}");
