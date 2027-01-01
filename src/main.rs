@@ -37,6 +37,7 @@ mod manuals;
 mod home;
 mod input;
 mod inspect;
+mod leaflet;
 mod library;
 mod listen;
 mod lobby;
@@ -70,6 +71,7 @@ mod tree;
 mod ui;
 mod video;
 mod updates;
+mod unlock;
 mod vfs;
 mod warm;
 mod webpad;
@@ -573,6 +575,10 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
             Err(e) => {
                 eprintln!("{}: {e}", core.name);
                 failed.push(core.id);
+                // No other core can do more without the keys.
+                if system.id == "3ds" && unlock::Unlocked::open(rom, || unlock::Keys::find(dirs)).is_err() {
+                    failed.extend(known.iter().map(|c| c.id));
+                }
                 let said = core::state().messages.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join("\n");
                 problem = format!("{e}\n{said}").trim().to_string();
             }

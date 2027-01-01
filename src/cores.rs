@@ -422,8 +422,7 @@ mod tests {
 
     #[test]
     fn files_that_no_core_starts() {
-        assert!(can_start("3ds", Path::new("a.CIA")).is_err());
-        assert!([("3ds", "a.3ds"), ("3ds", "a.cia.cci"), ("nes", "a.nes"), ("wii", "a.wad")].iter().all(|(s, f)| can_start(s, Path::new(f)).is_ok()));
+        assert!([("3ds", "a.CIA"), ("3ds", "a.3ds"), ("3ds", "a.cia.cci"), ("nes", "a.nes"), ("wii", "a.wad")].iter().all(|(s, f)| can_start(s, Path::new(f)).is_ok()));
     }
 
     #[test]

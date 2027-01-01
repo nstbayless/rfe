@@ -133,6 +133,32 @@ pub fn all(dirs: &Dirs, rom: &Path, there: &[(String, String, u64)]) -> Vec<Manu
     all
 }
 
+/// The one that is in the game itself, as those for the 3DS are. None: it has none, or is not here, or cannot be decrypted.
+pub fn included(dirs: &Dirs, system: &str, rom: &Path) -> Option<Vec<u8>> {
+    if system != "3ds" {
+        return None;
+    }
+    let file = match Address::of(rom) {
+        Some(address) => {
+            let warm = crate::warm::Warm::new(dirs, 0);
+            Some(warm.place(&address)).filter(|_| warm.is_here(rom))?
+        }
+        None => rom.to_path_buf(),
+    };
+    crate::unlock::Unlocked::manual(&file, || crate::unlock::Keys::find(dirs))
+}
+
+/// Makes a PDF file of it, which is kept with what can be made again.
+pub fn convert(dirs: &Dirs, manual: &[u8], language: &str) -> Result<PathBuf, String> {
+    use sha1::{Digest, Sha1};
+    let sum: String = Sha1::digest(manual).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let file = dirs.cache.join("manuals").join(format!("{sum}-{}.pdf", language.replace('/', "")));
+    if !file.is_file() {
+        store(&file, &crate::leaflet::to_pdf(manual, language)?)?;
+    }
+    Ok(file)
+}
+
 /// Those on the game's server: what they are called, their paths there and their sizes
 pub fn there(server: &mut dyn Server, address: &Address) -> Result<Vec<(String, String, u64)>, Failure> {
     hacks::far(server, address, &is_pdf, &is_pdf)

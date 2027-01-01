@@ -41,6 +41,8 @@ const NOTE: f64 = 0.12;
 const MARGIN: f64 = 0.06;
 /// On the corner of a selected game that has to be fetched first
 const CLOUD_SIZE: f64 = 0.075;
+/// How far they are from the picture on a game's page
+const BESIDE: f64 = 0.012;
 /// How far the captions are from the pictures, whose shadow is between them
 const BELOW: f64 = 0.036;
 /// A line at the top right
@@ -167,6 +169,8 @@ enum Key {
     Cloud(Whereabouts),
     /// Below that: what there is of the BIOS files it needs
     Bios(Need),
+    /// Below that: it is encrypted. Are there keys that fit?
+    Lock(bool),
     /// On a game's page
     Lines,
     Note,
@@ -209,6 +213,7 @@ enum What {
     Tile { picture: Picture, window: bool, blur: bool, side: u32 },
     Cloud { place: Whereabouts, side: u32 },
     Bios { need: Need, side: u32 },
+    Lock { opens: bool, side: u32 },
     Blank { side: u32 },
 }
 
@@ -252,6 +257,11 @@ fn draw(artist: &mut menu::Artist, key: Key, what: What) -> Vec<(Key, Sprite)> {
                 Need::Missing => artwork::cross(&mut window),
                 Need::Hle => {}
             }
+            vec![(key, window)]
+        }
+        (What::Lock { opens, side }, key) => {
+            let mut window = artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 50.0);
+            artwork::lock(&mut window, opens);
             vec![(key, window)]
         }
         (What::Blank { side }, key) => vec![(key, artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0))],
@@ -431,9 +441,11 @@ pub struct Home {
     /// Copies of games from servers
     warm: Warm,
     /// The game that was selected last, where it is, and when that was seen
-    copy: Option<(PathBuf, (Whereabouts, Option<Need>), Instant)>,
+    copy: Option<(PathBuf, (Whereabouts, Option<Need>, Option<bool>), Instant)>,
     /// What a game needs of BIOS files, see `bios::need`
     pub needs: Box<dyn Fn(&Entry) -> Option<Need>>,
+    /// Can an encrypted game be played? See `unlock`
+    pub opens: Box<dyn Fn(&Entry) -> bool>,
     /// Titles of hacks and other files that are shown as one game, by its path
     pub also: HashMap<PathBuf, Vec<String>>,
     /// Games as a search in the background found them, which would change what is on the screen
@@ -546,7 +558,7 @@ pub struct Keys {
 impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
-            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None),
+            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None), opens: Box::new(|_| false),
             pending: None, also: HashMap::new(), fold: 0.0, keys: Keys::default(), boxed: None, leaves: false, corner: Default::default(), netplay: Default::default(), back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
@@ -1241,14 +1253,16 @@ impl Home {
         age < 1.0
     }
 
-    fn whereabouts(&mut self, item: usize) -> (Whereabouts, Option<Need>) {
-        let Kind::Game(game) = self.items[item].kind else { return (Whereabouts::Own, None) };
+    /// The last is for an encrypted game: are there keys that fit?
+    fn whereabouts(&mut self, item: usize) -> (Whereabouts, Option<Need>, Option<bool>) {
+        let Kind::Game(game) = self.items[item].kind else { return (Whereabouts::Own, None, None) };
         let path = &self.entries[game].path;
         // A search may add copies.
         match &self.copy {
             Some((last, here, since)) if last == path && since.elapsed() < Duration::from_secs(1) => *here,
             _ => {
-                let here = (self.warm.whereabouts(path), (self.needs)(&self.entries[game]));
+                let lock = self.entries[game].locked.then(|| (self.opens)(&self.entries[game]));
+                let here = (self.warm.whereabouts(path), (self.needs)(&self.entries[game]), lock);
                 self.copy = Some((path.clone(), here, Instant::now()));
                 here
             }
@@ -1408,8 +1422,9 @@ impl Home {
                         fading |= self.put_tinted(blurred, x - around - reach, y - around - reach, second, tint);
                     }
                 }
-                let (place, need) = if i == selected { self.whereabouts(child) } else { (Whereabouts::Own, None) };
-                let (corner, mut down) = (x + (TILE - CLOUD_SIZE * 0.75) * height, y - CLOUD_SIZE * 0.25 * height);
+                let (place, need, lock) = if i == selected { self.whereabouts(child) } else { (Whereabouts::Own, None, None) };
+                // Over its corner, and beside it once its page is open
+                let (corner, mut down) = (x + (TILE - CLOUD_SIZE * 0.75 * (1.0 - slide) + BESIDE * slide) * height, y - CLOUD_SIZE * 0.25 * height);
                 if place != Whereabouts::Own {
                     self.ask(Key::Cloud(place), What::Cloud { place, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
                     fading |= self.put(Key::Cloud(place), corner, down, focus * alpha);
@@ -1418,6 +1433,11 @@ impl Home {
                 if let Some(need) = need {
                     self.ask(Key::Bios(need), What::Bios { need, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
                     fading |= self.put(Key::Bios(need), corner, down, focus * alpha);
+                    down += CLOUD_SIZE * 1.1 * height;
+                }
+                if let Some(opens) = lock {
+                    self.ask(Key::Lock(opens), What::Lock { opens, side: (CLOUD_SIZE * height).round().max(1.0) as u32 });
+                    fading |= self.put(Key::Lock(opens), corner, down, focus * alpha);
                 }
                 // Only the selected one has its name below, and in the row above the heading is there.
                 if focus > 0.0 && above < 1.0 {

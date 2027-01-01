@@ -11,8 +11,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// Those that are here
-pub(super) fn count(dirs: &Dirs, rom: &Path) -> String {
-    match manuals::all(dirs, rom, &[]).len() as u64 {
+pub(super) fn count(dirs: &Dirs, system: &str, rom: &Path) -> String {
+    match manuals::all(dirs, rom, &[]).len() as u64 + manuals::included(dirs, system, rom).is_some() as u64 {
         0 => String::new(),
         n => tn!("{n} PDF", "{n} PDFs", n),
     }
@@ -32,6 +32,8 @@ type Connected = Arc<Mutex<Option<Box<dyn Server>>>>;
 
 /// Where to look for other manuals
 enum Look {
+    /// Not to look for: it is in the game.
+    Included,
     Server,
     ScreenScraper,
 }
@@ -59,7 +61,8 @@ impl Qt {
         let server: Connected = Arc::default();
         let mut far = Vec::new();
         let is_far = Address::of(rom).is_some();
-        let mut coming = if manuals::all(dirs, rom, &[]).is_empty() { self.look_there(rom, manuals::there) } else { Later::none() };
+        let included = manuals::included(dirs, system, rom);
+        let mut coming = if included.is_none() && manuals::all(dirs, rom, &[]).is_empty() { self.look_there(rom, manuals::there) } else { Later::none() };
         let mut said = String::new();
         let mut at = 0;
         loop {
@@ -84,6 +87,10 @@ impl Qt {
             let there = t!("on {server}", server = name);
             let mut lines: Vec<Line> = all.iter().map(|m| line(&m.id, if m.file.is_some() { "" } else { &there })).collect();
             let mut more = Vec::new();
+            if included.is_some() {
+                more.push(Look::Included);
+                lines.push(line(t!("Included Game Manual"), ""));
+            }
             if is_far {
                 more.push(Look::Server);
                 lines.push(line(t!("Scan Server for Manuals..."), &name));
@@ -97,7 +104,7 @@ impl Qt {
                 said if !said.is_empty() => said,
                 _ if on_its_way(rom).is_some() => on_its_way(rom).unwrap_or_default(),
                 _ if coming.is_coming() => t!("Looking for manuals on {server}...", server = name),
-                _ if all.is_empty() => t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display()),
+                _ if all.is_empty() && included.is_none() => t!("No manual found.\nDirectory: {folder}", folder = manuals::folder(dirs, rom).display()),
                 _ => String::new(),
             };
             // One that has come is in the list then.
@@ -119,6 +126,10 @@ impl Qt {
                 (Some(manual), _) => match self.open_manual(dirs, rom, manual, &server) {
                     Ok(()) if self.menu.is_none() => return Ok(()),
                     result => result,
+                },
+                (_, Some(Look::Included)) => match self.included_manual(dirs, &title, included.as_deref().unwrap_or_default()) {
+                    Ok(true) if self.menu.is_none() => return Ok(()),
+                    result => result.map(|_| ()),
                 },
                 (_, Some(Look::Server)) => self.far_manuals(rom).map(|found| {
                     (far, coming) = (found, Later::none());
@@ -286,12 +297,30 @@ impl Qt {
                 }
             }
         };
+        self.show_pdf(&file)
+    }
+
+    fn show_pdf(&mut self, file: &Path) -> Result<(), String> {
         if self.menu.is_none() {
             unsafe { rfq_open_file(CString::new(file.as_os_str().as_bytes()).unwrap_or_default().as_ptr()) };
             return Ok(());
         }
-        self.leaf_through(Booklet::open(&file)?);
+        self.leaf_through(Booklet::open(file)?);
         Ok(())
+    }
+
+    /// The one that is in the game, in the language that the user chooses. Ok(false): none was chosen.
+    fn included_manual(&mut self, dirs: &Dirs, title: &str, manual: &[u8]) -> Result<bool, String> {
+        let languages = crate::leaflet::languages(manual);
+        let n = if languages.len() > 1 {
+            let lines: Vec<Line> = languages.iter().map(|l| line(&l.1, "")).collect();
+            let Some((n, _)) = self.pick_at(title, "", "", &lines, 0, false) else { return Ok(false) };
+            n
+        } else {
+            0
+        };
+        let Some((language, _)) = languages.get(n) else { return Err(t!("The file is damaged or incomplete.").into()) };
+        self.show_pdf(&manuals::convert(dirs, manual, language)?).map(|()| true)
     }
 
     /// Until the user goes back

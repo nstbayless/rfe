@@ -49,7 +49,7 @@
   },
   "same": {"mupen64plus_next_gles3": "mupen64plus_next"},
   "left out": ["mupen64plus_next_gles2"],
-  "not started": {"3ds": ["cia"]},
+  "not started": {},
   "bios": {
     "nes": {
       "*": {}

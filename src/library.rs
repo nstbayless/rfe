@@ -38,6 +38,8 @@ pub struct Entry {
     pub sha1: Option<String>,
     /// The title of the game that it is a hack of; empty: it is none
     pub original: String,
+    /// Its contents are encrypted, so no core can play it. Only known of 3DS games
+    pub locked: bool,
 }
 
 impl Entry {
@@ -852,6 +854,25 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
         if stop.load(Relaxed) {
             break;
         }
+        // Keys for encrypted games are so small that they are fetched at once.
+        for (path, size, file) in bios.iter().filter_map(|(p, size)| Some((p, size, crate::unlock::kind(p)?))) {
+            if dirs.system.join(file).is_file() {
+                continue;
+            }
+            let keys = match (Address::of(path), &mut server) {
+                (Some(address), Some(remote)) => {
+                    let mut keys = Vec::new();
+                    remote.server.read(&address.path, 0, *size, &mut |b| {
+                        keys.extend_from_slice(b);
+                        keys.len() as u64 <= crate::unlock::KEYS_SIZE
+                    }).map(|()| keys).map_err(|e| e.to_string())
+                }
+                _ => std::fs::read(path).map_err(|e| e.to_string()),
+            };
+            if let Err(e) = keys.and_then(|k| crate::unlock::save_keys(dirs, file, &k)) {
+                lock().problem(format!("{}: {e}", path.display()));
+            }
+        }
         if let Err(e) = crate::bios::set(dirs, &stage, &closed, bios) {
             lock().problem(e);
         }
@@ -874,7 +895,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
         // With other databases, what was not certain may be found now; so it may with all of a file.
         let better = |path: &Path, k: &Seen| k.databases != stamp_of(path, stamp) || (k.part && server.as_ref().is_some_and(|s| s.is_warm(path)));
         let old = wanted.len();
-        wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && (!k.based || !k.exact && better(&f.0, k) || !k.hashed && server.as_ref().is_none_or(|s| s.is_warm(&f.0))))));
+        wanted.extend(there.iter().filter(|f| known.get(&f.0).is_some_and(|k| k.signature == f.1 && (!k.based || !k.tried || !k.exact && better(&f.0, k) || !k.hashed && server.as_ref().is_none_or(|s| s.is_warm(&f.0))))));
         again += wanted.len() - old;
         if let Some(server) = &mut server {
             // A hundred cartridges take as long as one disc.
@@ -936,7 +957,7 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 queue.push_back((path.clone(), signature.clone(), false));
                 lock().total += 1;
             }
-            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp_of(path, stamp), exact, part, dated: true, hashed: true, based: true, entry });
+            known.insert(path.clone(), Seen { signature: signature.clone(), databases: stamp_of(path, stamp), exact, part, dated: true, hashed: true, based: true, tried: true, entry });
             unsaved = true;
             lock().done += 1;
             if live && shown.elapsed() > UPDATE {
@@ -1022,7 +1043,12 @@ fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry,
     let date_in = |region: &str| date_of(checker, &title, &system, region).or_else(|| date_of(checker, original.as_deref()?, &system, region));
     let (date, year) = (date_in(""), date_in(&release.join(", ")).map(|d| d.0));
     let launch = launch(&system);
+    let locked = system == "3ds" && match readers::archive_entries(&file) {
+        Some(all) => all.iter().filter(|e| ["3ds", "cci", "cxi", "cia"].contains(&readers::ext_of(&e.name).as_str())).any(|e| crate::cartridge::is_encrypted(&**e)),
+        None => crate::cartridge::is_encrypted(&readers::FileSrc(file.clone())),
+    };
     let entry = Entry {
+        locked,
         path: path.into(), release: release.join(", "), year, disc, art, badges, system, sha1: game.sha1.clone(), original: original.as_deref().map(natural).unwrap_or_default(),
         tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher, date, launch },
     };
@@ -1118,6 +1144,8 @@ struct Seen {
     hashed: bool,
     /// So was what it is a hack of.
     based: bool,
+    /// So was whether it is encrypted.
+    tried: bool,
     /// None: not a game
     entry: Option<Entry>,
 }
@@ -1136,7 +1164,7 @@ fn load(store: &Path) -> Known {
         let path = PathBuf::from(path);
         let g = &file["game"];
         let entry = g.is_object().then(|| Entry {
-            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]), sha1: g["sha1"].as_str().map(String::from), original: text(&g["original"]),
+            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]), sha1: g["sha1"].as_str().map(String::from), original: text(&g["original"]), locked: g["locked"] == true,
             tags: Tags {
                 title: text(&g["title"]), console: text(&g["console"]), series: strings(&g["series"]), licenses: strings(&g["licenses"]),
                 publisher: g["publisher"].as_str().map(String::from),
@@ -1149,7 +1177,7 @@ fn load(store: &Path) -> Known {
         // Nor did they find it for every hack that the databases list. Now `false` stands for having none.
         let based = !text(&g["release"]).contains("Hack") || g.get("original").is_some_and(|o| o != "");
         let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| same_title(t) != same_title(&e.tags.title)).unwrap_or_default(), ..e } });
-        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, entry })
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, tried: g["system"] != "3ds" || g["locked"].is_boolean(), entry })
     }).collect()
 }
 
@@ -1175,11 +1203,12 @@ fn keep(store: &Path, known: &Known) -> Result<(), String> {
     let files: serde_json::Map<String, Value> = known.iter().filter_map(|(path, seen)| {
         let game = seen.entry.as_ref().map(|e| json!({
             "system": e.system, "release": e.release, "year": e.year, "disc": e.disc, "art": e.art, "badges": e.badges, "title": e.tags.title, "console": e.tags.console, "series": e.tags.series,
-            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher, "date": e.tags.date, "sha1": e.sha1, "original": e.original,
+            "subseries": e.tags.subseries, "licenses": e.tags.licenses, "publisher": e.tags.publisher, "date": e.tags.date, "sha1": e.sha1, "original": e.original, "locked": e.locked,
         }));
         // Not yet looked for: that is seen by there being none.
         let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); }
             if !seen.hashed { g.as_object_mut().map(|g| g.remove("sha1")); }
+            if !seen.tried || g["system"] != "3ds" { g.as_object_mut().map(|g| g.remove("locked")); }
             if is_alone(&g) { g["original"] = false.into(); }
             if !seen.based { g.as_object_mut().map(|g| g.remove("original")); }
             g

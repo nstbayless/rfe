@@ -322,6 +322,9 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
             eprintln!("{e}");
         }
     }
+    if system == "3ds" && !crate::stream::is_active() {
+        crate::unlock::begin(dirs, info.id, &mut content)?;
+    }
     // Achievements are of the game that is played.
     let played = if hacks.is_empty() { rom.to_path_buf() } else { content.path.clone() };
     if crate::stream::is_active() {

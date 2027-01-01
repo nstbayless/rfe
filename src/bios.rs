@@ -68,6 +68,10 @@ const HEADER: u64 = 512;
 fn known(path: &Path, size: impl FnOnce() -> u64) -> Option<(String, &'static str)> {
     let name = path.file_name()?.to_str()?;
     let lower = name.to_lowercase();
+    // Keys for encrypted games, see `unlock`. They may have any size.
+    if let Some(file) = crate::unlock::kind(path) {
+        return (1..=crate::unlock::KEYS_SIZE).contains(&size()).then(|| (file.into(), "3ds"));
+    }
     let (stem, ext) = lower.rsplit_once('.').unwrap_or((&lower, ""));
     if ["zip", "7z", "rar", "txt", "jpg", "png", "xml"].contains(&ext) {
         return None;
@@ -333,6 +337,10 @@ pub fn place(dirs: &Dirs, file: &File, copy: &Path) -> Result<(), String> {
         let all = std::fs::read(copy).map_err(failed)?;
         return crate::cores::write_atomic(&to, all.get(HEADER as usize..).unwrap_or_default()).map_err(|e| e.to_string());
     }
+    // The cache may be emptied, and keys are to stay.
+    if let Some(name) = crate::unlock::kind(Path::new(&file.place)) {
+        return std::fs::read(copy).map_err(failed).and_then(|keys| crate::unlock::save_keys(dirs, name, &keys));
+    }
     std::os::unix::fs::symlink(copy, &to).map_err(failed)
 }
 
@@ -360,7 +368,7 @@ mod tests {
             ("PSX - SCPH1001.BIN", 524288, ""), ("us_scd1_9210.bin", 131072, "bios_CD_U.bin"), ("syscard3.pce", 262656, "syscard3.pce"), ("Syscard3.pce", 262144, "syscard3.pce"),
             ("Nintendo Pokemon Mini (World).min", 4096, "bios.min"), ("bios.min", 4096, "bios.min"), ("my bios.bin", 4096, ""),
             ("panafz10.bin", 1048576, "panafz10.bin"), ("panafz1-kanji.bin", 1048576, ""), ("panafz10-norsa.bin", 1048576, "panafz10-norsa.bin"),
-            ("SCPH-77001_BIOS_V15_USA_220.ROM0", 4194304, "pcsx2/bios/SCPH-77001_BIOS_V15_USA_220.ROM0"), ("SCPH-77001_BIOS_V15_USA_220.ROM1", 4194304, ""), ("scph5501.zip", 524288, ""),
+            ("SCPH-77001_BIOS_V15_USA_220.ROM0", 4194304, "pcsx2/bios/SCPH-77001_BIOS_V15_USA_220.ROM0"), ("SCPH-77001_BIOS_V15_USA_220.ROM1", 4194304, ""), ("scph5501.zip", 524288, ""), ("AES_keys.txt", 900, "aes_keys.txt"), ("aes_keys.txt", 0, ""), ("SeedDB.bin", 59568, "seeddb.bin"), ("my aes_keys.txt", 900, ""),
         ] {
             assert_eq!(of(name, size), place, "{name} {size}");
         }

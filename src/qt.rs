@@ -1721,7 +1721,10 @@ impl Ui for Qt {
     }
 
     fn bring_bios(&mut self, dirs: &Dirs, core: &CoreInfo, system: &str, rom: &Path) -> Result<(), String> {
-        let asked = [crate::cores::bios(core.id, system, rom), crate::cores::useful_bios(core.id, system)].concat();
+        let mut asked = [crate::cores::bios(core.id, system, rom), crate::cores::useful_bios(core.id, system)].concat();
+        if system == "3ds" {
+            asked.extend::<[crate::cores::Bios; 2]>([&[(crate::unlock::KEY_FILE, "")], &[(crate::unlock::SEED_FILE, "")]]);
+        }
         for file in crate::bios::wanted(dirs, &self.settings, &asked, system) {
             let copy = match crate::bios::copy_of(dirs, &file) {
                 Some(copy) => copy,

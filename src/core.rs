@@ -1039,6 +1039,7 @@ impl Core {
             let api = Api::load(&lib).map_err(|e| t!("not a libretro core: {e}", e))?;
             crate::netplay::clock::give(api.init as *const c_void);
             crate::dns::give(api.init as *const c_void, &dirs.settings);
+            crate::unlock::give(api.init as *const c_void, path);
             // Never unloaded: cores leave threads and thread-local destructors behind.
             std::mem::forget(lib);
             if (api.api_version)() != 1 {

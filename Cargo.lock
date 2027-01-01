@@ -2816,6 +2816,7 @@ dependencies = [
 name = "rfe"
 version = "0.1.2"
 dependencies = [
+ "aes",
  "anyrender",
  "anyrender_vello_cpu",
  "blitz-dom",

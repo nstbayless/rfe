@@ -1,6 +1,6 @@
 //! libretro's file system, version 4: how cores read and write files if a frontend offers it. rfe only does
-//! while a disc is streamed. All other files are the usual ones then, too.
-use crate::stream;
+//! while a disc is streamed, or a 3DS game decrypted (`unlock`). All other files are the usual ones then, too.
+use crate::{stream, unlock};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -14,6 +14,8 @@ const VERSION: u32 = 4;
 enum Data {
     Here(File),
     Far(stream::Reader),
+    /// With where it is read next
+    Locked(std::sync::Arc<unlock::Unlocked>, u64),
 }
 
 pub struct Handle {
@@ -65,7 +67,7 @@ pub struct Info {
 
 /// The answer to GET_VFS_INTERFACE
 pub fn offer(info: &mut Info) -> bool {
-    if !stream::is_active() || info.version > VERSION {
+    if !(stream::is_active() || unlock::is_active()) || info.version > VERSION {
         return false;
     }
     (info.version, info.interface) = (VERSION, &INTERFACE);
@@ -94,6 +96,10 @@ unsafe extern "C" fn open(path: *const c_char, mode: c_uint, _hints: c_uint) -> 
     let Some(place) = path_of(path) else { return std::ptr::null_mut() };
     let (reads, writes, keeps) = (mode & 1 != 0, mode & 2 != 0, mode & 4 != 0);
     let data = match stream::find(&place) {
+        None if unlock::find(&place).is_some() => match unlock::find(&place) {
+            Some(game) if !writes => Data::Locked(game, 0),
+            _ => return std::ptr::null_mut(),
+        },
         Some(_) if writes => return std::ptr::null_mut(),
         Some(far) => Data::Far(far),
         None => {
@@ -119,6 +125,7 @@ unsafe extern "C" fn size(f: *mut Handle) -> i64 {
     match f.as_ref().map(|f| &f.data) {
         Some(Data::Here(f)) => f.metadata().map_or(-1, |m| m.len() as i64),
         Some(Data::Far(f)) => f.size() as i64,
+        Some(Data::Locked(f, _)) => f.size() as i64,
         None => -1,
     }
 }
@@ -127,6 +134,14 @@ unsafe fn moved(f: *mut Handle, to: SeekFrom) -> i64 {
     let at = match f.as_mut().map(|f| &mut f.data) {
         Some(Data::Here(f)) => f.seek(to),
         Some(Data::Far(f)) => f.seek(to),
+        Some(Data::Locked(f, at)) => {
+            let to = match to {
+                SeekFrom::Start(n) => Some(n),
+                SeekFrom::Current(by) => at.checked_add_signed(by),
+                SeekFrom::End(by) => f.size().checked_add_signed(by),
+            };
+            to.map(|n| { *at = n; n }).ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
+        }
         None => return -1,
     };
     at.map_or(-1, |n| n as i64)
@@ -155,6 +170,7 @@ unsafe extern "C" fn read(f: *mut Handle, to: *mut c_void, n: u64) -> i64 {
         let more = match &mut f.data {
             Data::Here(f) => f.read(&mut to[got..]),
             Data::Far(f) => f.read(&mut to[got..]),
+            Data::Locked(f, at) => f.read_at(*at, &mut to[got..]).inspect(|n| *at += *n as u64),
         };
         match more {
             Ok(0) => break,
@@ -202,6 +218,9 @@ unsafe fn look(path: *const c_char) -> (c_int, i64) {
     let Some(path) = path_of(path) else { return (0, 0) };
     if let Some(far) = stream::find(&path) {
         return (1, far.size() as i64);
+    }
+    if let Some(game) = unlock::find(&path) {
+        return (1, game.size() as i64);
     }
     let Ok(m) = std::fs::metadata(&path) else { return (0, 0) };
     (1 | if m.is_dir() { 2 } else { 0 } | if m.file_type().is_char_device() { 4 } else { 0 }, m.len() as i64)

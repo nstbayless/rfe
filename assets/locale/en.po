@@ -1770,6 +1770,16 @@ msgstr "cannot access the cache folder: {e}"
 msgid "The game cannot be read."
 msgstr "The game cannot be read."
 
+#: src/leaflet.rs src/qt/manual.rs src/unlock.rs
+#, fuzzy
+msgid "The file is damaged or incomplete."
+msgstr "The file is damaged or incomplete."
+
+#: src/leaflet.rs
+#, fuzzy
+msgid "This manual has letters that cannot be shown."
+msgstr "This manual has letters that cannot be shown."
+
 #: src/library.rs
 #, fuzzy
 msgid "Scanning folders…"
@@ -3345,6 +3355,11 @@ msgstr "Tracks, files, system area"
 #, fuzzy
 msgid "Can't launch early -- {kind} files cannot be streamed"
 msgstr "Can't launch early -- {kind} files cannot be streamed"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Can't launch early -- encrypted"
+msgstr "Can't launch early -- encrypted"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -4930,6 +4945,11 @@ msgstr "Sign-in required: enter your ScreenScraper key in ReallyFriendlyEmulator
 #, fuzzy
 msgid "Manual"
 msgstr "Manual"
+
+#: src/qt/manual.rs
+#, fuzzy
+msgid "Included Game Manual"
+msgstr "Included Game Manual"
 
 #: src/qt/manual.rs
 #, fuzzy
@@ -7488,6 +7508,36 @@ msgstr "Delay: {frames}"
 #, fuzzy
 msgid "By Console"
 msgstr "By Console"
+
+#: src/unlock.rs
+#, fuzzy
+msgid "This is an update for a game, not a game."
+msgstr "This is an update for a game, not a game."
+
+#: src/unlock.rs
+#, fuzzy
+msgid "This is downloadable content for a game, not a game."
+msgstr "This is downloadable content for a game, not a game."
+
+#: src/unlock.rs
+#, fuzzy
+msgid "The encryption of this game is not known."
+msgstr "The encryption of this game is not known."
+
+#: src/unlock.rs
+#, fuzzy
+msgid "This game needs a key of its own, which is not in the BIOS folder ({file})."
+msgstr "This game needs a key of its own, which is not in the BIOS folder ({file})."
+
+#: src/unlock.rs
+#, fuzzy
+msgid "The keys in the BIOS folder do not fit this game."
+msgstr "The keys in the BIOS folder do not fit this game."
+
+#: src/unlock.rs
+#, fuzzy
+msgid "This game is encrypted, and its keys are not in the BIOS folder ({file})."
+msgstr "This game is encrypted, and its keys are not in the BIOS folder ({file})."
 
 #: src/warm.rs
 #, fuzzy

@@ -198,7 +198,7 @@ impl Qt {
         if let Some(saved) = save_pages::summary(crate::saves::count(dirs, &game.path)) {
             lines.push(line(What::Saves, t!("Saved Data..."), saved, t!("Save data and save states of each patch set")));
         }
-        lines.push(line(What::Manual, t!("Manual..."), manual::count(dirs, &game.path), t!("PDF files and ScreenScraper")));
+        lines.push(line(What::Manual, t!("Manual..."), manual::count(dirs, &game.system, &game.path), t!("PDF files and ScreenScraper")));
         lines.push(line(What::Edit, t!("Metadata..."), String::new(), t!("Title, series, publisher, release, header")));
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
@@ -226,6 +226,9 @@ impl Qt {
         if !crate::stream::is_kind(&game.path) {
             let kind = game.path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
             return Some(Err(t!("Can't launch early -- {kind} files cannot be streamed", kind)));
+        }
+        if game.locked {
+            return Some(Err(t!("Can't launch early -- encrypted").into()));
         }
         if !crate::hacks::active(&self.settings, dirs, &game.system, &game.path).is_empty() {
             return Some(Err(t!("Can't launch early -- hacks enabled").into()));

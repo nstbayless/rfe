@@ -491,7 +491,9 @@ impl Qt {
         self.home.iter_mut().for_each(|h| h.leaves = self.from_window);
         if let Some(home) = &mut self.home {
             home.last = last;
-            let (dirs, settings) = (dirs.clone(), self.settings.clone());
+            let (folders, settings) = (dirs.clone(), self.settings.clone());
+            home.opens = Box::new(move |game| crate::unlock::can_open(&folders, &game.path));
+            let dirs = dirs.clone();
             home.needs = Box::new(move |game| {
                 let of = |there: &dyn Fn(&CoreInfo) -> bool| crate::cores::for_game(&settings, &game.system, &crate::settings::game_key(&game.system, &game.path), there);
                 // Without any the recommended one will be offered.
@@ -531,6 +533,7 @@ impl Qt {
         let mut waiting = 0;
         #[cfg(target_os = "android")]
         let mut updates = super::releases::Watch::new(dirs, &self.settings);
+        let mut scanned = true;
         let chosen = loop {
             let model = self.primary();
             let folders = !self.settings.folders().is_empty();
@@ -545,6 +548,10 @@ impl Qt {
                     refresh = home.is_on_page();
                 }
                 let scanning = library.progress().is_some();
+                // It may have brought keys.
+                if std::mem::replace(&mut scanned, scanning) && !scanning {
+                    self.home.iter_mut().for_each(|h| h.redraw());
+                }
                 if scanning {
                     self.retried.clear();
                 } else {

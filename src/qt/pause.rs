@@ -299,7 +299,7 @@ impl Qt {
                 subtitle = if crate::netplay::play::goes_on() { t!("The game goes on.") } else { t!("Paused") }.into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
-                let manual = manual::count(game.dirs(), game.rom());
+                let manual = manual::count(game.dirs(), game.system(), game.rom());
                 let console = game.consoles().map_or(String::new(), |(shown, count)| t!("{n} of {count}", n = shown + 1, count));
                 turns = self.several.is_some();
                 let value = |name| match name {

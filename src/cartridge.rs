@@ -76,6 +76,24 @@ pub fn files(game: &dyn Source, size: u64) -> Option<Vec<File>> {
     Some(all)
 }
 
+/// Is it a game that no core can read, as its contents are encrypted? Also of a .cia. `part` of a file is enough, from its start.
+pub fn is_encrypted(game: &dyn Source) -> bool {
+    let start = if let Some(cia) = gamechecker::headers::Cia::of(game) {
+        // The archive may have a layer of its own, which its list of contents says for each.
+        let count = game.read_at(cia.tmd + 0x1DE, 2).try_into().map_or(0, u16::from_be_bytes).min(64);
+        if game.read_at(cia.tmd + 0xB04, 0x30 * count as usize).chunks_exact(0x30).any(|c| c[7] & 1 != 0) {
+            return true;
+        }
+        cia.content
+    } else if game.read_at(0x100, 4) == b"NCSD" {
+        u32_at(&game.read_at(0x120, 4), 0).unwrap_or(0) as u64 * UNIT
+    } else {
+        0
+    };
+    let head = game.read_at(start, UNIT as usize);
+    head.len() == UNIT as usize && head[0x100..0x104] == *b"NCCH" && head[0x18F] & 4 == 0
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -134,5 +152,28 @@ pub mod tests {
         let with = |at: usize, value: u8| { let mut g = g.clone(); g[at] = value; files(&Bytes(g), size) };
         assert_eq!((with(0x118F, 0), with(0x100, 0), with(0x2000, 0), with(0x204C, 255), with(0x3117, 9), with(0x311F, 255)), (None, None, None, None, None, None));
         assert_eq!(files(&Bytes(g[..0x3110].to_vec()), size), None);
+    }
+
+    #[test]
+    fn encrypted_or_not() {
+        let card = game();
+        assert!(!is_encrypted(&Bytes(card.clone())) && !is_encrypted(&Bytes(card[0x1000..].to_vec())));
+        let mut locked = card.clone();
+        locked[0x118F] = 0;
+        assert!(is_encrypted(&Bytes(locked.clone())) && is_encrypted(&Bytes(locked[0x1000..].to_vec())));
+        // Nothing is said of what is not there, or is something else.
+        assert!(!is_encrypted(&Bytes(locked[..0x1000].to_vec())) && !is_encrypted(&Bytes(vec![0; 0x4000])) && !is_encrypted(&Bytes(Vec::new())));
+        // The header, no certificates or ticket, the list of one content, and that
+        let cia = |layer: u8, game: &[u8]| {
+            let mut c = vec![0u8; 0x2040 + 0xB40];
+            c[..4].copy_from_slice(&0x2020u32.to_le_bytes());
+            c[16..20].copy_from_slice(&0xB34u32.to_le_bytes());
+            c[24..28].copy_from_slice(&(game.len() as u32).to_le_bytes());
+            c[0x2040 + 0x1DF] = 1;
+            c[0x2040 + 0xB04 + 7] = layer;
+            c.extend(game);
+            Bytes(c)
+        };
+        assert!(!is_encrypted(&cia(0, &card[0x1000..])) && is_encrypted(&cia(0, &locked[0x1000..])) && is_encrypted(&cia(1, &[7; 0x400])));
     }
 }
