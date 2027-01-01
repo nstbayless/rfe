@@ -1883,6 +1883,14 @@ public:
         form->addRow(T("Stick deadzone for buttons:"), far);
         auto *fps = check("fps", T("Show FPS"), T("Frames per second during play"));
         auto *popping = check("popping", T("Mask audio popping"), T("Slows the sound slightly when a game lags"));
+        form = tab(T("User Interface"));
+        auto *confirm = new QComboBox;
+        confirm->addItem(T("Auto"), "auto");
+        confirm->addItem(T("Circle"), "circle");
+        confirm->addItem(T("Cross"), "cross");
+        confirm->setCurrentIndex(std::max(0, confirm->findData(before["confirm"].toString())));
+        confirm->setToolTip(T("The other button cancels. Auto: Cross on PS5, and on older ones Circle in East Asia"));
+        form->addRow(T("PlayStation gamepad confirm:"), confirm);
         form = tab(T("Suspend Menu"));
         auto *hold = new QComboBox;
         for (int seconds : {0, 1, 2, 3, 5})
@@ -2091,7 +2099,7 @@ public:
                 placed[console] = QJsonArray{layout->currentData().toString(), ratio->currentText()};
             QJsonObject now{{"achievements", enabled->isChecked()}, {"hardcore", hardcore->isChecked()}, {"indicators", indicators->isChecked()},
                             {"hold", hold->currentData().toInt()}, {"guide", guide->isChecked()}, {"grips", grips->isChecked()}, {"focus", focus->isChecked()},
-                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"popping", popping->isChecked()},
+                            {"unplug", unplug->currentData().toString()}, {"fps", fps->isChecked()}, {"popping", popping->isChecked()}, {"confirm", confirm->currentData().toString()},
                             {"check updates", updates->isChecked()}, {"dual screens", placed}, {"dead zone", far->value()},
                             {"retroachievements key", retro->text().trimmed()}, {"plaza key", plaza->text().trimmed()}, {"scraper key", scraper->text().trimmed()},
                             {"web", webNow()}};

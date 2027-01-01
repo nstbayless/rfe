@@ -2224,6 +2224,21 @@ msgstr "positional (touch)"
 msgid "transposed (touch)"
 msgstr "transposed (touch)"
 
+#: src/mappings.rs src/netplay/near.rs src/qt.cpp
+#, fuzzy
+msgid "Auto"
+msgstr "Auto"
+
+#: src/mappings.rs src/qt.cpp
+#, fuzzy
+msgid "Circle"
+msgstr "Circle"
+
+#: src/mappings.rs src/qt.cpp
+#, fuzzy
+msgid "Cross"
+msgstr "Cross"
+
 #: src/mappings.rs
 #, fuzzy
 msgid "missing \"gamepads\""
@@ -2678,11 +2693,6 @@ msgstr "Not ready: {players}"
 #, fuzzy
 msgid "The game ended unexpectedly, and with it the connection."
 msgstr "The game ended unexpectedly, and with it the connection."
-
-#: src/netplay/near.rs
-#, fuzzy
-msgid "Auto"
-msgstr "Auto"
 
 #: src/netplay/near.rs
 #, fuzzy
@@ -3946,7 +3956,7 @@ msgstr "Developer ID and password. Format: id:password"
 msgid "Server cache"
 msgstr "Server cache"
 
-#: src/qt/home.rs
+#: src/qt/home.rs src/qt.cpp
 #, fuzzy
 msgid "User Interface"
 msgstr "User Interface"
@@ -4153,8 +4163,8 @@ msgstr "Games folders, box art, scanning and the server cache"
 
 #: src/qt/home.rs
 #, fuzzy
-msgid "Dual screen, FPS, stick deadzone"
-msgstr "Dual screen, FPS, stick deadzone"
+msgid "Dual screen, FPS, stick deadzone, audio"
+msgstr "Dual screen, FPS, stick deadzone, audio"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4296,15 +4306,15 @@ msgstr "Volume of each sound"
 msgid "In-game suspend options"
 msgstr "In-game suspend options"
 
-#: src/qt/home.rs src/qt.cpp
+#: src/qt/home.rs
 #, fuzzy
-msgid "Mask audio popping"
-msgstr "Mask audio popping"
+msgid "PlayStation gamepad confirm"
+msgstr "PlayStation gamepad confirm"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
-msgid "Slows the sound slightly when a game lags"
-msgstr "Slows the sound slightly when a game lags"
+msgid "The other button cancels. Auto: Cross on PS5, and on older ones Circle in East Asia"
+msgstr "The other button cancels. Auto: Cross on PS5, and on older ones Circle in East Asia"
 
 #: src/qt/home.rs
 #, fuzzy
@@ -4345,6 +4355,16 @@ msgstr "Stick deadzone for buttons"
 #, fuzzy
 msgid "How far a stick is pushed to press a button, such as a C button"
 msgstr "How far a stick is pushed to press a button, such as a C button"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Mask audio popping"
+msgstr "Mask audio popping"
+
+#: src/qt/home.rs src/qt.cpp
+#, fuzzy
+msgid "Slows the sound slightly when a game lags"
+msgstr "Slows the sound slightly when a game lags"
 
 #: src/qt/home.rs src/qt.cpp
 #, fuzzy
@@ -6771,6 +6791,11 @@ msgstr "Size ratio:"
 #, fuzzy
 msgid "Stick deadzone for buttons:"
 msgstr "Stick deadzone for buttons:"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "PlayStation gamepad confirm:"
+msgstr "PlayStation gamepad confirm:"
 
 #: src/qt.cpp
 #, fuzzy

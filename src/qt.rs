@@ -592,6 +592,7 @@ impl Qt {
         let secrets = Secrets { path: dirs.secrets.clone() };
         crate::look::set(Settings::new(dirs.settings.clone()).look());
         crate::input::set_dead_zone(Settings::new(dirs.settings.clone()).dead_zone());
+        mappings::set_confirm(Settings::new(dirs.settings.clone()).confirm());
         let menu = big_picture.then(|| Menu::new(&sdl));
         if big_picture {
             crate::gamescope::watch();

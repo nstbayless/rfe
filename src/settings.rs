@@ -2,6 +2,7 @@
 use crate::dns::Rule;
 use crate::dual::{Arrangement, Layout, Ratio};
 use crate::look::{self, Look};
+use crate::mappings::Confirm;
 use crate::stress::{Test, MOST_CONSOLES, MOST_FRAMES};
 use crate::warm::{Limits, GIB, MIB};
 use crate::cores::write_atomic;
@@ -500,6 +501,17 @@ impl Settings {
         self.set(INTERFACE, "play", "stick_as_button", percent.into())
     }
 
+    /// What says yes in the menus on a PlayStation gamepad
+    pub fn confirm(&self) -> Confirm {
+        Confirm::from_id(self.section(INTERFACE, "play").get("playstation confirm").and_then(Value::as_str).unwrap_or_default())
+    }
+
+    pub fn set_confirm(&self, how: Confirm) -> Result<(), String> {
+        self.set(INTERFACE, "play", "playstation confirm", how.id().into())?;
+        crate::mappings::set_confirm(how);
+        Ok(())
+    }
+
     pub fn pause_by(&self) -> PauseBy {
         let set = self.section(INTERFACE, "pause");
         let is = |key: &str| set.get(key).and_then(Value::as_bool).unwrap_or(true);
@@ -643,6 +655,9 @@ mod tests {
         assert!(s.dead_zone() == 75 && s.set_dead_zone(60).is_ok() && s.dead_zone() == 60);
         assert!(!s.shows_fps() && s.set_shows_fps(true).is_ok() && s.shows_fps());
         assert!(s.masks_popping() && s.set_masks_popping(false).is_ok() && !s.masks_popping());
+        assert!(s.confirm() == Confirm::Auto && s.set_confirm(Confirm::Auto).is_ok());
+        s.set(INTERFACE, "play", "playstation confirm", "circle".into()).unwrap();
+        assert_eq!(s.confirm(), Confirm::Circle);
         let how = Arrangement { layout: Layout::LeftRight, ratio: Ratio(7, 5) };
         assert!(s.dual_screen("nds") == Arrangement::default() && s.set_dual_screen("nds", how).is_ok() && s.dual_screen("nds") == how);
         let by = s.pause_by();

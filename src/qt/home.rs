@@ -95,6 +95,7 @@ enum Setting {
     ShowScan,
     ShowFps,
     MaskPopping,
+    Confirm,
     DeadZone,
     /// A number in `dual_lines`
     /// A system with several screens, and a line of `dual_lines`
@@ -1014,7 +1015,7 @@ impl Qt {
         match group {
             Group::Main => vec![
                 Line { mark: changed || none, ..open(Group::Library, t!("Games folders, box art, scanning and the server cache")) },
-                open(Group::Emulation, t!("Dual screen, FPS, stick deadzone")),
+                open(Group::Emulation, t!("Dual screen, FPS, stick deadzone, audio")),
                 open(Group::Interface, t!("Colours, sounds, suspend menu")),
                 open(Group::Netplay, t!("Username, colour, stress test")),
                 open(Group::Web, if cfg!(target_os = "android") { t!("Not supported on Android") } else { t!("Play with a phone's browser as the gamepad") }),
@@ -1036,7 +1037,7 @@ impl Qt {
                 open(Group::Colours, t!("Windows, background, players")),
                 open(Group::Sounds, t!("Volume of each sound")),
                 open(Group::Pause, t!("In-game suspend options")),
-                line(Setting::MaskPopping, t!("Mask audio popping"), on_off(self.settings.masks_popping()), t!("Slows the sound slightly when a game lags")),
+                line(Setting::Confirm, t!("PlayStation gamepad confirm"), self.settings.confirm().name().into(), t!("The other button cancels. Auto: Cross on PS5, and on older ones Circle in East Asia")),
                 #[cfg(target_os = "android")]
                 line(Setting::Orientation, t!("Screen orientation"), match crate::android::orientation(None).as_deref() {
                     Ok("landscape") => t!("Landscape"),
@@ -1048,6 +1049,7 @@ impl Qt {
                 open(Group::DualScreen, t!("Where the console's screens are shown")),
                 line(Setting::ShowFps, t!("Show FPS"), on_off(self.settings.shows_fps()), t!("Frames per second during play")),
                 line(Setting::DeadZone, t!("Stick deadzone for buttons"), format!("{}%", self.settings.dead_zone()), t!("How far a stick is pushed to press a button, such as a C button")),
+                line(Setting::MaskPopping, t!("Mask audio popping"), on_off(self.settings.masks_popping()), t!("Slows the sound slightly when a game lags")),
             ],
             Group::DualScreen => crate::dual::systems().into_iter().flat_map(|system| {
                 let lines = super::pause::dual_lines(self.settings.dual_screen(system));
@@ -1206,6 +1208,7 @@ impl Qt {
             Setting::ShowScan => settings.set_shows_scan(!settings.shows_scan()),
             Setting::ShowFps => settings.set_shows_fps(!settings.shows_fps()),
             Setting::MaskPopping => settings.set_masks_popping(!settings.masks_popping()),
+            Setting::Confirm => settings.set_confirm(settings.confirm().next(up != Some(false))),
             Setting::DeadZone => {
                 settings.set_dead_zone(step(&DEAD_ZONES, settings.dead_zone().into(), up) as u32)?;
                 crate::input::set_dead_zone(settings.dead_zone());
@@ -1303,6 +1306,7 @@ impl Qt {
             Setting::ShowScan => settings.set_shows_scan(usual.shows_scan()),
             Setting::ShowFps => settings.set_shows_fps(usual.shows_fps()),
             Setting::MaskPopping => settings.set_masks_popping(usual.masks_popping()),
+            Setting::Confirm => settings.set_confirm(usual.confirm()),
             Setting::DeadZone => {
                 settings.set_dead_zone(usual.dead_zone())?;
                 crate::input::set_dead_zone(settings.dead_zone());

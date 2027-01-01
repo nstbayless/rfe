@@ -8,6 +8,7 @@ use crate::sdl::{Axis, Button};
 use crate::setup::{known_buttons, PadType, Setup, WAYS};
 use serde_json::{json, Map, Value};
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, RwLock};
 
 const SHIPPED: &str = include_str!("../assets/gamepads/mappings.json");
@@ -32,6 +33,67 @@ pub const CUSTOM: &str = mark!("custom");
 pub const NAMES: [&str; 4] = [mark!("standard"), mark!("nominal"), mark!("positional"), mark!("transposed")];
 /// The same, but made for the stylus, see `with_touch`
 pub const TOUCH_NAMES: [&str; 4] = [mark!("standard (touch)"), mark!("nominal (touch)"), mark!("positional (touch)"), mark!("transposed (touch)")];
+
+/// Which button says yes in rfe's menus on a PlayStation gamepad; the other one of the two says no.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Confirm {
+    /// Cross on a PlayStation 5's. Before that it was Circle in East Asia.
+    #[default]
+    Auto,
+    Circle,
+    Cross,
+}
+
+impl Confirm {
+    pub const ALL: [(Confirm, &'static str); 3] = [(Confirm::Auto, "auto"), (Confirm::Circle, "circle"), (Confirm::Cross, "cross")];
+
+    pub fn id(self) -> &'static str {
+        Confirm::ALL[self as usize].1
+    }
+
+    pub fn from_id(id: &str) -> Confirm {
+        Confirm::ALL.iter().find(|c| c.1 == id).map_or(Confirm::Auto, |c| c.0)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Confirm::Auto => t!("Auto"),
+            Confirm::Circle => t!("Circle"),
+            Confirm::Cross => t!("Cross"),
+        }
+    }
+
+    pub fn next(self, up: bool) -> Confirm {
+        Confirm::ALL[(self as usize + if up { 1 } else { 2 }) % 3].0
+    }
+
+    /// Is it Circle on this gamepad? `locale`: the user's
+    fn is_circle(self, model: Model, locale: &str) -> bool {
+        model.faces == Faces::Shapes && match self {
+            Confirm::Auto => model.kind != Kind::Ps5 && is_east_asian(locale),
+            set => set == Confirm::Circle,
+        }
+    }
+}
+
+/// "ja_JP.UTF-8"
+fn is_east_asian(locale: &str) -> bool {
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    match locale.split_once('_') {
+        Some((_, country)) => ["JP", "TW", "KR", "KP", "CN", "HK", "MO"].contains(&country),
+        None => ["ja", "ko", "zh"].contains(&locale),
+    }
+}
+
+static CONFIRM: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_confirm(how: Confirm) {
+    CONFIRM.store(how as u8, Relaxed);
+}
+
+fn on_circle(model: Model) -> bool {
+    Confirm::ALL[CONFIRM.load(Relaxed) as usize].0.is_circle(model, &crate::text::locale())
+}
 
 /// rfe's own menus. Of several, the first is the one to be shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -248,7 +310,11 @@ impl Book {
         list.unwrap_or((Vec::new(), Kind::Standard))
     }
 
-    fn ui(&self, model: Model) -> Controls {
+    /// `circle`: see `Confirm`
+    fn ui(&self, model: Model, circle: bool) -> Controls {
+        // The player's file goes before the settings.
+        let own = || self.chain_of(model).iter().any(|key| self.files[0].get(key).and_then(|pad| pad.get("ui")).is_some_and(|ui| ui.get("confirm").or(ui.get("cancel")).is_some()));
+        let (yes, no) = if circle && !own() { ("cancel", "confirm") } else { ("confirm", "cancel") };
         let list = |name: &str| -> Option<Vec<Source>> {
             let (said, kind) = self.find(model, |pad| pad.get("ui")?.get(name))?;
             Some(each(said).iter().filter_map(|n| source(n, kind, model)).filter(|s| model.has(*s)).collect())
@@ -257,9 +323,9 @@ impl Book {
         let delete = list("delete").unwrap_or_default();
         Controls {
             alt2: list("alt2").unwrap_or_else(|| delete.clone()),
-            confirm: list("confirm").unwrap_or_default(),
+            confirm: list(yes).unwrap_or_default(),
             finish: list("finish").unwrap_or_default(),
-            cancel: list("cancel").unwrap_or_default(),
+            cancel: list(no).unwrap_or_default(),
             alt: list("alt").unwrap_or_default(),
             delete,
             ways: [
@@ -273,7 +339,7 @@ impl Book {
 }
 
 pub fn ui(model: Model) -> Controls {
-    book().ui(model)
+    book().ui(model, on_circle(model))
 }
 
 /// What the player says a device is, by its maker's and its product's number
@@ -601,14 +667,15 @@ fn with_touch(book: &Book, system: &str, model: Model, pad: &PadType, plain: &La
 
 /// The mappings to choose from, the first of which is chosen at first, unless there is `custom`. On Android that is one for the stylus.
 pub fn mappings(system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
-    mappings_on(cfg!(target_os = "android"), system, model, pad, custom)
+    mappings_on(cfg!(target_os = "android"), on_circle(model), system, model, pad, custom)
 }
 
-/// `touch_first`: those of `with_touch` go before the others.
-fn mappings_on(touch_first: bool, system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
+/// `touch_first`: those of `with_touch` go before the others. `circle`: see `Confirm`
+fn mappings_on(touch_first: bool, circle: bool, system: &str, model: Model, pad: &PadType, custom: Option<Layout>) -> (Vec<Mapping>, usize) {
     let book = book();
     let builder = || Builder { book: &book, system, model, pad, layout: [None; TARGETS], shared: None, also: Vec::new() };
     let mut all: Vec<Mapping> = Vec::new();
+    let mut preferred: Option<Layout> = None;
     let mut add = |name: &str, layout: Layout, mut warnings: Vec<String>| {
         if name == CUSTOM || !all.iter().any(|m| m.layout == layout) {
             warnings.extend(shortcomings(system, model, pad, &layout));
@@ -655,7 +722,11 @@ fn mappings_on(touch_first: bool, system: &str, model: Model, pad: &PadType, cus
                 warnings.extend(problems.into_iter().map(|p| format!("mappings.json: {p}")));
                 let by_name = one.get("rest").is_some_and(|r| r == "nominal");
                 let name = if elsewhere(one) { "transposed" } else if by_name && !nominal { "standard" } else { one.get("name").and_then(Value::as_str).unwrap_or(mark!("unnamed")) };
-                add(name, b.finish(if by_name { By::Name } else { By::Place }), warnings);
+                let layout = b.finish(if by_name { By::Name } else { By::Place });
+                if model.faces == Faces::Shapes && one.get("confirm").is_some_and(|c| c == if circle { "right" } else { "bottom" }) {
+                    preferred.get_or_insert_with(|| layout.clone());
+                }
+                add(name, layout, warnings);
                 continue;
             }
         };
@@ -699,7 +770,8 @@ fn mappings_on(touch_first: bool, system: &str, model: Model, pad: &PadType, cus
         let warnings = shortcomings(system, model, pad, &all[0].layout);
         all[0].warnings = warnings;
     }
-    (all, 0)
+    let first = preferred.and_then(|p| all.iter().position(|m| m.layout == p)).unwrap_or(0);
+    (all, first)
 }
 
 /// "Left stick" for "Left stick up"
@@ -805,7 +877,7 @@ pub fn everything() -> String {
             }).collect();
             systems.insert(entry.into(), list.into());
         }
-        let ui = book.ui(model);
+        let ui = book.ui(model, on_circle(model));
         pads.insert(kind.id().into(), json!({
             "ui": { "confirm": labels(&ui.confirm), "finish": labels(&ui.finish), "cancel": labels(&ui.cancel), "alt": labels(&ui.alt), "delete": labels(&ui.delete) },
             "mappings": systems,
@@ -870,9 +942,9 @@ mod tests {
         assert_eq!(names(&all("saturn", SwitchPro)), ["nominal", "positional"]);
         // PlayStation's: as on an Xbox gamepad
         for system in ["megadrive", "saturn"] {
-            let m = all(system, Ps5);
-            assert_eq!(names(&m), ["standard", "positional", "transposed"]);
-            assert_eq!(on(system, Ps5, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["Cross", "Circle", "Triangle", "Square", "L1", "R1"]);
+            let (m, first) = mappings(system, Ps5.into(), &pad(system), None);
+            assert_eq!((names(&m), first), (vec!["standard (Japan)", "standard (International)", "positional", "transposed"], 1));
+            assert_eq!(on(system, Ps5, &m[first], &["A", "B", "C", "X", "Y", "Z"]), ["Cross", "Circle", "Triangle", "Square", "L1", "R1"]);
         }
         // PlayStation on either side: by place
         let m = all("snes", Ps5);
@@ -966,7 +1038,7 @@ mod tests {
         other.targets.extend(crate::setup::WAYS.iter().enumerate().map(|(i, w)| (20 + i, format!("C-Stick / Pointer {w}"))));
         for (system, pad, touch) in [("nds", &ds, 13), ("3ds", &other, 15)] {
             for kind in [Kind::Standard, Kind::Xbox360, Kind::Ps5, Kind::SwitchPro, Kind::Steam2] {
-                let list = |first| mappings_on(first, system, kind.into(), pad, None).0;
+                let list = |first| mappings_on(first, false, system, kind.into(), pad, None).0;
                 let (usual, android) = (list(false), list(true));
                 let is_touch = |m: &Mapping| m.name.ends_with(" (touch)");
                 // The same ones, in another order
@@ -982,10 +1054,39 @@ mod tests {
             }
             // A keyboard and the buttons on a touch screen are as they were, and so are gamepads without a second stick.
             for kind in [Kind::Keyboard, Kind::Touch, Kind::Snes] {
-                assert!(mappings_on(true, system, kind.into(), pad, None) == mappings_on(false, system, kind.into(), pad, None), "{system} {kind:?}");
+                assert!(mappings_on(true, false, system, kind.into(), pad, None) == mappings_on(false, false, system, kind.into(), pad, None), "{system} {kind:?}");
             }
         }
-        assert!(mappings_on(true, "psx", Kind::Xbox360.into(), &pad("psx"), None).0.iter().all(|m| !m.name.contains("touch")));
+        assert!(mappings_on(true, false, "psx", Kind::Xbox360.into(), &pad("psx"), None).0.iter().all(|m| !m.name.contains("touch")));
+    }
+
+    /// Circle confirms in East Asia, but not on a PlayStation 5's gamepad.
+    #[test]
+    fn what_confirms_on_a_playstation_gamepad() {
+        use Confirm::*;
+        let (ps4, ps5) = (Model::from(Kind::Ps4), Model::from(Kind::Ps5));
+        for (locale, circle) in [("ja_JP.UTF-8", true), ("ko_KR", true), ("zh_HK.UTF-8", true), ("en_MO", true), ("ja", true), ("en_US.UTF-8", false), ("zh_SG", false), ("th_TH", false), ("C", false), ("", false)] {
+            assert_eq!([Auto.is_circle(ps4, locale), Auto.is_circle(Kind::Ps1.into(), locale), Auto.is_circle(ps5, locale)], [circle, circle, false], "{locale}");
+            assert!([ps4, ps5].iter().all(|m| Circle.is_circle(*m, locale) && !Cross.is_circle(*m, locale)) && !Circle.is_circle(Kind::Xbox360.into(), locale));
+        }
+        assert_eq!(Confirm::ALL.map(|c| (Confirm::from_id(c.1), c.0.next(true), c.0.next(false))), [(Auto, Circle, Cross), (Circle, Cross, Auto), (Cross, Auto, Circle)]);
+        let (bottom, right) = (vec![Source::Button(Button::South)], vec![Source::Button(Button::East)]);
+        let shipped = Book::new(Map::new(), Vec::new());
+        for (circle, yes, no) in [(false, &bottom, &right), (true, &right, &bottom)] {
+            let ui = shipped.ui(ps4, circle);
+            assert_eq!((&ui.confirm, &ui.cancel), (yes, no));
+            // A is where that is. The list is the same.
+            for system in ["megadrive", "segacd", "32x", "saturn"] {
+                let (all, first) = mappings_on(false, circle, system, ps4, &pad(system), None);
+                assert_eq!((names(&all), first), (vec!["standard (Japan)", "standard (International)", "positional", "transposed"], !circle as usize));
+                let on = |buttons: &[&str]| on(system, Kind::Ps4, &all[first], buttons);
+                assert_eq!(on(&["A", "B"]), if circle { ["Circle", "Cross"] } else { ["Cross", "Circle"] });
+                assert_eq!(on(&["C", "X", "Y", "Z"]), ["Triangle", "Square", "L1", "R1"]);
+            }
+        }
+        // What the player's file says is not changed.
+        let own = Book::new(gamepads(r#"{"gamepads": {"ps4": {"ui": {"confirm": ["Cross"], "cancel": ["Circle"]}}}}"#).unwrap(), Vec::new());
+        assert_eq!((own.ui(ps4, true).confirm, own.ui(ps5, true).confirm), (bottom, right));
     }
 
     #[test]
@@ -1011,7 +1112,10 @@ mod tests {
             assert_eq!((names(&m), on("n64", kind, &m[0], &n64)), (vec!["positional", "nominal"], by_place.to_vec()), "{kind:?}");
             assert_eq!(on("n64", kind, &m[1], &n64), ["A", "B", "X", "C", "Y", "Z"], "{kind:?}");
         }
-        assert_eq!(on("megadrive", GameCube, &all("megadrive", GameCube)[0], &six), ["A", "B", "R", "X", "Y", "L"]);
+        let m = all("megadrive", GameCube);
+        let seven = ["A", "B", "C", "X", "Y", "Z", "Mode"];
+        assert_eq!((names(&m), on("megadrive", GameCube, &m[0], &seven)), (vec!["standard", "positional"], vec!["A", "B", "Y", "X", "L", "R", "Z"]));
+        assert_eq!(on("megadrive", GameCube, &m[1], &seven), ["B", "A", "X", "L", "Y", "R", "Z"]);
         assert_eq!(on("snes", N64, &all("snes", N64)[0], &["Y", "B", "X", "A"]), ["B", "A", "C left", "C down"]);
         assert_eq!(on("nes", Genesis3, &all("nes", Genesis3)[0], &["B", "A", "Select"]), ["B", "C", "A"]);
         assert_eq!(on("nes", Wii, &all("nes", Wii)[0], &["B", "A", "D-pad up"]), ["1", "2", "D-pad right"]);
@@ -1117,10 +1221,10 @@ mod tests {
             [8, 0].map(|t| b.layout[t].unwrap().label(kind.into()))
         };
         assert_eq!((build(Kind::Xbox360), build(Kind::Ps5), build(Kind::SwitchPro)), (["A", "LB"], ["Cross", "L1"], ["B", "L"]));
-        assert_eq!(book.ui(Kind::Ps5.into()).alt, [Source::Button(Button::West)]);
+        assert_eq!(book.ui(Kind::Ps5.into(), false).alt, [Source::Button(Button::West)]);
         // The rest of ui is still ours.
-        assert_eq!(book.ui(Kind::Ps5.into()).confirm, [Source::Button(Button::South)]);
-        assert_eq!(book.ui(Kind::Ps5.into()).finish, [Source::Button(Button::Start)]);
+        assert_eq!(book.ui(Kind::Ps5.into(), false).confirm, [Source::Button(Button::South)]);
+        assert_eq!(book.ui(Kind::Ps5.into(), false).finish, [Source::Button(Button::Start)]);
     }
 
     /// Where the buttons of a Wii Remote held sideways are, on other gamepads
@@ -1150,7 +1254,7 @@ mod tests {
 
     #[test]
     fn menus() {
-        let ui = |kind: Kind| book().ui(kind.into());
+        let ui = |kind: Kind| book().ui(kind.into(), false);
         assert_eq!(ui(Kind::SwitchPro).confirm[0], Source::Button(Button::East));
         assert_eq!((ui(Kind::GameCube).cancel[0], ui(Kind::GameCube).alt[0]), (Source::Button(Button::West), Source::Button(Button::North)));
         assert_eq!(ui(Kind::Wii).ways[0], [Source::Button(Button::DPadRight)]);
@@ -1170,14 +1274,14 @@ mod tests {
         let mut nintendo = Model::from(Kind::Standard);
         nintendo.faces = Faces::Bayx;
         for model in [Kind::Standard.into(), nintendo, Kind::SwitchPro.into(), Kind::Snes.into()] {
-            let ui = book().ui(model);
+            let ui = book().ui(model, false);
             assert_eq!((ui.alt[0], ui.delete[0]), (Source::Button(Button::North), Source::Button(Button::West)), "{model:?}");
         }
         assert_eq!(ui(Kind::Ps5).scroll, [true, false].map(|up| vec![Source::Axis(Axis::RightY, up)]));
         assert!([Kind::Nes, Kind::Snes].iter().all(|k| ui(*k).scroll.iter().all(Vec::is_empty)));
         // By number, as SDL counts
         let (book, _) = with(r#"{"gamepads": {"ps4": {"ui": {"confirm": [1, "Options"], "cancel": 0}}}}"#, Kind::Ps4.into(), "nes");
-        let ui = book.ui(Kind::Ps4.into());
+        let ui = book.ui(Kind::Ps4.into(), false);
         assert_eq!((ui.confirm, ui.cancel), (vec![Source::Button(Button::East), Source::Button(Button::Start)], vec![Source::Button(Button::South)]));
     }
 

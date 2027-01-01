@@ -6,6 +6,7 @@ use super::*;
 use super::pause::ago;
 use crate::achievements::{self, Account, Achievement, Kind, Listing, Session, Status};
 use crate::library::{picture_now, picture_there, Entry};
+use crate::mappings::Confirm;
 use crate::settings::PauseBy;
 use crate::warm::Warm;
 use std::sync::{mpsc, Arc};
@@ -355,7 +356,7 @@ extern "C" fn rfe_options() -> *mut c_char {
         "check updates": settings.checks_updates(), "no updates": crate::releases::may_replace().err(), "version": crate::releases::VERSION,
         "dual screens": crate::dual::systems().into_iter().map(|s| (s, settings.dual_screen(s))).map(|(s, how)| [s.into(), crate::detect::named(s).name, how.layout.id().into(), how.ratio.to_string()]).collect::<Vec<_>>(), "layouts": Layout::all().map(|l| [l.id(), l.name(), l.about()]).collect::<Vec<_>>(), "with ratio": Layout::all().filter(|l| l.has_ratio()).map(Layout::id).collect::<Vec<_>>(),
         "ratios": Ratio::all().map(|r| r.to_string()).collect::<Vec<_>>(), "dead zone": settings.dead_zone(),
-        "fps": settings.shows_fps(), "popping": settings.masks_popping(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
+        "fps": settings.shows_fps(), "popping": settings.masks_popping(), "confirm": settings.confirm().id(), "account": Account::load(&secrets).map(|a| a.user), "hold": by.hold, "guide": by.guide, "grips": by.grips, "focus": by.focus, "unplug": by.unplug.id(),
         "retroachievements key": secrets.get(RETROACHIEVEMENTS), "plaza key": secrets.get(ROMHACK_PLAZA), "scraper key": secrets.get(SCREENSCRAPER),
         "web": web_json(&settings.web()),
         "web displays": webpad::Display::all().map(|d| [d.id(), d.name()]).collect::<Vec<_>>(), "web scales": webpad::SCALES.map(|s| serde_json::json!([s, webpad::scale_name(s)])),
@@ -446,6 +447,10 @@ unsafe extern "C" fn rfe_set_options(json: *const c_char) -> *mut c_char {
         }
         if is("popping") != settings.masks_popping() {
             settings.set_masks_popping(is("popping"))?;
+        }
+        let confirm = Confirm::from_id(all["confirm"].as_str().unwrap_or_default());
+        if confirm != settings.confirm() {
+            settings.set_confirm(confirm)?;
         }
         if is("check updates") != settings.checks_updates() {
             settings.set_checks_updates(is("check updates"))?;

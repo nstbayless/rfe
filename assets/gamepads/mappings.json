@@ -43,15 +43,18 @@
       "base": "standard",
       "mappings": {
         "megadrive, segacd, 32x": [
-          { "name": "standard", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
+          { "name": "standard (Japan)", "confirm": "right", "buttons": { "A": "right", "B": "bottom", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
+          { "name": "standard (International)", "confirm": "bottom", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
           "positional", "transposed"
         ],
         "megadrive3": [
-          { "name": "standard", "buttons": { "A": "bottom", "B": "right", "C": "top" } },
+          { "name": "standard (Japan)", "confirm": "right", "buttons": { "A": "right", "B": "bottom", "C": "top" } },
+          { "name": "standard (International)", "confirm": "bottom", "buttons": { "A": "bottom", "B": "right", "C": "top" } },
           "positional", "transposed"
         ],
         "saturn": [
-          { "name": "standard", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
+          { "name": "standard (Japan)", "confirm": "right", "buttons": { "A": "right", "B": "bottom", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
+          { "name": "standard (International)", "confirm": "bottom", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
           "positional", "transposed"
         ]
       }
@@ -172,12 +175,11 @@
           "nominal"
         ],
         "megadrive, segacd, 32x": [
-          { "name": "standard", "buttons": { "A": "A", "B": "B", "C": "R", "X": "X", "Y": "Y", "Z": "L", "Mode": "Z" } },
-          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "L", "X": "X", "Y": "Y", "Z": "Z", "Mode": "R" } },
+          { "name": "standard", "buttons": { "A": "A", "B": "B", "C": "Y", "X": "X", "Y": "L", "Z": "R", "Mode": "Z" } },
           { "name": "positional", "buttons": { "A": "B", "B": "A", "C": "X", "X": "L", "Y": "Y", "Z": "R", "Mode": "Z" } }
         ],
         "megadrive3": [
-          { "name": "nominal", "buttons": { "A": "A", "B": "B", "C": "X" } },
+          { "name": "standard", "buttons": { "A": "A", "B": "B", "C": "Y" } },
           { "name": "positional", "buttons": { "A": "B", "B": "A", "C": "X" } }
         ],
         "snes, nds, 3ds, dreamcast, 3do, jaguar, ngp": ["positional", "nominal"],

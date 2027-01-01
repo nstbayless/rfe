@@ -46,12 +46,13 @@ fn arguments(argc: c_int, argv: *mut *mut c_char) -> Vec<OsString> {
 pub extern "C" fn SDL_main(argc: c_int, argv: *mut *mut c_char) -> c_int {
     to_log();
     prepare();
+    say_locale();
     let mut args = arguments(argc, argv);
     if args.len() < 2 {
         args.truncate(1);
         args.push("--big-picture".into());
     }
-    eprintln!("rfe: started with {:?}", &args[1..]);
+    eprintln!("rfe: started with {:?}, locale {:?}", &args[1..], crate::text::locale());
     // A game rests while it is not in view. The main screen goes on: it may have a lobby, or a game in front of it. SDL
     // wants to know before it is asked for anything.
     let rests = if std::env::var_os(crate::cover::LINE).is_some() { c"1" } else { c"0" };
@@ -76,6 +77,22 @@ fn prepare() {
     // the form it reads.
     if std::env::var_os("SSL_CERT_DIR").is_none() {
         std::env::set_var("SSL_CERT_DIR", "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts");
+    }
+}
+
+/// The system's language and country, as the desktop says them. Helper processes get it from the activity.
+fn say_locale() {
+    if std::env::var_os("LANG").is_some() {
+        return;
+    }
+    unsafe {
+        let all = sys::SDL_GetPreferredLocales(std::ptr::null_mut());
+        if let Some(first) = all.as_ref().and_then(|a| a.as_ref()) {
+            let text = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+            let (language, country) = (text(first.language), text(first.country));
+            std::env::set_var("LANG", if country.is_empty() { language } else { format!("{language}_{country}") });
+        }
+        sys::SDL_free(all.cast());
     }
 }
 

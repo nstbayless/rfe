@@ -197,6 +197,7 @@ fn start(args: Vec<OsString>) -> ExitCode {
         return match cores::Dirs::from_env() {
             Ok(dirs) => {
                 mappings::load(&dirs.mappings);
+                mappings::set_confirm(settings::Settings::new(dirs.settings.clone()).confirm());
                 println!("{}", mappings::everything());
                 ExitCode::SUCCESS
             }
