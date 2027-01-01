@@ -943,7 +943,7 @@ mod tests {
         // PlayStation's: as on an Xbox gamepad
         for system in ["megadrive", "saturn"] {
             let (m, first) = mappings(system, Ps5.into(), &pad(system), None);
-            assert_eq!((names(&m), first), (vec!["standard (Japan)", "standard (International)", "positional", "transposed"], 1));
+            assert_eq!((names(&m), first), (vec!["standard (Asia)", "standard (International)", "positional", "transposed"], 1));
             assert_eq!(on(system, Ps5, &m[first], &["A", "B", "C", "X", "Y", "Z"]), ["Cross", "Circle", "Triangle", "Square", "L1", "R1"]);
         }
         // PlayStation on either side: by place
@@ -1078,7 +1078,7 @@ mod tests {
             // A is where that is. The list is the same.
             for system in ["megadrive", "segacd", "32x", "saturn"] {
                 let (all, first) = mappings_on(false, circle, system, ps4, &pad(system), None);
-                assert_eq!((names(&all), first), (vec!["standard (Japan)", "standard (International)", "positional", "transposed"], !circle as usize));
+                assert_eq!((names(&all), first), (vec!["standard (Asia)", "standard (International)", "positional", "transposed"], !circle as usize));
                 let on = |buttons: &[&str]| on(system, Kind::Ps4, &all[first], buttons);
                 assert_eq!(on(&["A", "B"]), if circle { ["Circle", "Cross"] } else { ["Cross", "Circle"] });
                 assert_eq!(on(&["C", "X", "Y", "Z"]), ["Triangle", "Square", "L1", "R1"]);
