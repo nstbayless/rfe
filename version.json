@@ -1,6 +1,6 @@
 {
-  "version": "0.1.3",
-  "timestamp": "2027-01-01 16:15:20",
+  "version": "0.1.4",
+  "timestamp": "2027-01-01 17:07:32",
   "streams": {
     "stable": [
       "https://raw.githubusercontent.com/nstbayless/rfe/stable/version.json"
@@ -10,19 +10,19 @@
     ]
   },
   "release": {
-    "linux-x86": "https://github.com/nstbayless/rfe/releases/download/v0.1.3/rfe-0.1.3-linux-x86_64",
-    "apk-arm64": "https://github.com/nstbayless/rfe/releases/download/v0.1.3/rfe-0.1.3.apk"
+    "linux-x86": "https://github.com/nstbayless/rfe/releases/download/v0.1.4/rfe-0.1.4-linux-x86_64",
+    "apk-arm64": "https://github.com/nstbayless/rfe/releases/download/v0.1.4/rfe-0.1.4.apk"
   },
   "files": {
     "linux-x86": {
-      "size": 61555512,
-      "sha256": "85921ad1e74ba5df4eae3327fdd3ef8994bac4ec1dc32fed567132cbee1edd33"
+      "size": 61629232,
+      "sha256": "6dfdbf2c6fc6dfed10becc9d5a1c66edacdf0550244dd819ccef198037753cc0"
     },
     "apk-arm64": {
       "size": 30253737,
-      "sha256": "fb5c0dabe7493d96313666ac8846089163e1c0978cb8c8eb472131a3f96d4ad4"
+      "sha256": "0192e34aba30ff1a5bf3a1fa22ba2be3052d99fff77278fe4edf21198bf43ac2"
     }
   },
-  "notes": "The first public release.\n\n- Nintendo 3DS: .cia files and encrypted games can be played, without making a copy. They need your own aes_keys.txt in the BIOS folder; a few games also need seeddb.bin. rfe also finds these files in your games folders.\n- Encrypted games show a green key if your keys fit, or a red padlock.\n- The manual inside a 3DS game can be read under Manual.\n- PlayStation gamepads: choose whether Circle or Cross confirms.\n- Genesis and Saturn: new button layouts for Xbox, PlayStation and GameCube gamepads.\n- rfe finds new versions by itself. On a PC it installs them at the next start; on Android it asks first.\n- \"By Console\" on the main screen has all games, sorted by console.\n- Manuals can be downloaded in the background.",
-  "signature": "304402201a444fea835537b8cb227c2f45072eb757dec0319919a70d0fdb91d6864d76e602202de23e702c5176023e9c55f270f85c38a2937f2f8800cea34e8a2bf8d01ce4a0"
+  "notes": "- Linux: rfe starts again on systems with OpenSSL 3.0, such as Ubuntu 24.04 and Linux Mint 22. Version 0.1.3 did not.\n- Android: nothing else is new since 0.1.3.",
+  "signature": "304502206899b30fe75b6cd600b2ddb37d2501bb4994f20b5c44cf4611f17102cd24e20c022100d978b3aed91cb8a7145d7f79747d762349f90bbb96db83cfca4089e0ce634740"
 }
