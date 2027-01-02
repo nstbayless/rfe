@@ -41,6 +41,8 @@ pub enum Shading {
     Files(Option<usize>),
     /// For which games it is
     Apply,
+    /// What is between the console and its TV
+    Cable,
 }
 
 /// What a preset is chosen for

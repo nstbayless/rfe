@@ -1,5 +1,6 @@
 //! Shaders in RetroArch's GLSL format: a preset (.glslp) names the passes that a picture goes
 //! through, each a .glsl file. Some come with rfe (assets/shaders), and the user can add more.
+use crate::cable::{self, Cable};
 use glow::HasContext;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -94,7 +95,8 @@ impl Library {
     pub fn files(&self) -> Vec<String> {
         let mut all = Vec::new();
         self.search(PathBuf::new(), 0, "glsl", &mut all);
-        all.extend(BUILT_IN.iter().filter_map(|f| f.0.strip_suffix(".glsl")).map(String::from));
+        // A cable needs more than a shader's usual values.
+        all.extend(BUILT_IN.iter().filter_map(|f| f.0.strip_suffix(".glsl")).filter(|f| !f.starts_with("cable/")).map(String::from));
         all.sort();
         all.dedup();
         all
@@ -136,7 +138,7 @@ impl Library {
         let get = |key: String| settings.get(&key).map(String::as_str).filter(|v| !v.is_empty());
         let yes = |key: String| get(key).map(|v| matches!(v, "true" | "1"));
         let count: usize = get("shaders".into()).and_then(|n| n.parse().ok()).filter(|n| (1..=32).contains(n)).ok_or(t!("no shader passes"))?;
-        let mut preset = Preset { passes: Vec::new(), images: Vec::new(), parameters: Vec::new() };
+        let mut preset = Preset { passes: Vec::new(), images: Vec::new(), parameters: Vec::new(), cable: None };
         for i in 0..count {
             let source = self.text(&beside(&file, get(format!("shader{i}")).ok_or_else(|| t!("{path} not found", path = format!("shader{i}")))?))?;
             let scale = |axis: &str| -> Option<Scale> {
@@ -475,6 +477,36 @@ pub struct Preset {
     passes: Vec<Pass>,
     images: Vec<Image>,
     pub parameters: Vec<Parameter>,
+    /// The first passes are a cable then: see `with_cable`.
+    cable: Option<Plugged>,
+}
+
+/// The cable, the system and whether it is a PAL one
+#[derive(Clone)]
+struct Plugged(Cable, String, bool);
+
+/// How many passes a cable has
+const OF_CABLE: usize = 2;
+/// The signal's steps in a line. About eight for each cycle of the colour
+const STEPS: u32 = 1365;
+
+impl Default for Preset {
+    fn default() -> Preset {
+        Preset { passes: Vec::new(), images: Vec::new(), parameters: Vec::new(), cable: None }
+    }
+}
+
+impl Preset {
+    /// Puts a cable before it: what follows gets what the TV makes of the signal, as if that was the game's picture.
+    pub fn with_cable(mut self, cable: Cable, system: &str, pal: bool) -> Preset {
+        let pass = |path: &str, scale: Scale, linear: bool| Pass {
+            source: BUILT_IN.iter().find(|f| f.0 == path).map(|f| String::from_utf8_lossy(f.1).into_owned()).unwrap_or_default(),
+            scale: (Some(scale), Some(Scale::Source(1.0))), linear, mipmaps: false, wrap: Wrap::Edge, srgb: false, float: false, alias: String::new(), count_mod: 0, feedback: false,
+        };
+        self.passes.splice(0..0, [pass("cable/signal.glsl", Scale::Absolute(STEPS), false), pass("cable/tv.glsl", Scale::Source(1.0), false)]);
+        self.cable = Some(Plugged(cable, system.into(), pal));
+        self
+    }
 }
 
 /// A texture that can be drawn into
@@ -795,8 +827,19 @@ impl Chain {
             }
         };
         let output = |pass: usize| self.stages[pass].out.as_ref();
-        let original = &self.history[0];
-        let input = if i == 0 { Some(original) } else { output(i - 1) };
+        let input = if i == 0 { Some(&self.history[0]) } else { output(i - 1) };
+        // What comes after a cable does not know of it.
+        let skipped = if self.preset.cable.is_some() && i >= OF_CABLE { OF_CABLE } else { 0 };
+        let original = if skipped > 0 { output(skipped - 1).unwrap_or(&self.history[0]) } else { &self.history[0] };
+        if let Some(Plugged(cable, system, pal)) = self.preset.cable.as_ref().filter(|_| i < OF_CABLE) {
+            let signal = cable::signal(system, original.size, *pal);
+            for (name, value) in [
+                ("CABLE", *cable as u32 as f32), ("CABLE_CYCLES", signal.cycles), ("CABLE_LINE", signal.line), ("CABLE_FRAME", signal.start(self.frames)), ("CABLE_ROWS", signal.rows as f32),
+                ("CABLE_PAL", *pal as u32 as f32), ("CABLE_LUMA", signal.luma), ("CABLE_CHROMA", signal.chroma),
+            ] {
+                gl.uniform_1_f32(at(name).as_ref(), value);
+            }
+        }
         sizes("", from);
         if let Some(input) = input {
             texture("Texture", input.texture, self.preset.passes[i].mipmaps);
@@ -808,16 +851,16 @@ impl Chain {
             texture(&format!("{name}Texture"), old.texture, false);
             sizes(&name, old.size);
         }
-        for pass in 0..i {
+        for pass in skipped..i {
             let Some(out) = output(pass) else { continue };
             let alias = &self.preset.passes[pass].alias;
-            for name in [format!("Pass{}", pass + 1), format!("PassPrev{}", i - pass), alias.clone()].iter().filter(|n| !n.is_empty()) {
+            for name in [format!("Pass{}", pass - skipped + 1), format!("PassPrev{}", i - pass), alias.clone()].iter().filter(|n| !n.is_empty()) {
                 texture(&format!("{name}Texture"), out.texture, false);
                 sizes(name, out.size);
             }
         }
-        texture(&format!("PassPrev{}Texture", i + 1), original.texture, false);
-        sizes(&format!("PassPrev{}", i + 1), original.size);
+        texture(&format!("PassPrev{}Texture", i - skipped + 1), original.texture, false);
+        sizes(&format!("PassPrev{}", i - skipped + 1), original.size);
         for before in self.stages.iter().filter_map(|s| s.before.as_ref()) {
             texture("FeedbackTexture", before.texture, false);
             sizes("Feedback", before.size);
@@ -846,6 +889,97 @@ mod tests {
         let newpixie = library().load("crt/newpixie-crt").unwrap();
         assert_eq!(newpixie.parameters.iter().find(|p| p.name == "Interference").unwrap().value, 1.0);
         assert!(newpixie.passes[0].feedback && newpixie.images[0].wrap == Wrap::Border);
+    }
+
+    /// An OpenGL context without a window, through EGL
+    fn context(es: bool) -> Option<glow::Context> {
+        use std::ffi::{c_char, c_int, c_void};
+        type Get = unsafe extern "C" fn(*const c_char) -> *const c_void;
+        unsafe {
+            let egl = Box::leak(Box::new(libloading::Library::new("libEGL.so.1").ok()?));
+            let get: libloading::Symbol<Get> = egl.get(b"eglGetProcAddress\0").ok()?;
+            let platform: unsafe extern "C" fn(u32, *mut c_void, *const c_int) -> *mut c_void = std::mem::transmute(get(c"eglGetPlatformDisplayEXT".as_ptr()));
+            let init: libloading::Symbol<unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> u32> = egl.get(b"eglInitialize\0").ok()?;
+            let bind: libloading::Symbol<unsafe extern "C" fn(u32) -> u32> = egl.get(b"eglBindAPI\0").ok()?;
+            let create: libloading::Symbol<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const c_int) -> *mut c_void> = egl.get(b"eglCreateContext\0").ok()?;
+            let current: libloading::Symbol<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32> = egl.get(b"eglMakeCurrent\0").ok()?;
+            let none = std::ptr::null_mut();
+            // EGL_PLATFORM_SURFACELESS_MESA, EGL_OPENGL_ES_API, EGL_OPENGL_API
+            let display = platform(0x31DD, none, std::ptr::null());
+            if display.is_null() || init(display, std::ptr::null_mut(), std::ptr::null_mut()) == 0 || bind(if es { 0x30A0 } else { 0x30A2 }) == 0 {
+                return None;
+            }
+            let context = create(display, none, none, if es { [0x3098, 3, 0x3038] } else { [0x3038; 3] }.as_ptr());
+            (!context.is_null() && current(display, none, none, context) != 0).then(|| glow::Context::from_loader_function_cstr(|name| get(name.as_ptr())))
+        }
+    }
+
+    /// Shows pictures through cables and shaders: RFE_LOOK has a line for each, "IN.png OUT.png SYSTEM CABLE SHADER WIDTH
+    /// HEIGHT FRAMES", with "-" for no cable or no shader, and "+pal" after the system for PAL.
+    #[test]
+    #[ignore = "needs pictures and OpenGL"]
+    fn look() {
+        // As on Android
+        let es = std::env::var_os("RFE_LOOK_ES").is_some();
+        let gl = context(es).expect("OpenGL");
+        for line in std::fs::read_to_string(std::env::var("RFE_LOOK").unwrap()).unwrap().lines() {
+            let w: Vec<&str> = line.split('\t').collect();
+            let (size, frames) = ((w[5].parse().unwrap(), w[6].parse().unwrap()), w[7].parse::<u32>().unwrap());
+            let picture = image::open(w[0]).unwrap().into_rgba8();
+            let (pal, system) = (w[2].ends_with("+pal"), w[2].trim_end_matches("+pal"));
+            let mut preset = if w[4] == "-" { Preset::default() } else { library().load(w[4]).unwrap() };
+            if let Some(cable) = Cable::of(w[3]) {
+                preset = preset.with_cable(cable, system, pal);
+                // As they are now, not as they were when this was built
+                for (pass, file) in preset.passes.iter_mut().zip(["signal", "tv"]) {
+                    pass.source = std::fs::read_to_string(format!("assets/shaders/cable/{file}.glsl")).unwrap();
+                }
+            }
+            let out = if preset.passes.is_empty() { image::imageops::resize(&picture, size.0, size.1, image::imageops::FilterType::Nearest) } else { through(&gl, es, preset, &picture, size, frames) };
+            out.save(w[1]).unwrap();
+        }
+    }
+
+    /// The last of so many frames of the same picture. Each of them counts as much as the last if it has no shader after the
+    /// cable: that is what an eye sees.
+    fn through(gl: &glow::Context, es: bool, preset: Preset, picture: &image::RgbaImage, size: (u32, u32), frames: u32) -> image::RgbaImage {
+        unsafe {
+            if let Ok(vao) = gl.create_vertex_array() {
+                gl.bind_vertex_array(Some(vao));
+            }
+            let quad = gl.create_buffer().unwrap();
+            let to = Target::new(gl, size, glow::RGBA, (true, false, Wrap::Edge), es).unwrap();
+            let mut chain = Chain::new(gl, preset, if es { "#version 300 es" } else { "" }, es).unwrap();
+            let mut sum = vec![0u32; (size.0 * size.1 * 4) as usize];
+            for _ in 0..frames {
+                let input = chain.input(gl, picture.dimensions(), false).unwrap();
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(input));
+                gl.bind_texture(glow::TEXTURE_2D, Some(chain.history[0].texture));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, picture.width() as i32, picture.height() as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(picture.as_raw())));
+                let out = chain.draw(gl, quad, &Destination { framebuffer: Some(to.framebuffer), viewport: (0, 0, size.0 as i32, size.1 as i32), rotation: 0 }, false).unwrap();
+                let flipped = out.is_none();
+                if let Some((texture, from)) = out {
+                    let fb = gl.create_framebuffer().unwrap();
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fb));
+                    gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to.framebuffer));
+                    gl.blit_framebuffer(0, 0, from.0 as i32, from.1 as i32, 0, 0, size.0 as i32, size.1 as i32, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                    gl.delete_framebuffer(fb);
+                }
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to.framebuffer));
+                let mut pixels = vec![0u8; sum.len()];
+                gl.read_pixels(0, 0, size.0 as i32, size.1 as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+                if flipped {
+                    let line = size.0 as usize * 4;
+                    pixels = pixels.chunks_exact(line).rev().flatten().copied().collect();
+                }
+                sum.iter_mut().zip(pixels).for_each(|(s, p)| *s += p as u32);
+            }
+            chain.delete(gl);
+            to.delete(gl);
+            gl.delete_buffer(quad);
+            image::RgbaImage::from_raw(size.0, size.1, sum.into_iter().map(|s| (s / frames) as u8).collect()).unwrap()
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The shader pages of the pause menu: which preset is used, its parameters and its passes, and for which games.
 use super::pause::{Line, Step};
 use super::*;
+use crate::cable::{self, Cable};
 use crate::shader::{Recipe, CUSTOM, MOST_SCALE};
 use crate::ui::{Preset, Scope, Shading};
 
@@ -22,6 +23,7 @@ enum Do {
     File(Option<usize>, String),
     Apply(Scope),
     Forget(Scope),
+    Connect(Option<Cable>),
 }
 
 /// A driver's log can be very long.
@@ -75,6 +77,10 @@ impl Qt {
                 if self.video.as_mut().is_some_and(|v| v.parameters().iter().any(|p| !p.is_label())) {
                     lines.push((Do::Show(Shading::Parameters), Line::new(t!("Parameters..."), "", t!("Parameters of the active shader"))));
                 }
+                if cable::console(system).is_some() {
+                    let cable = self.cable(system, now.as_deref()).map_or(t!("None"), Cable::name);
+                    lines.push((Do::Show(Shading::Cable), Line::new(t!("Cable..."), cable, t!("How the console is connected to the TV"))));
+                }
                 let count = if recipe.len() > 0 { recipe.len().to_string() } else { String::new() };
                 lines.push((Do::Show(Shading::Passes), Line::new(t!("Passes..."), count, t!("Shader files, filtering, scale"))));
                 if now.is_some() {
@@ -82,6 +88,23 @@ impl Qt {
                 }
                 lines.push((Do::Show(Shading::Apply), Line::new(t!("Apply To..."), "", t!("Game, system, or all systems"))));
                 (t!("Visual Effects").into(), false, lines)
+            }
+            Shading::Cable => {
+                let now = self.cable(system, now.as_deref());
+                let active = |this| if now == this { t!("Active") } else { "" };
+                let mut lines = vec![(Do::Connect(None), Line::new(t!("None"), active(None), t!("The game's picture as it is")))];
+                if let Some(console) = cable::console(system) {
+                    lines.extend(console.cables.iter().map(|c| {
+                        let mut about = c.about().to_string();
+                        if *c == console.usual {
+                            about = format!("{about} ({})", t!("recommended"));
+                        } else if cable::is_added(system, *c) {
+                            about = format!("{about} ({})", t!("modified console"));
+                        }
+                        (Do::Connect(Some(*c)), Line::new(c.name(), active(Some(*c)), about))
+                    }));
+                }
+                (head(t!("Cable")), false, lines)
             }
             Shading::Presets(what) => {
                 let mut lines = Vec::new();
@@ -174,7 +197,7 @@ impl Qt {
     pub(super) fn shading_back(&mut self, system: &str, page: &Shading) -> Option<(Shading, usize)> {
         let to = match page {
             Shading::Main => return None,
-            Shading::Presets(Preset::Use) | Shading::Parameters | Shading::Passes | Shading::Apply => Shading::Main,
+            Shading::Presets(Preset::Use) | Shading::Parameters | Shading::Passes | Shading::Apply | Shading::Cable => Shading::Main,
             Shading::Presets(_) | Shading::Pass(_) | Shading::Files(None) => Shading::Passes,
             Shading::Files(Some(i)) => Shading::Pass(*i),
         };
@@ -284,6 +307,15 @@ impl Qt {
                     return Err(short(e));
                 }
                 self.settings.set_shader(system, id.as_deref())?;
+            }
+            Do::Connect(cable) => {
+                let (shader, before) = (self.settings.shader(system), self.cable(system, self.settings.shader(system).as_deref()));
+                self.settings.set_cable(system, cable)?;
+                if let Err(e) = self.use_shader(system, shader.as_deref()) {
+                    self.settings.set_cable(system, before)?;
+                    self.start_with_shader(system);
+                    return Err(short(e));
+                }
             }
             Do::Combine(id, after) => {
                 let other = self.shaders.recipe(&id)?;

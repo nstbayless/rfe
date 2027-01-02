@@ -1228,6 +1228,46 @@ msgstr "odd on right"
 msgid "{file}: cannot read PDF"
 msgstr "{file}: cannot read PDF"
 
+#: src/cable.rs
+#, fuzzy
+msgid "RF (Antenna)"
+msgstr "RF (Antenna)"
+
+#: src/cable.rs
+#, fuzzy
+msgid "Composite"
+msgstr "Composite"
+
+#: src/cable.rs
+#, fuzzy
+msgid "S-Video"
+msgstr "S-Video"
+
+#: src/cable.rs
+#, fuzzy
+msgid "RGB / Component"
+msgstr "RGB / Component"
+
+#: src/cable.rs
+#, fuzzy
+msgid "Soft and noisy, with a faint ghost"
+msgstr "Soft and noisy, with a faint ghost"
+
+#: src/cable.rs
+#, fuzzy
+msgid "Blends dithering. Colours bleed, and fine detail shimmers"
+msgstr "Blends dithering. Colours bleed, and fine detail shimmers"
+
+#: src/cable.rs
+#, fuzzy
+msgid "Sharp, with slightly soft colours"
+msgstr "Sharp, with slightly soft colours"
+
+#: src/cable.rs
+#, fuzzy
+msgid "The sharpest"
+msgstr "The sharpest"
+
 #: src/camera.rs
 #, fuzzy
 msgid "No camera was found."
@@ -6211,6 +6251,16 @@ msgstr "Parameters of the active shader"
 
 #: src/qt/shading.rs
 #, fuzzy
+msgid "Cable..."
+msgstr "Cable..."
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "How the console is connected to the TV"
+msgstr "How the console is connected to the TV"
+
+#: src/qt/shading.rs
+#, fuzzy
 msgid "Passes..."
 msgstr "Passes..."
 
@@ -6238,6 +6288,26 @@ msgstr "Apply To..."
 #, fuzzy
 msgid "Game, system, or all systems"
 msgstr "Game, system, or all systems"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "The game's picture as it is"
+msgstr "The game's picture as it is"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "recommended"
+msgstr "recommended"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "modified console"
+msgstr "modified console"
+
+#: src/qt/shading.rs
+#, fuzzy
+msgid "Cable"
+msgstr "Cable"
 
 #: src/qt/shading.rs
 #, fuzzy

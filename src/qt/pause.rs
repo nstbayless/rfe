@@ -140,6 +140,13 @@ impl Qt {
             preset.parameters.iter_mut().for_each(|p| p.value = mine.get(&p.id).map_or(p.value, |v| v.clamp(p.least, p.most)));
             Ok::<_, String>(preset)
         }).transpose();
+        let cable = self.cable(system, id);
+        // 50 pictures a second: then the game has the PAL console's clocks too.
+        let pal = state().av.timing.fps.round() as u32 <= 51;
+        let preset = preset.map(|p| match cable {
+            Some(cable) => Some(p.unwrap_or_default().with_cable(cable, system, pal)),
+            None => p,
+        });
         let Some(video) = &mut self.video else { return Ok(()) };
         match preset {
             Ok(preset) => video.set_shader(preset),
@@ -148,6 +155,12 @@ impl Qt {
                 Err(e)
             }
         }
+    }
+
+    /// What is between the console and its TV, with this shader
+    pub(super) fn cable(&self, system: &str, shader: Option<&str>) -> Option<crate::cable::Cable> {
+        crate::cable::console(system)?;
+        self.settings.cable(system).unwrap_or_else(|| crate::cable::usual(system, shader))
     }
 
     pub(super) fn start_with_shader(&mut self, system: &str) {

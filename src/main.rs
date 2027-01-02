@@ -63,6 +63,7 @@ mod saves;
 mod secrets;
 mod settings;
 mod setup;
+mod cable;
 mod shader;
 mod stage;
 mod stream;

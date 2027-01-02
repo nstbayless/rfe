@@ -1,4 +1,5 @@
 //! settings.json: what is set while playing. The options of each core, and the shader of each system.
+use crate::cable::Cable;
 use crate::dns::Rule;
 use crate::dual::{Arrangement, Layout, Ratio};
 use crate::look::{self, Look};
@@ -195,6 +196,16 @@ impl Settings {
             Some(game) => self.set_own_shader(game, Some(shader)),
             None => self.set_system_shader(Some(system), Some(shader)),
         }
+    }
+
+    /// What is between this console and its TV, with a shader or without. The outer None: nothing was chosen.
+    pub fn cable(&self, system: &str) -> Option<Option<Cable>> {
+        let id = self.section(SHADERS, system).get("cable")?.as_str().map(String::from)?;
+        Some(Cable::of(&id))
+    }
+
+    pub fn set_cable(&self, system: &str, cable: Option<Cable>) -> Result<(), String> {
+        self.set(SHADERS, system, "cable", cable.map_or("none", Cable::id).into())
     }
 
     /// Like `own_shader`. `system`: None for all that have none of their own
@@ -631,6 +642,10 @@ mod tests {
         let s = Settings::new(std::env::temp_dir().join(format!("rfe-settings-{}", std::process::id())));
         assert_eq!((s.shader("nes"), s.options("x").len()), (None, 0));
         s.set_shader("nes", Some("crt/crt-geom")).unwrap();
+        assert_eq!(s.cable("nes"), None);
+        s.set_cable("nes", Some(Cable::Rf)).unwrap();
+        s.set_cable("snes", None).unwrap();
+        assert_eq!((s.cable("nes"), s.cable("snes")), (Some(Some(Cable::Rf)), Some(None)));
         s.set_parameter("nes", "crt/crt-geom", "d", Some(1.5)).unwrap();
         s.set_multitap("nes", "Spot (USA)", "fourscore").unwrap();
         assert_eq!((s.multitap("nes", "Spot (USA)").as_deref(), s.multitap("nes", "x")), (Some("fourscore"), None));
