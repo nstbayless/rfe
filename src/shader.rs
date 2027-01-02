@@ -814,7 +814,16 @@ impl Chain {
                 gl.uniform_2_f32(at(&format!("{name}{what}")).as_ref(), size.0 as f32, size.1 as f32);
             }
         };
-        let mut unit = 0;
+        // The first texture is what goes in, whatever a shader calls that: where nothing is said it reads the first.
+        gl.active_texture(glow::TEXTURE0);
+        if let Some(input) = if i == 0 { Some(&self.history[0]) } else { self.stages[i - 1].out.as_ref() } {
+            gl.bind_texture(glow::TEXTURE_2D, Some(input.texture));
+            if self.preset.passes[i].mipmaps {
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
+        }
+        gl.uniform_1_i32(at("Texture").as_ref(), 0);
+        let mut unit = 1;
         let mut texture = |name: &str, texture: glow::Texture, mipmaps: bool| {
             if let Some(place) = at(name) {
                 gl.active_texture(glow::TEXTURE0 + unit);
@@ -827,7 +836,6 @@ impl Chain {
             }
         };
         let output = |pass: usize| self.stages[pass].out.as_ref();
-        let input = if i == 0 { Some(&self.history[0]) } else { output(i - 1) };
         // What comes after a cable does not know of it.
         let skipped = if self.preset.cable.is_some() && i >= OF_CABLE { OF_CABLE } else { 0 };
         let original = if skipped > 0 { output(skipped - 1).unwrap_or(&self.history[0]) } else { &self.history[0] };
@@ -841,9 +849,6 @@ impl Chain {
             }
         }
         sizes("", from);
-        if let Some(input) = input {
-            texture("Texture", input.texture, self.preset.passes[i].mipmaps);
-        }
         texture("OrigTexture", original.texture, false);
         sizes("Orig", original.size);
         for (n, old) in self.history.iter().skip(1).enumerate() {
