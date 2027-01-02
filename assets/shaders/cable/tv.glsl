@@ -1,4 +1,4 @@
-// A TV's side of cable/signal.glsl, which see: takes brightness and colour apart again, as far as the cable lets it.
+// A TV's side of cable/signal.glsl, which see: takes brightness and colour apart again, as far as that can be done.
 // Part of rfe (ReallyFriendlyEmulator).
 #if defined(VERTEX)
 #if __VERSION__ >= 130
@@ -35,93 +35,61 @@ out vec4 FragColor;
 #endif
 COMPAT_VARYING vec2 at;
 uniform sampler2D Texture;
-// The game's own picture
-uniform sampler2D OrigTexture;
 uniform vec2 TextureSize;
-uniform float CABLE;
 uniform float CABLE_CYCLES;
 uniform float CABLE_LINE;
 uniform float CABLE_FRAME;
 uniform float CABLE_ROWS;
 uniform float CABLE_PAL;
+// What each sample around a point adds to it: brightness, and colour along the wave there and across it. The first is the
+// point's own, then those to the right; on the left it is the same, but for the other sign of the last. It is worked out in
+// src/cable.rs. All of them would be more than some graphics cards have at hand.
+uniform vec3 CABLE_FILTER[18];
+#define FILTER(k) (CABLE_FILTER[(k) < 0 ? -(k) : (k)] * vec3(1.0, 1.0, (k) < 0 ? -1.0 : 1.0))
 
 const float TURN = 6.28318530718;
-// Half as long as the TV's colour filter, in cycles. Whole cycles fit in it, so that even brightness is no colour.
-const float REACH = 2.0;
 
-float unpack(vec2 v)
-{
-    return ((v.x + v.y / 255.0) - 0.25) * 2.0;
+// One point of the signal, which has two samples. Written out for each, with places in the filter that are known beforehand:
+// a loop that looks them up is several times slower on some graphics cards. Both sums, for the same reason.
+#define HEAR(i) { \
+    float x = (texel + float(i) - 7.5) / TextureSize.x; \
+    vec4 s = x < 0.0 || x >= 1.0 ? vec4(0.25, 0.0, 0.25, 0.0) : COMPAT_TEXTURE(Texture, vec2(x, y)); \
+    vec2 v = (s.xz + s.yw / 255.0) * 2.0 - 0.5; \
+    left += v.x * FILTER(2 * i - 16) + v.y * FILTER(2 * i - 15); \
+    right += v.x * FILTER(2 * i - 17) + v.y * FILTER(2 * i - 16); \
 }
 
-// What the wave says at a place, for both colours, where `line` has it
-vec2 carrier(float x, float line)
+// The filter's three sums
+vec3 heard(float texel, bool is_right, float y)
 {
-    float turn = TURN * fract(x * CABLE_CYCLES + fract(CABLE_LINE * line) + CABLE_FRAME);
+    vec3 left = vec3(0.0), right = vec3(0.0);
+    HEAR(0) HEAR(1) HEAR(2) HEAR(3) HEAR(4) HEAR(5)
+    HEAR(6) HEAR(7) HEAR(8) HEAR(9) HEAR(10) HEAR(11)
+    HEAR(12) HEAR(13) HEAR(14) HEAR(15) HEAR(16)
+    return is_right ? right : left;
+}
+
+// The colour, from what was heard along the wave and across it
+vec2 colour(vec2 heard, float t, float line)
+{
+    float turn = TURN * fract(t + fract(CABLE_LINE * line) + CABLE_FRAME), s = sin(turn), c = cos(turn);
     float odd = line - 2.0 * floor(line * 0.5);
-    return vec2(sin(turn), CABLE_PAL > 0.5 && odd > 0.5 ? -cos(turn) : cos(turn));
+    return vec2(s * heard.x + c * heard.y, (c * heard.x - s * heard.y) * (CABLE_PAL * odd > 0.5 ? -1.0 : 1.0));
 }
 
 void main()
 {
-    float dt = CABLE_CYCLES / TextureSize.x;
-    vec3 rgb;
-    if (CABLE > 2.5) {
-        // Nothing to take apart: what is left is how fine the tube can draw
-        vec4 all = vec4(0.0);
-        for (int i = -5; i <= 5; i++) {
-            float t = float(i) * dt, w = exp(-0.5 * t * t / (0.135 * 0.135));
-            all += w * vec4(COMPAT_TEXTURE(OrigTexture, vec2(clamp(at.x + t / CABLE_CYCLES, 0.0, 0.9999), at.y)).rgb, 1.0);
-        }
-        rgb = all.rgb / all.a;
-    } else {
-        float line = floor(floor(at.y * TextureSize.y) / CABLE_ROWS);
-        bool apart = CABLE > 1.5;
-        // How sharp the TV is, and how much it lifts edges to make up for it
-        float fine = apart ? 0.14 : (CABLE > 0.5 ? 0.13 : 0.18);
-        float lift = CABLE > 0.5 ? 0.3 : 0.2;
-        float y = 0.0, y_all = 0.0, wide = 0.0, wide_all = 0.0, c_all = 0.0;
-        vec2 uv = vec2(0.0);
-        for (int i = -18; i <= 18; i++) {
-            float t = float(i) * dt;
-            if (abs(t) > REACH) continue;
-            float x = at.x + float(i) / TextureSize.x;
-            vec4 s = x < 0.0 || x >= 1.0 ? vec4(vec2(64.0, 0.0), vec2(64.0, 0.0)) / 255.0 : COMPAT_TEXTURE(Texture, vec2(x, at.y));
-            float a = unpack(s.rg), b = unpack(s.ba);
-            float all = apart ? a : a + b;
-            float w = exp(-0.5 * t * t / (fine * fine)), v = exp(-0.5 * t * t / (0.3 * 0.3)), h = 0.5 + 0.5 * cos(TURN * 0.5 * t / REACH);
-            y += w * all;
-            y_all += w;
-            wide += v * all;
-            wide_all += v;
-            uv += h * (apart ? b : all) * carrier(x, line);
-            c_all += h;
-        }
-        uv *= 2.0 / c_all;
-        y /= y_all;
-        wide /= wide_all;
-        if (!apart) {
-            // What was taken for colour is not brightness. Each filter let a part of it through.
-            float wave = dot(uv, carrier(at.x, line));
-            y -= wave * exp(-0.5 * TURN * TURN * fine * fine);
-            wide -= wave * exp(-0.5 * TURN * TURN * 0.3 * 0.3);
-        }
-        y += lift * (y - wide);
-        if (CABLE_PAL > 0.5) {
-            // A PAL TV takes the mean with the line before, which has its errors the other way round.
-            float above = at.y - CABLE_ROWS / TextureSize.y;
-            vec2 old = vec2(0.0);
-            for (int i = -18; i <= 18; i++) {
-                float t = float(i) * dt, x = at.x + float(i) / TextureSize.x;
-                if (abs(t) > REACH || x < 0.0 || x >= 1.0 || above < 0.0) continue;
-                vec4 s = COMPAT_TEXTURE(Texture, vec2(x, above));
-                float b = apart ? unpack(s.ba) : unpack(s.rg) + unpack(s.ba);
-                old += (0.5 + 0.5 * cos(TURN * 0.5 * t / REACH)) * b * carrier(x, line - 1.0);
-            }
-            uv = above < 0.0 ? uv : 0.5 * (uv + old * 2.0 / c_all);
-        }
-        rgb = y + vec3(1.140 * uv.y, -0.395 * uv.x - 0.581 * uv.y, 2.032 * uv.x);
+    float line = floor(floor(at.y * TextureSize.y) / CABLE_ROWS);
+    // There are two samples in each point of what comes in, and one goes out for each.
+    float n = floor(gl_FragCoord.x), texel = floor(n * 0.5), t = (n + 0.5) * CABLE_CYCLES / (2.0 * TextureSize.x);
+    bool right = n - 2.0 * texel > 0.5;
+    vec3 sum = heard(texel, right, at.y);
+    vec2 uv = colour(sum.yz, t, line);
+    float above = at.y - CABLE_ROWS / TextureSize.y;
+    if (CABLE_PAL > 0.5 && above > 0.0) {
+        // A PAL TV takes the mean with the line before, which has its errors the other way round.
+        uv = 0.5 * (uv + colour(heard(texel, right, above).yz, t, line - 1.0));
     }
-    FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+    FragColor = vec4(clamp(sum.x + vec3(1.140 * uv.y, -0.395 * uv.x - 0.581 * uv.y, 2.032 * uv.x), 0.0, 1.0), 1.0);
 }
 #endif

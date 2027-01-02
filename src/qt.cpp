@@ -70,7 +70,7 @@ QJsonObject storedOptions();
 
 enum { IS_OWN, IS_CACHED, IS_ON_SERVER, IS_KEPT }; /* as in warm.rs */
 enum { DO_NOTHING, DO_LAUNCH, DO_KEEP, DO_CORE, DO_SETTINGS, DO_EDIT, DO_CONTENTS, DO_ACHIEVEMENTS, DO_REMOVE, DO_LAUNCH_OLD, DO_HACKS, DO_MANUAL, DO_SAVES, DO_DUAL }; /* as in game_page.rs */
-enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL, PAGE_DUAL };
+enum { NO_PAGE, PAGE_MAIN, PAGE_SAVE, PAGE_LOAD, PAGE_OPTIONS, PAGE_SHADERS, PAGE_ACHIEVEMENTS, PAGE_MANUAL, PAGE_DUAL, PAGE_CABLE };
 
 struct KeyUse { int code, target; bool down; }; /* code: a Qt::Key or XK_Shift_R */
 std::vector<KeyUse> keys;
@@ -1410,6 +1410,7 @@ private:
         game->addSeparator();
         page("configure", T("&Core Options…"), "", PAGE_OPTIONS);
         page("video-display", T("S&hader…"), "", PAGE_SHADERS);
+        page("video-television", T("Ca&ble…"), "", PAGE_CABLE);
         page("video-display", "", "", PAGE_DUAL);
         dual = pausePages.last();
         dual->setVisible(false);

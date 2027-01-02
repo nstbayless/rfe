@@ -64,11 +64,6 @@ pub fn console(system: &str) -> Option<Console> {
     Some(Console { cables, usual })
 }
 
-/// What goes before this shader, if nothing else was chosen: a tube was never without a cable.
-pub fn usual(system: &str, shader: Option<&str>) -> Option<Cable> {
-    console(system).filter(|_| shader.is_some_and(|s| s.starts_with("crt/") || s.starts_with(crate::shader::CUSTOM))).map(|c| c.usual)
-}
-
 /// Did the console have to be opened for it?
 pub fn is_added(system: &str, cable: Cable) -> bool {
     system == "a2600" && cable != Rf
@@ -139,6 +134,61 @@ impl Signal {
     }
 }
 
+/// A TV's filter for what comes through RF or composite: what each sample from `-MIDDLE` to `MIDDLE` adds to a point's
+/// brightness, and to its colour along the wave and across it. `step`: from one sample to the next, in cycles
+pub const MIDDLE: usize = 17;
+
+pub fn filter(cable: Cable, step: f32) -> [[f32; 3]; 2 * MIDDLE + 1] {
+    // Half as long as the colour's filter. Whole cycles fit in it, so that even brightness is no colour.
+    const LONG: f64 = 2.0;
+    // How sharp the TV is, how much it lifts edges to make up for it, and against what
+    let (fine, lift) = if cable == Rf { (0.18, 0.2) } else { (0.13, 0.3) };
+    let coarse = 0.3;
+    let turn = std::f64::consts::TAU;
+    let at: Vec<f64> = (0..=2 * MIDDLE).map(|i| (i as f64 - MIDDLE as f64) * step as f64).collect();
+    let even = |of: &dyn Fn(f64) -> f64| -> Vec<f64> {
+        let all: Vec<f64> = at.iter().map(|t| if t.abs() > LONG { 0.0 } else { of(*t) }).collect();
+        let sum: f64 = all.iter().sum();
+        all.into_iter().map(|v| v / sum).collect()
+    };
+    let gauss = |width: f64| even(&move |t| (-0.5 * t * t / (width * width)).exp());
+    let (near, wide, colour) = (gauss(fine), gauss(coarse), even(&|t| 0.5 + 0.5 * (turn * 0.5 * t / LONG).cos()));
+    // What was taken for colour is not brightness, as far as the filters for that let it through.
+    let passed = |width: f64| (-0.5 * turn * turn * width * width).exp();
+    let wave = (1.0 + lift) * passed(fine) - lift * passed(coarse);
+    std::array::from_fn(|i| {
+        let (along, across) = (2.0 * colour[i] * (turn * at[i]).cos(), 2.0 * colour[i] * (turn * at[i]).sin());
+        [(1.0 + lift) * near[i] - lift * wide[i] - wave * along, along, across].map(|v| v as f32)
+    })
+}
+
+/// The reach of a raised cosine that smears as much as Gauss curves of these widths, one after the other, and as raised
+/// cosines of these reaches
+fn reach(widths: &[f32], reaches: &[f32]) -> f32 {
+    // The mean square of one that reaches 1
+    const OF_ONE: f32 = 1.0 / 3.0 - 2.0 / (std::f32::consts::PI * std::f32::consts::PI);
+    (widths.iter().map(|w| w * w).sum::<f32>() / OF_ONE + reaches.iter().map(|r| r * r).sum::<f32>()).sqrt()
+}
+
+impl Signal {
+    /// How far the console smears brightness and colour; at least as far as the signal's samples can tell, which are so far
+    /// apart
+    pub fn smears(&self, step: f32) -> [f32; 2] {
+        [self.luma, self.chroma].map(|w| reach(&[w.max(0.4 * step)], &[]))
+    }
+
+    /// For S-Video and RGB: brightness, what its edges are lifted against, and colour, with what the TV does
+    pub fn reaches(&self, cable: Cable) -> [f32; 3] {
+        if cable == Rgb { [reach(&[0.135], &[]); 3] } else { [reach(&[self.luma, 0.14], &[]), reach(&[self.luma, 0.3], &[]), reach(&[self.chroma], &[2.0])] }
+    }
+
+    /// What is taken as one pixel of a picture so wide, in cycles: several, if they are far finer than can be seen
+    pub fn cell(&self, width: u32) -> f32 {
+        let one = self.cycles / width.max(1) as f32;
+        one * (0.124 / one).ceil().max(1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,13 +217,30 @@ mod tests {
     }
 
     #[test]
+    fn filters() {
+        for cable in [Rf, Composite] {
+            for step in [0.117, 0.125, 0.156] {
+                let filter = filter(cable, step);
+                let sum = |of: usize, wave: &dyn Fn(f32) -> f32| filter.iter().enumerate().map(|(i, f)| f[of] * wave((i as f32 - MIDDLE as f32) * step * std::f32::consts::TAU)).sum::<f32>();
+                let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02, "{a} {b}");
+                // Even brightness stays as it is, and is no colour. Even colour is all colour, and no brightness.
+                near(sum(0, &|_| 1.0), 1.0);
+                near(sum(1, &|_| 1.0), 0.0);
+                near(sum(0, &f32::cos), 0.0);
+                near(sum(1, &f32::cos), 1.0);
+                near(sum(2, &f32::sin), 1.0);
+                near(sum(2, &f32::cos), 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn consoles() {
         for system in ["a2600", "nes", "snes", "megadrive", "n64", "psx", "saturn"] {
             let console = console(system).unwrap();
             assert!(console.cables.contains(&console.usual) && console.cables.contains(&Rf));
         }
         assert!(console("gba").is_none());
-        assert_eq!((usual("snes", Some("crt/crt-geom")), usual("snes", Some("handheld/dot")), usual("snes", None), usual("gba", Some("crt/crt-geom"))), (Some(SVideo), None, None, None));
         assert!(Cable::ALL.iter().all(|c| Cable::of(c.id()) == Some(*c)));
     }
 }

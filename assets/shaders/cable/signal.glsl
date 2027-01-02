@@ -1,9 +1,8 @@
 // The picture as the signal that a console puts on its cable: one line at a time, brightness and the wave that
-// carries the colour. Part of rfe (ReallyFriendlyEmulator), like cable/tv.glsl, which turns it back into a picture.
+// carries the colour, in one. Part of rfe (ReallyFriendlyEmulator), like cable/tv.glsl, which turns it back into a picture.
 //
 // Written for the clocks of each console, which src/cable.rs knows: how many colour cycles the picture is wide, and
-// where in a cycle each line and each frame starts. What comes out is 16 bits each, in two channels: brightness in
-// red and green, colour in blue and alpha.
+// where in a cycle each line and each frame starts. Each point has two samples of 16 bits, the left one in red and green.
 #if defined(VERTEX)
 #if __VERSION__ >= 130
 #define COMPAT_VARYING out
@@ -42,7 +41,7 @@ uniform sampler2D Texture;
 uniform vec2 TextureSize;
 uniform vec2 OutputSize;
 uniform int FrameCount;
-// 0: RF, 1: composite, 2: S-Video, 3: RGB
+// 0: RF, 1: composite
 uniform float CABLE;
 // The picture's width in cycles of the colour signal
 uniform float CABLE_CYCLES;
@@ -53,25 +52,17 @@ uniform float CABLE_FRAME;
 uniform float CABLE_ROWS;
 // Is every other line's V the other way round?
 uniform float CABLE_PAL;
-// How much the console itself softens brightness and colour: a Gauss curve's width, in cycles
-uniform float CABLE_LUMA;
-uniform float CABLE_CHROMA;
+// How far the console itself smears brightness and colour, to each side, in cycles
+uniform vec2 CABLE_REACH;
+// What is taken as one pixel, in cycles
+uniform float CABLE_CELL;
 
 const float TURN = 6.28318530718;
 
-vec3 yuv(float x)
-{
-    // Black beside the picture
-    if (x < 0.0 || x >= 1.0) return vec3(0.0);
-    vec3 c = COMPAT_TEXTURE(Texture, vec2(x, at.y)).rgb;
-    float y = dot(c, vec3(0.299, 0.587, 0.114));
-    return vec3(y, 0.492 * (c.b - y), 0.877 * (c.r - y));
-}
-
-vec2 pack(float v)
+vec4 pack(vec2 v)
 {
     v = clamp(v * 0.5 + 0.25, 0.0, 0.99999) * 255.0;
-    return vec2(floor(v) / 255.0, fract(v));
+    return vec4(floor(v) / 255.0, fract(v)).xzyw;
 }
 
 float random(vec2 p)
@@ -81,37 +72,46 @@ float random(vec2 p)
     return fract((q.x + q.y) * q.z);
 }
 
+// How much of a filter (a raised cosine) is left of a place, as a part of its reach
+vec4 left_of(vec4 t)
+{
+    t = clamp(t, -1.0, 1.0);
+    return 0.5 + 0.5 * t + sin(0.5 * TURN * t) / TURN;
+}
+
 void main()
 {
     float line = floor(floor(at.y * TextureSize.y) / CABLE_ROWS);
-    // One step of this signal, in cycles
-    float dt = CABLE_CYCLES / OutputSize.x;
-    float luma = max(CABLE_LUMA, 0.4 * dt), chroma = max(CABLE_CHROMA, 0.4 * dt);
-    float y = 0.0, y_all = 0.0, c_all = 0.0;
-    vec2 uv = vec2(0.0);
-    for (int i = -10; i <= 10; i++) {
-        float t = float(i) * dt;
-        vec3 c = yuv(at.x + t / CABLE_CYCLES);
-        float w = exp(-0.5 * t * t / (luma * luma)), v = exp(-0.5 * t * t / (chroma * chroma));
-        y += w * c.x;
-        y_all += w;
-        uv += v * c.yz;
-        c_all += v;
+    // Both samples, in cycles
+    vec2 t = (floor(gl_FragCoord.x) * 2.0 + vec2(0.5, 1.5)) * CABLE_CYCLES / (2.0 * OutputSize.x);
+    vec4 reach = CABLE_REACH.xxyy;
+    // Each pixel is one colour all over, so a filter only has to know how much of it is in each.
+    float first = floor((t.x - CABLE_REACH.y) / CABLE_CELL), count = floor((t.y + CABLE_REACH.y) / CABLE_CELL) - first;
+    vec4 before = vec4(0.0);
+    vec2 y = vec2(0.0), u = vec2(0.0), v = vec2(0.0);
+    for (int i = 0; i < 24; i++) {
+        if (float(i) > count) break;
+        float n = first + float(i), x = (n + 0.5) * CABLE_CELL / CABLE_CYCLES;
+        vec4 now = left_of(((n + 1.0) * CABLE_CELL - t.xyxy) / reach);
+        // Black beside the picture
+        vec3 c = x < 0.0 || x >= 1.0 ? vec3(0.0) : COMPAT_TEXTURE(Texture, vec2(x, at.y)).rgb;
+        vec4 w = now - before;
+        float bright = dot(c, vec3(0.299, 0.587, 0.114));
+        y += w.xy * bright;
+        u += w.zw * (c.b - bright);
+        v += w.zw * (c.r - bright);
+        before = now;
     }
-    y /= y_all;
-    uv /= c_all;
     if (CABLE < 0.5) {
         // Through the air, more or less: a faint second picture, the sound's beat against the colour (0.92 MHz), noise
-        y = mix(y, yuv(at.x - 5.3 / CABLE_CYCLES).x, 0.035);
-        float t = at.x * CABLE_CYCLES;
-        y += 0.006 * sin(TURN * (0.257 * t + 0.37 * line + 0.21 * float(FrameCount - FrameCount / 100 * 100)));
-        vec2 cell = vec2(floor(gl_FragCoord.x), line + 311.0 * float(FrameCount - FrameCount / 61 * 61));
-        y += 0.065 * (random(cell) + random(cell + 71.7) - 1.0);
+        float old = at.x - 5.3 / CABLE_CYCLES;
+        y = mix(y, vec2(old < 0.0 ? 0.0 : dot(COMPAT_TEXTURE(Texture, vec2(old, at.y)).rgb, vec3(0.299, 0.587, 0.114))), 0.035);
+        y += 0.006 * sin(TURN * (0.257 * t.x + 0.37 * line + 0.21 * float(FrameCount - FrameCount / 100 * 100)));
+        vec2 cell = vec2(floor(gl_FragCoord.x) * 2.0, line + 311.0 * float(FrameCount - FrameCount / 61 * 61));
+        y += 0.13 * vec2(random(cell), random(cell + vec2(1.0, 0.0))) - 0.065;
     }
-    float turn = at.x * CABLE_CYCLES + fract(CABLE_LINE * line) + CABLE_FRAME;
+    vec2 turn = TURN * fract(t + fract(CABLE_LINE * line) + CABLE_FRAME);
     float odd = line - 2.0 * floor(line * 0.5);
-    float v = CABLE_PAL > 0.5 && odd > 0.5 ? -uv.y : uv.y;
-    float c = uv.x * sin(TURN * fract(turn)) + v * cos(TURN * fract(turn));
-    FragColor = vec4(pack(y), pack(c));
+    FragColor = pack(y + 0.492 * u * sin(turn) + (CABLE_PAL * odd > 0.5 ? -0.877 : 0.877) * v * cos(turn));
 }
 #endif

@@ -5669,6 +5669,16 @@ msgstr "Visual Effects"
 msgid "Display filters"
 msgstr "Display filters"
 
+#: src/qt/pause.rs src/qt/shading.rs
+#, fuzzy
+msgid "Cable"
+msgstr "Cable"
+
+#: src/qt/pause.rs
+#, fuzzy
+msgid "How the console is connected to the TV"
+msgstr "How the console is connected to the TV"
+
 #: src/qt/pause.rs src/qt.cpp
 #, fuzzy
 msgid "Reset"
@@ -6251,16 +6261,6 @@ msgstr "Parameters of the active shader"
 
 #: src/qt/shading.rs
 #, fuzzy
-msgid "Cable..."
-msgstr "Cable..."
-
-#: src/qt/shading.rs
-#, fuzzy
-msgid "How the console is connected to the TV"
-msgstr "How the console is connected to the TV"
-
-#: src/qt/shading.rs
-#, fuzzy
 msgid "Passes..."
 msgstr "Passes..."
 
@@ -6303,11 +6303,6 @@ msgstr "recommended"
 #, fuzzy
 msgid "modified console"
 msgstr "modified console"
-
-#: src/qt/shading.rs
-#, fuzzy
-msgid "Cable"
-msgstr "Cable"
 
 #: src/qt/shading.rs
 #, fuzzy
@@ -6718,6 +6713,11 @@ msgstr "&Core Options…"
 #, fuzzy
 msgid "S&hader…"
 msgstr "S&hader…"
+
+#: src/qt.cpp
+#, fuzzy
+msgid "Ca&ble…"
+msgstr "Ca&ble…"
 
 #: src/qt.cpp
 #, fuzzy

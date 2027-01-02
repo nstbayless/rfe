@@ -198,7 +198,7 @@ impl Settings {
         }
     }
 
-    /// What is between this console and its TV, with a shader or without. The outer None: nothing was chosen.
+    /// What is between this console and its TV, whatever shader is used. The outer None: nothing was chosen.
     pub fn cable(&self, system: &str) -> Option<Option<Cable>> {
         let id = self.section(SHADERS, system).get("cable")?.as_str().map(String::from)?;
         Some(Cable::of(&id))

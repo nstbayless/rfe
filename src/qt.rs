@@ -1997,6 +1997,7 @@ impl Ui for Qt {
             6 => Some(Place::Achievements),
             7 => Some(Place::Manual),
             8 => Some(Place::DualScreen),
+            9 => Some(Place::Shaders(ui::Shading::Cable)),
             _ => None,
         };
         let covered = crate::gamescope::taken() && self.menu.is_some() && by.focus;

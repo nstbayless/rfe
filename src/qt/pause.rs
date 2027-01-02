@@ -14,7 +14,7 @@ use std::time::SystemTime;
 /// A game that is not paused moves behind the menu this often. It takes time that the game needs too.
 const GOING: Duration = Duration::from_millis(500);
 
-const MAIN: [(&str, &str); 12] = [
+const MAIN: [(&str, &str); 13] = [
     (mark!("Resume"), ""),
     (mark!("Console"), mark!("The one with input, picture and sound")),
     (mark!("Save State"), mark!("Save to a slot")),
@@ -24,6 +24,7 @@ const MAIN: [(&str, &str); 12] = [
     (mark!("Gamepads"), mark!("Players and button mappings")),
     (mark!("Core Options"), mark!("Emulator settings")),
     (mark!("Visual Effects"), mark!("Display filters")),
+    (mark!("Cable"), mark!("How the console is connected to the TV")),
     (mark!("Settings..."), ""),
     (mark!("Reset"), mark!("Restart the console")),
     (mark!("Exit Game"), ""),
@@ -140,7 +141,7 @@ impl Qt {
             preset.parameters.iter_mut().for_each(|p| p.value = mine.get(&p.id).map_or(p.value, |v| v.clamp(p.least, p.most)));
             Ok::<_, String>(preset)
         }).transpose();
-        let cable = self.cable(system, id);
+        let cable = self.cable(system);
         // 50 pictures a second: then the game has the PAL console's clocks too.
         let pal = state().av.timing.fps.round() as u32 <= 51;
         let preset = preset.map(|p| match cable {
@@ -157,10 +158,10 @@ impl Qt {
         }
     }
 
-    /// What is between the console and its TV, with this shader
-    pub(super) fn cable(&self, system: &str, shader: Option<&str>) -> Option<crate::cable::Cable> {
-        crate::cable::console(system)?;
-        self.settings.cable(system).unwrap_or_else(|| crate::cable::usual(system, shader))
+    /// What is between the console and its TV: what the user chose, or what suits it best
+    pub(super) fn cable(&self, system: &str) -> Option<crate::cable::Cable> {
+        let usual = crate::cable::console(system)?.usual;
+        self.settings.cable(system).unwrap_or(Some(usual))
     }
 
     pub(super) fn start_with_shader(&mut self, system: &str) {
@@ -311,6 +312,7 @@ impl Qt {
             Place::Main => {
                 subtitle = if crate::netplay::play::goes_on() { t!("The game goes on.") } else { t!("Paused") }.into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
+                let cable = self.cable(&system).map_or(t!("None"), crate::cable::Cable::name);
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
                 let manual = manual::count(game.dirs(), game.system(), game.rom());
                 let console = game.consoles().map_or(String::new(), |(shown, count)| t!("{n} of {count}", n = shown + 1, count));
@@ -318,11 +320,12 @@ impl Qt {
                 let value = |name| match name {
                     "Console" => &console,
                     "Visual Effects" => shader.as_str(),
+                    "Cable" => cable,
                     "Achievements" => &status,
                     "Manual..." => &manual,
                     _ => "",
                 };
-                self.main_lines().map(|(name, note)| Line::new(crate::text::of(name), value(name), match self.several {
+                self.main_lines(&system).map(|(name, note)| Line::new(crate::text::of(name), value(name), match self.several {
                     Some(1) if name == "Console" => t!("The stress test has only one. Add more in its settings, in the library"),
                     _ => crate::text::of(note),
                 })).collect()
@@ -438,11 +441,12 @@ impl Qt {
         self.ra_lines().into_iter().filter(|l| l.what != Ra::Account).collect()
     }
 
-    fn main_lines(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+    fn main_lines(&self, system: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
         let (achieving, several) = (self.achieving, self.several);
         // Who has which gamepad is settled before a netplay game begins.
         let netplay = crate::netplay::play::is_on();
-        MAIN.into_iter().filter(move |l| !(!achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console" || netplay && l.0 == "Gamepads"))
+        let wired = crate::cable::console(system).is_some();
+        MAIN.into_iter().filter(move |l| !(!wired && l.0 == "Cable" || !achieving && l.0 == "Achievements" || several.is_none() && l.0 == "Console" || netplay && l.0 == "Gamepads"))
     }
 
     /// `name`: as in `secrets`
@@ -458,7 +462,7 @@ impl Qt {
     fn choose(&mut self, game: &mut dyn Game, place: &Place, line: usize, turn: Option<bool>) -> Result<Step, String> {
         let system = game.system().to_string();
         Ok(match place {
-            Place::Main => match self.main_lines().nth(line).map_or("", |l| l.0) {
+            Place::Main => match self.main_lines(&system).nth(line).map_or("", |l| l.0) {
                 "Console" => {
                     game.turn_console(turn.unwrap_or(true));
                     self.backdrop(false);
@@ -477,6 +481,7 @@ impl Qt {
                 "Gamepads" => Step::Leave(After::Gamepads),
                 "Core Options" => Step::Show(Place::Options(None), 0),
                 "Visual Effects" => Step::Show(Place::Shaders(Shading::Main), 0),
+                "Cable" => Step::Show(Place::Shaders(Shading::Cable), self.shading_at(&system, &Shading::Cable)),
                 "Settings..." => Step::Show(Place::Settings, 0),
                 "Reset" => Step::Show(Place::Reset, 0),
                 "Exit Game" => Step::Show(Place::Exit, 0),
@@ -636,7 +641,7 @@ impl Qt {
                 return Step::Show(Place::Shaders(page), at);
             }
         }
-        let at = |name: &str| self.main_lines().position(|l| l.0 == name).unwrap_or(0);
+        let at = |name: &str| self.main_lines(system).position(|l| l.0 == name).unwrap_or(0);
         match place {
             Place::Options(Some(c)) => Step::Show(Place::Options(None), categories().iter().position(|k| k.0 == *c).unwrap_or(0)),
             Place::Alone => Step::Show(Place::Main, 0),
@@ -646,6 +651,7 @@ impl Qt {
             Place::LoadAnyway(slot) => Step::Show(Place::Load, *slot),
             Place::Load => Step::Show(Place::Main, at("Load State")),
             Place::Options(None) => Step::Show(Place::Main, at("Core Options")),
+            Place::Shaders(Shading::Cable) => Step::Show(Place::Main, at("Cable")),
             Place::Shaders(_) => Step::Show(Place::Main, at("Visual Effects")),
             Place::Achievements => Step::Show(Place::Main, at("Achievements")),
             Place::Manual => Step::Show(Place::Main, at("Manual...")),
@@ -672,7 +678,7 @@ impl Qt {
                         return Choice::Picked(After::Resume);
                     }
                     place = Place::Main;
-                    let line = self.main_lines().position(|l| l.0 == "Achievements").unwrap_or(0);
+                    let line = self.main_lines(game.system()).position(|l| l.0 == "Achievements").unwrap_or(0);
                     self.show_place(game, &place, line, "");
                 }
             }
@@ -683,7 +689,7 @@ impl Qt {
                     return Choice::Picked(After::Resume);
                 }
                 (place, start) = (Place::Main, if start == Place::Manual { Place::Main } else { start });
-                let line = self.main_lines().position(|l| l.0 == "Manual...").unwrap_or(0);
+                let line = self.main_lines(&system).position(|l| l.0 == "Manual...").unwrap_or(0);
                 self.show_place(game, &place, line, &result.err().unwrap_or_default());
             }
             let events = self.passed_on.take().unwrap_or_else(|| self.poll());

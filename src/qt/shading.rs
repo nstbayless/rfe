@@ -77,10 +77,6 @@ impl Qt {
                 if self.video.as_mut().is_some_and(|v| v.parameters().iter().any(|p| !p.is_label())) {
                     lines.push((Do::Show(Shading::Parameters), Line::new(t!("Parameters..."), "", t!("Parameters of the active shader"))));
                 }
-                if cable::console(system).is_some() {
-                    let cable = self.cable(system, now.as_deref()).map_or(t!("None"), Cable::name);
-                    lines.push((Do::Show(Shading::Cable), Line::new(t!("Cable..."), cable, t!("How the console is connected to the TV"))));
-                }
                 let count = if recipe.len() > 0 { recipe.len().to_string() } else { String::new() };
                 lines.push((Do::Show(Shading::Passes), Line::new(t!("Passes..."), count, t!("Shader files, filtering, scale"))));
                 if now.is_some() {
@@ -90,7 +86,7 @@ impl Qt {
                 (t!("Visual Effects").into(), false, lines)
             }
             Shading::Cable => {
-                let now = self.cable(system, now.as_deref());
+                let now = self.cable(system);
                 let active = |this| if now == this { t!("Active") } else { "" };
                 let mut lines = vec![(Do::Connect(None), Line::new(t!("None"), active(None), t!("The game's picture as it is")))];
                 if let Some(console) = cable::console(system) {
@@ -104,7 +100,7 @@ impl Qt {
                         (Do::Connect(Some(*c)), Line::new(c.name(), active(Some(*c)), about))
                     }));
                 }
-                (head(t!("Cable")), false, lines)
+                (t!("Cable").into(), false, lines)
             }
             Shading::Presets(what) => {
                 let mut lines = Vec::new();
@@ -189,15 +185,15 @@ impl Qt {
     }
 
     /// Where the hand is at first
-    fn shading_at(&mut self, system: &str, page: &Shading) -> usize {
+    pub(super) fn shading_at(&mut self, system: &str, page: &Shading) -> usize {
         self.shading(system, page).2.iter().position(|(_, l)| l.value == t!("Active")).unwrap_or(0)
     }
 
     /// The page that this one was opened from
     pub(super) fn shading_back(&mut self, system: &str, page: &Shading) -> Option<(Shading, usize)> {
         let to = match page {
-            Shading::Main => return None,
-            Shading::Presets(Preset::Use) | Shading::Parameters | Shading::Passes | Shading::Apply | Shading::Cable => Shading::Main,
+            Shading::Main | Shading::Cable => return None,
+            Shading::Presets(Preset::Use) | Shading::Parameters | Shading::Passes | Shading::Apply => Shading::Main,
             Shading::Presets(_) | Shading::Pass(_) | Shading::Files(None) => Shading::Passes,
             Shading::Files(Some(i)) => Shading::Pass(*i),
         };
@@ -309,7 +305,7 @@ impl Qt {
                 self.settings.set_shader(system, id.as_deref())?;
             }
             Do::Connect(cable) => {
-                let (shader, before) = (self.settings.shader(system), self.cable(system, self.settings.shader(system).as_deref()));
+                let (shader, before) = (self.settings.shader(system), self.cable(system));
                 self.settings.set_cable(system, cable)?;
                 if let Err(e) = self.use_shader(system, shader.as_deref()) {
                     self.settings.set_cable(system, before)?;

@@ -19,5 +19,5 @@ cable. Changed for rfe: the waves are as dense as in RetroArch whatever the text
 Intensity" works, and "Wave Speed", which did nothing, is gone. The passes after it are from
 libretro/glsl-shaders, unchanged. `CRT-Beam.glsl` does not state a licence.
 
-`cable/signal` and `cable/tv` are by nstbayless, for rfe: what RF, composite, S-Video and RGB make of a picture. They need
+`cable/signal`, `cable/tv` and `cable/direct` are by nstbayless, for rfe: what RF, composite, S-Video and RGB make of a picture. They need
 each console's clocks, which src/cable.rs gives them, so they are no presets of their own, and work in no other program.

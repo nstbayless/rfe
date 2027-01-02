@@ -485,10 +485,15 @@ pub struct Preset {
 #[derive(Clone)]
 struct Plugged(Cable, String, bool);
 
-/// How many passes a cable has
-const OF_CABLE: usize = 2;
-/// The signal's steps in a line. About eight for each cycle of the colour
-const STEPS: u32 = 1365;
+impl Plugged {
+    /// How many passes it has
+    fn passes(&self) -> usize {
+        if matches!(self.0, Cable::Rf | Cable::Composite) { 2 } else { 1 }
+    }
+}
+
+/// A line of the signal: half as many points as samples. Those are about eight for each cycle of the colour.
+const POINTS: u32 = 683;
 
 impl Default for Preset {
     fn default() -> Preset {
@@ -499,12 +504,14 @@ impl Default for Preset {
 impl Preset {
     /// Puts a cable before it: what follows gets what the TV makes of the signal, as if that was the game's picture.
     pub fn with_cable(mut self, cable: Cable, system: &str, pal: bool) -> Preset {
-        let pass = |path: &str, scale: Scale, linear: bool| Pass {
+        let pass = |path: &str, scale: Scale| Pass {
             source: BUILT_IN.iter().find(|f| f.0 == path).map(|f| String::from_utf8_lossy(f.1).into_owned()).unwrap_or_default(),
-            scale: (Some(scale), Some(Scale::Source(1.0))), linear, mipmaps: false, wrap: Wrap::Edge, srgb: false, float: false, alias: String::new(), count_mod: 0, feedback: false,
+            scale: (Some(scale), Some(Scale::Source(1.0))), linear: false, mipmaps: false, wrap: Wrap::Edge, srgb: false, float: false, alias: String::new(), count_mod: 0, feedback: false,
         };
-        self.passes.splice(0..0, [pass("cable/signal.glsl", Scale::Absolute(STEPS), false), pass("cable/tv.glsl", Scale::Source(1.0), false)]);
-        self.cable = Some(Plugged(cable, system.into(), pal));
+        let plugged = Plugged(cable, system.into(), pal);
+        let passes = if plugged.passes() == 2 { vec![pass("cable/signal.glsl", Scale::Absolute(POINTS)), pass("cable/tv.glsl", Scale::Absolute(2 * POINTS))] } else { vec![pass("cable/direct.glsl", Scale::Absolute(2 * POINTS))] };
+        self.passes.splice(0..0, passes);
+        self.cable = Some(plugged);
         self
     }
 }
@@ -837,15 +844,21 @@ impl Chain {
         };
         let output = |pass: usize| self.stages[pass].out.as_ref();
         // What comes after a cable does not know of it.
-        let skipped = if self.preset.cable.is_some() && i >= OF_CABLE { OF_CABLE } else { 0 };
+        let skipped = self.preset.cable.as_ref().map(Plugged::passes).filter(|n| i >= *n).unwrap_or(0);
         let original = if skipped > 0 { output(skipped - 1).unwrap_or(&self.history[0]) } else { &self.history[0] };
-        if let Some(Plugged(cable, system, pal)) = self.preset.cable.as_ref().filter(|_| i < OF_CABLE) {
+        if let Some(Plugged(cable, system, pal)) = self.preset.cable.as_ref().filter(|c| i < c.passes()) {
             let signal = cable::signal(system, original.size, *pal);
             for (name, value) in [
                 ("CABLE", *cable as u32 as f32), ("CABLE_CYCLES", signal.cycles), ("CABLE_LINE", signal.line), ("CABLE_FRAME", signal.start(self.frames)), ("CABLE_ROWS", signal.rows as f32),
-                ("CABLE_PAL", *pal as u32 as f32), ("CABLE_LUMA", signal.luma), ("CABLE_CHROMA", signal.chroma),
+                ("CABLE_PAL", *pal as u32 as f32), ("CABLE_CELL", signal.cell(original.size.0)),
             ] {
                 gl.uniform_1_f32(at(name).as_ref(), value);
+            }
+            let step = signal.cycles / (2 * POINTS) as f32;
+            gl.uniform_2_f32_slice(at("CABLE_REACH").as_ref(), &signal.smears(step));
+            gl.uniform_3_f32_slice(at("CABLE_REACHES").as_ref(), &signal.reaches(*cable));
+            if let Some(place) = at("CABLE_FILTER") {
+                gl.uniform_3_f32_slice(Some(&place), cable::filter(*cable, step)[cable::MIDDLE..].as_flattened());
             }
         }
         sizes("", from);
@@ -919,6 +932,14 @@ mod tests {
         }
     }
 
+    /// The cable's shaders as they are now, not as they were when this was built
+    fn as_now(preset: &mut Preset) {
+        let files: &[&str] = if preset.cable.as_ref().unwrap().passes() == 2 { &["signal", "tv"] } else { &["direct"] };
+        for (pass, file) in preset.passes.iter_mut().zip(files) {
+            pass.source = std::fs::read_to_string(format!("assets/shaders/cable/{file}.glsl")).unwrap();
+        }
+    }
+
     /// Shows pictures through cables and shaders: RFE_LOOK has a line for each, "IN.png OUT.png SYSTEM CABLE SHADER WIDTH
     /// HEIGHT FRAMES", with "-" for no cable or no shader, and "+pal" after the system for PAL.
     #[test]
@@ -935,10 +956,7 @@ mod tests {
             let mut preset = if w[4] == "-" { Preset::default() } else { library().load(w[4]).unwrap() };
             if let Some(cable) = Cable::of(w[3]) {
                 preset = preset.with_cable(cable, system, pal);
-                // As they are now, not as they were when this was built
-                for (pass, file) in preset.passes.iter_mut().zip(["signal", "tv"]) {
-                    pass.source = std::fs::read_to_string(format!("assets/shaders/cable/{file}.glsl")).unwrap();
-                }
+                as_now(&mut preset);
             }
             let out = if preset.passes.is_empty() { image::imageops::resize(&picture, size.0, size.1, image::imageops::FilterType::Nearest) } else { through(&gl, es, preset, &picture, size, frames) };
             out.save(w[1]).unwrap();
@@ -984,6 +1002,51 @@ mod tests {
             to.delete(gl);
             gl.delete_buffer(quad);
             image::RgbaImage::from_raw(size.0, size.1, sum.into_iter().map(|s| (s / frames) as u8).collect()).unwrap()
+        }
+    }
+
+    /// What shaders cost: milliseconds of the graphics card for a frame
+    #[test]
+    #[ignore = "needs OpenGL"]
+    fn cost() {
+        let gl = context(false).expect("OpenGL");
+        unsafe {
+            println!("{}", gl.get_parameter_string(glow::RENDERER));
+            if let Ok(vao) = gl.create_vertex_array() {
+                gl.bind_vertex_array(Some(vao));
+            }
+            let quad = gl.create_buffer().unwrap();
+            for (shader, cable, system, from, pal) in [
+                ("-", "composite", "megadrive", (320, 224), false), ("-", "composite", "megadrive", (320, 224), true), ("-", "svideo", "psx", (320, 240), false), ("-", "rgb", "snes", (256, 224), false),
+                ("-", "composite", "psx", (640, 480), false), ("crt/zfast-crt", "-", "snes", (256, 224), false), ("crt/crt-pi", "-", "snes", (256, 224), false), ("crt/crt-geom", "-", "snes", (256, 224), false),
+                ("crt/crt-lottes", "-", "snes", (256, 224), false), ("crt/newpixie-crt", "-", "snes", (256, 224), false), ("crt/bcdi-crt", "-", "snes", (256, 224), false),
+            ] {
+                let size = (1920, 1080);
+                let to = Target::new(&gl, size, glow::RGBA, (true, false, Wrap::Edge), false).unwrap();
+                let mut preset = if shader == "-" { Preset::default() } else { library().load(shader).unwrap() };
+                if let Some(cable) = Cable::of(cable) {
+                    preset = preset.with_cable(cable, system, pal);
+                    as_now(&mut preset);
+                }
+                let mut chain = Chain::new(&gl, preset, "", false).unwrap();
+                let mut all = Vec::new();
+                for n in 0..120 {
+                    chain.input(&gl, from, false).unwrap();
+                    gl.finish();
+                    let begun = std::time::Instant::now();
+                    for _ in 0..4 {
+                        chain.draw(&gl, quad, &Destination { framebuffer: Some(to.framebuffer), viewport: (0, 0, 1920, 1080), rotation: 0 }, false).unwrap();
+                    }
+                    gl.finish();
+                    if n >= 40 {
+                        all.push(begun.elapsed().as_secs_f64() * 250.0);
+                    }
+                }
+                all.sort_by(f64::total_cmp);
+                println!("{shader:20} {cable:10} {from:?} pal {pal}: {:.3} ms", all[all.len() / 2]);
+                chain.delete(&gl);
+                to.delete(&gl);
+            }
         }
     }
 
