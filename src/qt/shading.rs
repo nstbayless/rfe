@@ -23,7 +23,8 @@ enum Do {
     File(Option<usize>, String),
     Apply(Scope),
     Forget(Scope),
-    Connect(Option<Cable>),
+    /// As in `Settings::cable`
+    Connect(Option<Option<Cable>>),
 }
 
 /// A driver's log can be very long.
@@ -86,18 +87,20 @@ impl Qt {
                 (t!("Visual Effects").into(), false, lines)
             }
             Shading::Cable => {
-                let now = self.cable(system);
+                let now = self.settings.cable(system);
                 let active = |this| if now == this { t!("Active") } else { "" };
-                let mut lines = vec![(Do::Connect(None), Line::new(t!("None"), active(None), t!("The game's picture as it is")))];
+                let mut lines = Vec::new();
                 if let Some(console) = cable::console(system) {
+                    let usual = console.default();
+                    let about = usual.map_or(t!("The game's picture as it is"), Cable::about);
+                    lines.push((Do::Connect(None), Line::new(t!("Default ({value})", value = usual.map_or(t!("None"), Cable::name)), active(None), about)));
+                    lines.push((Do::Connect(Some(None)), Line::new(t!("None"), active(Some(None)), t!("The game's picture as it is"))));
                     lines.extend(console.cables.iter().map(|c| {
                         let mut about = c.about().to_string();
-                        if *c == console.usual {
-                            about = format!("{about} ({})", t!("recommended"));
-                        } else if cable::is_added(system, *c) {
+                        if cable::is_added(system, *c) {
                             about = format!("{about} ({})", t!("modified console"));
                         }
-                        (Do::Connect(Some(*c)), Line::new(c.name(), active(Some(*c)), about))
+                        (Do::Connect(Some(Some(*c))), Line::new(c.name(), active(Some(Some(*c))), about))
                     }));
                 }
                 (t!("Cable").into(), false, lines)
@@ -305,7 +308,7 @@ impl Qt {
                 self.settings.set_shader(system, id.as_deref())?;
             }
             Do::Connect(cable) => {
-                let (shader, before) = (self.settings.shader(system), self.cable(system));
+                let (shader, before) = (self.settings.shader(system), self.settings.cable(system));
                 self.settings.set_cable(system, cable)?;
                 if let Err(e) = self.use_shader(system, shader.as_deref()) {
                     self.settings.set_cable(system, before)?;

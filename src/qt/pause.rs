@@ -158,10 +158,10 @@ impl Qt {
         }
     }
 
-    /// What is between the console and its TV: what the user chose, or what suits it best
+    /// What is between the console and its TV: what the user chose, or the default
     pub(super) fn cable(&self, system: &str) -> Option<crate::cable::Cable> {
-        let usual = crate::cable::console(system)?.usual;
-        self.settings.cable(system).unwrap_or(Some(usual))
+        let console = crate::cable::console(system)?;
+        self.settings.cable(system).unwrap_or(console.default())
     }
 
     pub(super) fn start_with_shader(&mut self, system: &str) {
@@ -313,6 +313,7 @@ impl Qt {
                 subtitle = if crate::netplay::play::goes_on() { t!("The game goes on.") } else { t!("Paused") }.into();
                 let shader = self.settings.shader(&system).map_or(t!("None").into(), |id| self.shader_name(&id, &system));
                 let cable = self.cable(&system).map_or(t!("None"), crate::cable::Cable::name);
+                let cable = if self.settings.cable(&system).is_none() { t!("Default ({value})", value = cable) } else { cable.into() };
                 let status = game.achievements().map(|s| achievements::short_status(s)).unwrap_or_default();
                 let manual = manual::count(game.dirs(), game.system(), game.rom());
                 let console = game.consoles().map_or(String::new(), |(shown, count)| t!("{n} of {count}", n = shown + 1, count));
@@ -320,7 +321,7 @@ impl Qt {
                 let value = |name| match name {
                     "Console" => &console,
                     "Visual Effects" => shader.as_str(),
-                    "Cable" => cable,
+                    "Cable" => &cable,
                     "Achievements" => &status,
                     "Manual..." => &manual,
                     _ => "",

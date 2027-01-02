@@ -198,14 +198,15 @@ impl Settings {
         }
     }
 
-    /// What is between this console and its TV, whatever shader is used. The outer None: nothing was chosen.
+    /// What is between this console and its TV, whatever shader is used. The outer None: the default, whichever that is in
+    /// this version. So that is never written down by its name.
     pub fn cable(&self, system: &str) -> Option<Option<Cable>> {
         let id = self.section(SHADERS, system).get("cable")?.as_str().map(String::from)?;
         Some(Cable::of(&id))
     }
 
-    pub fn set_cable(&self, system: &str, cable: Option<Cable>) -> Result<(), String> {
-        self.set(SHADERS, system, "cable", cable.map_or("none", Cable::id).into())
+    pub fn set_cable(&self, system: &str, cable: Option<Option<Cable>>) -> Result<(), String> {
+        self.set(SHADERS, system, "cable", cable.map_or(Value::Null, |c| c.map_or("none", Cable::id).into()))
     }
 
     /// Like `own_shader`. `system`: None for all that have none of their own
@@ -643,9 +644,11 @@ mod tests {
         assert_eq!((s.shader("nes"), s.options("x").len()), (None, 0));
         s.set_shader("nes", Some("crt/crt-geom")).unwrap();
         assert_eq!(s.cable("nes"), None);
-        s.set_cable("nes", Some(Cable::Rf)).unwrap();
-        s.set_cable("snes", None).unwrap();
+        s.set_cable("nes", Some(Some(Cable::Rf))).unwrap();
+        s.set_cable("snes", Some(None)).unwrap();
         assert_eq!((s.cable("nes"), s.cable("snes")), (Some(Some(Cable::Rf)), Some(None)));
+        s.set_cable("snes", None).unwrap();
+        assert_eq!(s.cable("snes"), None);
         s.set_parameter("nes", "crt/crt-geom", "d", Some(1.5)).unwrap();
         s.set_multitap("nes", "Spot (USA)", "fourscore").unwrap();
         assert_eq!((s.multitap("nes", "Spot (USA)").as_deref(), s.multitap("nes", "x")), (Some("fourscore"), None));

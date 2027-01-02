@@ -3546,7 +3546,7 @@ msgstr "Choose"
 msgid "Loading {core} options..."
 msgstr "Loading {core} options..."
 
-#: src/qt/game_page.rs
+#: src/qt/game_page.rs src/qt/pause.rs src/qt/shading.rs
 #, fuzzy
 msgid "Default ({value})"
 msgstr "Default ({value})"
@@ -6293,11 +6293,6 @@ msgstr "Game, system, or all systems"
 #, fuzzy
 msgid "The game's picture as it is"
 msgstr "The game's picture as it is"
-
-#: src/qt/shading.rs
-#, fuzzy
-msgid "recommended"
-msgstr "recommended"
 
 #: src/qt/shading.rs
 #, fuzzy

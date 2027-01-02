@@ -50,6 +50,13 @@ pub struct Console {
     pub usual: Cable,
 }
 
+impl Console {
+    /// What is used if nothing was chosen: on Android none, as it is a burden for a phone
+    pub fn default(&self) -> Option<Cable> {
+        if cfg!(target_os = "android") { None } else { Some(self.usual) }
+    }
+}
+
 /// None: it has a screen of its own, or how it draws is not known here.
 pub fn console(system: &str) -> Option<Console> {
     let (cables, usual): (&'static [Cable], Cable) = match system {
