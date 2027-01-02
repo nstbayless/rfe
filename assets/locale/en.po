@@ -1208,6 +1208,21 @@ msgstr "all components will be downloaded"
 msgid "BIOS partially-optional - {state}"
 msgstr "BIOS partially-optional - {state}"
 
+#: src/bios.rs src/content.rs src/hacks.rs
+#, fuzzy
+msgid "unpacking {file}: {e}"
+msgstr "unpacking {file}: {e}"
+
+#: src/bios.rs src/content.rs
+#, fuzzy
+msgid "cannot read the archive"
+msgstr "cannot read the archive"
+
+#: src/bios.rs src/library.rs
+#, fuzzy
+msgid "invalid data"
+msgstr "invalid data"
+
 #: src/booklet.rs
 #, fuzzy
 msgid "single page"
@@ -1305,18 +1320,8 @@ msgstr "Invalid {device} code. Example: {example}"
 
 #: src/content.rs
 #, fuzzy
-msgid "cannot read the archive"
-msgstr "cannot read the archive"
-
-#: src/content.rs
-#, fuzzy
 msgid "the archive has no file that {core} supports"
 msgstr "the archive has no file that {core} supports"
-
-#: src/content.rs src/hacks.rs
-#, fuzzy
-msgid "unpacking {file}: {e}"
-msgstr "unpacking {file}: {e}"
 
 #: src/core.rs
 #, fuzzy
@@ -1879,11 +1884,6 @@ msgstr "No games folders."
 #, fuzzy
 msgid "Invalid server address: {folder}"
 msgstr "Invalid server address: {folder}"
-
-#: src/library.rs
-#, fuzzy
-msgid "invalid data"
-msgstr "invalid data"
 
 #: src/library.rs
 #, fuzzy

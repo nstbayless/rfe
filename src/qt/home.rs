@@ -1559,9 +1559,11 @@ impl Qt {
 
     /// Its name, whether it is kept, and what there is to know of it. As with games, `*`: not here yet
     fn bios_line(&self, dirs: &Dirs, file: &crate::bios::File) -> (String, String, String) {
-        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+        let name = file.inside.as_ref().map_or(file.path.as_path(), Path::new).file_name().unwrap_or_default().to_string_lossy();
+        // For one in an archive that is the archive.
+        let place = if file.inside.is_some() { &file.path } else { file.path.parent().unwrap_or(Path::new("")) };
         let console = gamechecker::systems::SYSTEMS.iter().find(|s| s.id == file.system).map_or(file.system, |s| s.name.as_str());
-        let about = format!("{console} · {} · {}", disk::size_text(file.size), file.path.parent().unwrap_or(Path::new("")).display());
+        let about = format!("{console} · {} · {}", disk::size_text(file.size), place.display());
         if !remote::is_remote(&file.path) {
             return (name.into_owned(), t!("Local").into(), about);
         }

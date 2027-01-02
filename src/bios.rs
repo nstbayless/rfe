@@ -1,6 +1,6 @@
 //! BIOS files among the games: in the games folders, or on servers, from where they are fetched when a core
 //! needs them. They are recognised by their name and size. The BIOS folder gets links to them, under the
-//! names that the cores ask for.
+//! names that the cores ask for. One in an archive is taken out of it instead.
 
 use crate::cores::{Bios, Dirs};
 use crate::remote;
@@ -97,7 +97,10 @@ pub fn is_known(path: &Path, size: impl FnOnce() -> u64) -> bool {
 /// One in a games folder
 #[derive(Clone, Debug, PartialEq)]
 pub struct File {
+    /// The archive, if it is in one
     pub path: PathBuf,
+    /// Its name there
+    pub inside: Option<String>,
     pub size: u64,
     /// In the BIOS folder
     pub place: String,
@@ -128,12 +131,67 @@ pub fn set(dirs: &Dirs, folders: &[PathBuf], closed: &[PathBuf], found: Vec<(Pat
     crate::cores::write_atomic(&store(dirs), text.to_string().as_bytes()).map_err(|e| e.to_string())
 }
 
+/// An archive that was looked into
+#[derive(Clone, Debug, PartialEq)]
+pub struct Archive {
+    /// Of the version that it was
+    pub signature: String,
+    /// The BIOS files in it, and how large they are
+    pub files: Vec<(String, u64)>,
+    /// There is nothing in it that could be a game.
+    pub only: bool,
+}
+
+fn base(name: &str) -> &Path {
+    Path::new(name.rsplit(['/', '\\']).next().unwrap_or(name))
+}
+
+impl Archive {
+    /// `all`: what is in it
+    pub fn of(signature: &str, all: &[(String, u64)]) -> Archive {
+        let (files, others): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|(name, size)| is_known(base(name), || *size));
+        // Other BIOS files, which no core asks for, may be there too.
+        let could_be_game = |name: &str| {
+            let ext = gamechecker::readers::ext_of(name);
+            !["bin", "rom"].contains(&ext.as_str()) && (gamechecker::readers::DISC_EXTS.contains(&ext.as_str()) || gamechecker::systems::could_be_game(name))
+        };
+        Archive { signature: signature.into(), only: !files.is_empty() && !others.iter().any(|o| could_be_game(&o.0)), files }
+    }
+}
+
+/// Does its name speak for BIOS files in it? Some are in the databases of games.
+pub fn sounds_like_one(archive: &Path) -> bool {
+    let name = archive.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.contains("bios") || name.contains("scph") || KINDS.iter().any(|k| is_known(&Path::new(&name).with_added_extension("bin"), || k.size))
+}
+
+fn store_of_archives(dirs: &Dirs) -> PathBuf {
+    dirs.cache.join("bios-archives.json")
+}
+
+pub fn archives(dirs: &Dirs) -> BTreeMap<PathBuf, Archive> {
+    let all: Option<Value> = std::fs::read(store_of_archives(dirs)).ok().and_then(|t| serde_json::from_slice(&t).ok());
+    all.iter().filter_map(Value::as_object).flatten().filter_map(|(path, a)| {
+        let files = a["files"].as_object()?.iter().filter_map(|(n, s)| Some((n.clone(), s.as_u64()?))).collect();
+        Some((path.into(), Archive { signature: a["signature"].as_str()?.into(), files, only: a["only"].as_bool()? }))
+    }).collect()
+}
+
+pub fn set_archives(dirs: &Dirs, all: &BTreeMap<PathBuf, Archive>) -> Result<(), String> {
+    let of = |a: &Archive| json!({ "signature": a.signature, "only": a.only, "files": a.files.iter().map(|(n, s)| (n.clone(), json!(s))).collect::<serde_json::Map<_, _>>() });
+    let text = Value::Object(all.iter().filter_map(|(p, a)| Some((p.to_str()?.to_string(), of(a)))).collect());
+    crate::cores::write_atomic(&store_of_archives(dirs), text.to_string().as_bytes()).map_err(|e| e.to_string())
+}
+
 /// All in the games folders, by system and name
 pub fn all(dirs: &Dirs, settings: &Settings) -> Vec<File> {
     let folders = settings.folders();
     let mut all: Vec<File> = load(dirs).into_iter().filter(|(p, _)| folders.iter().any(|f| p.starts_with(f)))
-        .filter_map(|(path, size)| known(&path, || size).map(|(place, system)| File { path, size, place, system })).collect();
-    all.sort_by(|a, b| (a.system, &a.place, &a.path).cmp(&(b.system, &b.place, &b.path)));
+        .filter_map(|(path, size)| known(&path, || size).map(|(place, system)| File { path, inside: None, size, place, system })).collect();
+    for (path, archive) in archives(dirs).into_iter().filter(|(p, _)| folders.iter().any(|f| p.starts_with(f))) {
+        all.extend(archive.files.into_iter().filter_map(|(name, size)| known(base(&name), || size).map(|(place, system)| File { path: path.clone(), inside: Some(name), size, place, system })));
+    }
+    all.sort_by(|a, b| (a.system, &a.place, &a.path, &a.inside).cmp(&(b.system, &b.place, &b.path, &b.inside)));
     all
 }
 
@@ -299,8 +357,8 @@ pub fn wanted(dirs: &Dirs, settings: &Settings, asked: &[Bios], system: &str) ->
     }
     let warm = Warm::new(dirs, 0);
     let mut all: Vec<File> = all(dirs, settings).into_iter().filter(|f| f.system == system).collect();
-    // One of several copies: rather one that need not be fetched
-    all.sort_by_key(|f| (!is_here(&warm, f), f.path.as_os_str().len()));
+    // One of several copies: rather one that need not be fetched, or else unpacked
+    all.sort_by_key(|f| (!is_here(&warm, f), f.inside.is_some(), f.path.as_os_str().len()));
     let there = |place: &str| dirs.system.join(place).is_file();
     let of = |place: &str| all.iter().find(|f| f.place == place).cloned();
     let mut wanted = Vec::new();
@@ -333,18 +391,36 @@ pub fn place(dirs: &Dirs, file: &File, copy: &Path) -> Result<(), String> {
     if to.is_symlink() {
         std::fs::remove_file(&to).map_err(failed)?;
     }
+    let taken = file.inside.as_ref().map(|name| take_out(copy, name, file.size)).transpose()?;
+    let data = || taken.clone().map_or_else(|| std::fs::read(copy).map_err(failed), Ok);
     if file.system == "pce" && file.size % 1024 == HEADER {
-        let all = std::fs::read(copy).map_err(failed)?;
+        let all = data()?;
         return crate::cores::write_atomic(&to, all.get(HEADER as usize..).unwrap_or_default()).map_err(|e| e.to_string());
     }
     // The cache may be emptied, and keys are to stay.
     if let Some(name) = crate::unlock::kind(Path::new(&file.place)) {
-        return std::fs::read(copy).map_err(failed).and_then(|keys| crate::unlock::save_keys(dirs, name, &keys));
+        return data().and_then(|keys| crate::unlock::save_keys(dirs, name, &keys));
+    }
+    if let Some(data) = &taken {
+        return crate::cores::write_atomic(&to, data).map_err(|e| e.to_string());
     }
     std::os::unix::fs::symlink(copy, &to).map_err(failed)
 }
 
-/// Where it is on this device
+/// A file in an archive
+fn take_out(archive: &Path, name: &str, size: u64) -> Result<Vec<u8>, String> {
+    let failed = |e: &str| t!("unpacking {file}: {e}", file = archive.join(name).display(), e);
+    let all = gamechecker::readers::archive_entries(archive).ok_or_else(|| failed(t!("cannot read the archive")))?;
+    let entry = all.iter().find(|e| e.name == name && e.size == size).ok_or_else(|| failed(t!("invalid data")))?;
+    let mut data = Vec::new();
+    entry.stream(&mut |b| data.extend_from_slice(b)).map_err(|e| failed(&e.to_string()))?;
+    if data.len() as u64 != size || entry.crc.is_some_and(|c| c != crc32fast::hash(&data)) {
+        return Err(failed(t!("invalid data")));
+    }
+    Ok(data)
+}
+
+/// Where it, or the archive that it is in, is on this device
 pub fn copy_of(dirs: &Dirs, file: &File) -> Option<PathBuf> {
     let warm = Warm::new(dirs, 0);
     if !is_here(&warm, file) {

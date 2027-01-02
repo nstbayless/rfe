@@ -103,6 +103,7 @@ ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 jni = "0.21"
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
 ssh2 = "0.9"
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 

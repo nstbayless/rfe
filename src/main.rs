@@ -50,6 +50,7 @@ mod multitap;
 mod overrides;
 mod netplay;
 mod pacing;
+mod packed;
 mod partial;
 mod patches;
 mod plaza;

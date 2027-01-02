@@ -94,7 +94,9 @@ pub fn merged(entries: Vec<Entry>, picked: &HashSet<PathBuf>) -> (Vec<Entry>, Co
     let mut copies = Copies::new();
     let games = groups.into_iter().map(|mut group| {
         // Playlists first: with them the discs can be changed.
-        let order = |e: &Entry| (!e.original.is_empty(), readers::ext_of(&e.path.to_string_lossy()) != "m3u");
+        // Of those on servers rather one that is no archive, of which more than the game may have to be fetched.
+        let far_archive = |e: &Entry| remote::is_remote(&e.path) && is_archive(&e.path);
+        let order = |e: &Entry| (!e.original.is_empty(), readers::ext_of(&e.path.to_string_lossy()) != "m3u", far_archive(e));
         group.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.path.cmp(&b.path)));
         let mut data: HashMap<String, usize> = HashMap::new();
         let mut kept: Vec<Entry> = Vec::new();
@@ -531,6 +533,10 @@ fn stamp_of(path: &Path, stamp: &str) -> String {
 
 fn changed(m: &std::fs::Metadata) -> u64 {
     m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+fn is_archive(path: &Path) -> bool {
+    ["zip", "7z"].contains(&readers::ext_of(&path.to_string_lossy()).as_str())
 }
 
 /// Could this be a game? Only the start of it is looked at, if its name does not rule it out.
@@ -979,6 +985,9 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
                 kept = Instant::now();
             }
         }
+        if !stop.load(Relaxed) {
+            unsaved |= look_for_bios(dirs, &stage, &closed, &there, &mut known, &mut server, &|problem| lock().problem(problem));
+        }
         if std::mem::take(&mut unsaved) {
             if let Err(e) = keep(&store, &known) {
                 lock().problem(t!("Cannot save the game list: {e}", e));
@@ -1012,6 +1021,55 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
     Warm::new(dirs, Settings::new(dirs.settings.clone()).cache_limits()).clean();
     FINISHED.store(true, Relaxed);
     UNFINISHED.store(false, Relaxed);
+}
+
+/// Looks for BIOS files in archives that are not known to be games. Each version of one is only looked into once.
+/// Returns whether any of them is no game after all.
+fn look_for_bios(dirs: &Dirs, stage: &[PathBuf], closed: &[PathBuf], there: &There, known: &mut Known, server: &mut Option<Remote>, problem: &dyn Fn(String)) -> bool {
+    use crate::bios::Archive;
+    let before = crate::bios::archives(dirs);
+    let warm = Warm::new(dirs, 0);
+    let now: HashSet<&PathBuf> = there.iter().map(|f| &f.0).collect();
+    let mut all = before.clone();
+    all.retain(|p, _| now.contains(p) || !stage.iter().any(|f| p.starts_with(f)) || closed.iter().any(|c| p.starts_with(c)) || warm.is_kept(p));
+    let mut changed = false;
+    for (path, signature) in there.iter().filter(|f| is_archive(&f.0)) {
+        let Some(seen) = known.get_mut(path) else { continue };
+        if all.get(path).is_none_or(|a| a.signature != *signature) {
+            if seen.exact && !crate::bios::sounds_like_one(path) {
+                all.remove(path);
+                continue;
+            }
+            let found = match server {
+                Some(remote) => {
+                    let Some((file, size)) = Address::of(path).and_then(|a| Some((a.path.clone(), remote.skeleton.items.get(&a.path)?.size))) else { continue };
+                    crate::packed::list(path, size, &mut |from, len| {
+                        let mut data = Vec::new();
+                        remote.server.read(&file, from, len, &mut |b| { data.extend_from_slice(b); true })?;
+                        Ok(data)
+                    })
+                }
+                None => Ok(readers::archive_entries(path).map(|all| all.iter().map(|e| (e.name.clone(), e.size)).collect())),
+            };
+            match found {
+                Ok(found) => drop(all.insert(path.clone(), Archive::of(signature, &found.unwrap_or_default()))),
+                Err(e) if e.lost => {
+                    problem(format!("{}: {e}", stage[0].display()));
+                    break;
+                }
+                Err(e) => eprintln!("rfe: {}: {e}", path.display()),
+            }
+        }
+        if all.get(path).is_some_and(|a| a.only) && seen.entry.take().is_some() {
+            changed = true;
+        }
+    }
+    if all != before {
+        if let Err(e) = crate::bios::set_archives(dirs, &all) {
+            problem(e);
+        }
+    }
+    changed
 }
 
 /// Err: it could not be read. None: it is no game that rfe can start. With: was it recognised
@@ -1426,6 +1484,65 @@ mod tests {
             cores: p("cores"), system: p("system"), saves: p("saves"), secrets: p("secrets"), layouts: p("layouts"), mappings: p("mappings"),
             settings: p("settings"), states: p("states"), shaders: p("shaders"), cache: p("cache"), kept: p("kept"), hacks: p("patches"), manuals: p("manuals"),
         }
+    }
+
+    /// BIOS files in archives, on this computer and as if on a server
+    #[test]
+    fn bios_in_archives() {
+        use crate::packed::tests::{noise, seven, zip};
+        let (root, dirs) = crate::warm::tests::dirs("packed-bios");
+        let settings = Settings::new(dirs.settings.clone());
+        let (near, far) = (root.join("near"), root.join("far"));
+        let address = PathBuf::from(format!("file://{}", far.display()));
+        let data: Vec<Vec<u8>> = (1..5).map(|n| noise(524288, n)).collect();
+        let mut game = b"NES\x1a\x02\x01\0\0\0\0\0\0\0\0\0\0".to_vec();
+        game.extend(noise(40960, 9));
+        let write = |path: PathBuf, data: &[u8]| { std::fs::create_dir_all(path.parent().unwrap()).unwrap(); std::fs::write(path, data).unwrap() };
+        write(near.join("My BIOS.zip"), &zip(&[("PSX/scph5500.bin", &data[0]), ("PSX/scph1001.bin", &data[3]), ("read me.txt", b"x")]));
+        // A game that has one with it stays a game.
+        write(near.join("Some Game.zip"), &zip(&[("Some Game.nes", &game), ("gba_bios.bin", &noise(16384, 5))]));
+        write(far.join("psx/scph5502.7z"), &seven(&[("scph5502.bin", &data[1]), ("scph5501.bin", &data[2])], true));
+        write(far.join("psx/z/scph5501.bin"), &data[2]);
+        write(far.join("nes/Other Game.zip"), &zip(&[("Other Game.nes", &game[..40000])]));
+        write(far.join("nes/z/Other Game.nes"), &game[..40000]);
+        for folder in [&near, &address] {
+            settings.set_folder(folder.to_str().unwrap(), true).unwrap();
+        }
+        let mut kept = Vec::new();
+        for again in [false, true] {
+            let found = wait(&Library::search(dirs.clone(), vec![near.clone(), address.clone()], Scan::Asked));
+            let mut names: Vec<String> = found.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.sort();
+            assert_eq!(names, ["Other Game.nes", "Other Game.zip", "Some Game.zip"], "{again}");
+            // The one that is not packed
+            let (games, _) = merged(found, &HashSet::new());
+            assert!(games.iter().any(|g| g.path == address.join("nes/z/Other Game.nes")) && games.len() == 2);
+            kept.push(crate::bios::archives(&dirs));
+        }
+        assert_eq!(kept[0], kept[1]);
+        let all = crate::bios::all(&dirs, &settings);
+        assert_eq!(all.iter().filter(|f| f.system == "psx").map(|f| (f.place.as_str(), f.inside.as_deref())).collect::<Vec<_>>(),
+            [("scph5500.bin", Some("PSX/scph5500.bin")), ("scph5501.bin", Some("scph5501.bin")), ("scph5501.bin", None), ("scph5502.bin", Some("scph5502.bin"))]);
+        let wanted = crate::bios::wanted(&dirs, &settings, cores::bios("swanstation", "psx", Path::new("a.cue")), "psx");
+        assert_eq!(wanted.iter().filter(|f| f.place == "scph5501.bin").map(|f| &f.path).collect::<Vec<_>>(), [&address.join("psx/z/scph5501.bin")]);
+        let copies = Warm::new(&dirs, 1_000_000_000);
+        for file in &wanted {
+            let copy = crate::bios::copy_of(&dirs, file).or_else(|| {
+                let address = Address::of(&file.path)?;
+                let known = known_of(&dirs, &file.path);
+                crate::warm::bring(&dirs, 1_000_000_000.into(), &address, &known, &Default::default(), &mut || remote::connect(&address, &Secrets { path: dirs.secrets.clone() }, &settings, None)).ok()??.into_iter().next()
+            });
+            crate::bios::place(&dirs, file, &copy.unwrap()).unwrap();
+        }
+        for (name, data) in [("scph5500.bin", &data[0]), ("scph5502.bin", &data[1]), ("scph5501.bin", &data[2])] {
+            assert!(std::fs::read(dirs.system.join(name)).is_ok_and(|d| d == *data), "{name}");
+        }
+        drop(copies);
+        // An archive that is gone
+        std::fs::remove_file(near.join("My BIOS.zip")).unwrap();
+        wait(&Library::search(dirs.clone(), vec![near.clone(), address.clone()], Scan::Asked));
+        assert!(!crate::bios::all(&dirs, &settings).iter().any(|f| f.place == "scph5500.bin"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn wait(library: &Library) -> Vec<Entry> {
