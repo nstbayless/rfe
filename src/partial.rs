@@ -25,6 +25,7 @@ pub struct Partial {
     size: u64,
     unsaved: u64,
     taken: bool,
+    made: bool,
 }
 
 fn folder(cache: &Path) -> PathBuf {
@@ -67,14 +68,24 @@ impl Partial {
         };
         // It says when this was last of use.
         let _ = file.set_modified(SystemTime::now());
-        Ok(Partial { file, path, map: Some((side, first, game.to_path().to_string_lossy().into_owned())), have, size: item.size, unsaved: 0, taken: false })
+        Ok(Partial { file, path, map: Some((side, first, game.to_path().to_string_lossy().into_owned())), have, size: item.size, unsaved: 0, taken: false, made: false })
     }
 
     /// An empty one at this place, which goes when it is dropped
     pub fn fresh(path: PathBuf, size: u64) -> io::Result<Partial> {
         let file = File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
         file.set_len(size)?;
-        Ok(Partial { file, path, map: None, have: vec![0; size.div_ceil(BLOCK).div_ceil(8) as usize], size, unsaved: 0, taken: false })
+        Ok(Partial { file, path, map: None, have: vec![0; size.div_ceil(BLOCK).div_ceil(8) as usize], size, unsaved: 0, taken: false, made: false })
+    }
+
+    /// A file that is complete already, like `fresh`
+    pub fn made(path: PathBuf, size: u64) -> io::Result<Partial> {
+        let file = File::options().read(true).write(true).open(&path)?;
+        Ok(Partial { file, path, map: None, have: vec![0xff; size.div_ceil(BLOCK).div_ceil(8) as usize], size, unsaved: 0, taken: false, made: true })
+    }
+
+    pub fn is_made(&self) -> bool {
+        self.made
     }
 
     fn blocks(&self) -> u64 {

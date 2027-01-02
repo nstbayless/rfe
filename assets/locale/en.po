@@ -2839,7 +2839,7 @@ msgstr "Set for this game only ({why}). Not saved"
 msgid "cannot write to {folder}: {e}"
 msgstr "cannot write to {folder}: {e}"
 
-#: src/partial.rs
+#: src/partial.rs src/warm.rs
 #, fuzzy
 msgid "{path}: incomplete transfer ({size} of {all} bytes)"
 msgstr "{path}: incomplete transfer ({size} of {all} bytes)"

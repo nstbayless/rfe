@@ -3,6 +3,7 @@
 //! not played for the longest go. Games that the user keeps are in a folder of their own instead, laid out
 //! the same way, from which nothing goes by itself, and which does not count toward the limit. Also `Skeleton`: a server's folder as empty files, for all that looks at names and sheets.
 use crate::cores::{Dirs, Progress};
+use crate::packed::{self, Wish};
 use crate::partial::{self, Partial};
 use crate::remote::{self, Address, Failure, Item, Server, Trouble};
 use gamechecker::readers;
@@ -435,10 +436,26 @@ impl Warm {
         Warm { root: dirs.cache.join("remote"), kept: dirs.kept.clone(), limits: limits.into(), free: None, one_disk: None }
     }
 
-    fn place_in(root: &Path, address: &Address) -> PathBuf {
+    /// Where a whole copy of it would be
+    fn whole_in(root: &Path, address: &Address) -> PathBuf {
         let server = address.server();
         let readable: String = server.chars().map(|c| if c.is_alphanumeric() || "@.-".contains(c) { c } else { '_' }).take(100).collect();
         root.join(format!("{readable}-{:08x}", crc32fast::hash(server.as_bytes()))).join(address.path.trim_start_matches('/'))
+    }
+
+    /// Where its copy is, or would be. Of a .7z that may be a zip with what is needed of it.
+    fn place_in(root: &Path, address: &Address) -> PathBuf {
+        Warm::as_zip(Warm::whole_in(root, address))
+    }
+
+    fn as_zip(whole: PathBuf) -> PathBuf {
+        let zip = whole.with_extension("zip");
+        if ext(&whole.to_string_lossy()) == "7z" && !whole.is_file() && packed::part_of(&zip).is_some_and(|p| p.1) { zip } else { whole }
+    }
+
+    /// Where a new copy of it is to go, if it is whole
+    pub fn place_for_whole(&self, address: &Address) -> PathBuf {
+        Warm::whole_in(self.root_for(address), address)
     }
 
     /// The folder that all of a game is in, or would be
@@ -474,7 +491,7 @@ impl Warm {
     }
 
     fn is_version(copy: &Path, item: &Item) -> bool {
-        copy.metadata().is_ok_and(|m| m.is_file() && m.len() == item.size && m.modified().is_ok_and(|t| t == time(item)))
+        copy.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t == time(item)) && (m.len() == item.size || packed::part_of(copy).is_some_and(|p| p.0 == item.size)))
     }
 
     pub fn is_kept(&self, game: &Path) -> bool {
@@ -679,8 +696,14 @@ impl Warm {
         std::fs::create_dir_all(to.parent().unwrap_or(&self.root))?;
         let accessed = if played { SystemTime::now() } else { UNIX_EPOCH };
         File::options().write(true).open(from)?.set_times(FileTimes::new().set_modified(time(item)).set_accessed(accessed))?;
+        // There is either all of a .7z or a zip of it.
+        let other = match ext(&to.to_string_lossy()).as_str() {
+            "7z" => Some(to.with_extension("zip")).filter(|z| packed::part_of(z).is_some_and(|p| p.1)),
+            "zip" if packed::part_of(from).is_some_and(|p| p.1) => Some(to.with_extension("7z")),
+            _ => None,
+        };
         // The folder for those that are kept may be on another disk.
-        std::fs::rename(from, to).or_else(|_| {
+        let done = std::fs::rename(from, to).or_else(|_| {
             self.put(from, to).or_else(|e| {
                 // On that disk there may be no room for both.
                 if e.kind() != std::io::ErrorKind::StorageFull || std::fs::remove_file(to).is_err() {
@@ -689,7 +712,11 @@ impl Warm {
                 self.put(from, to)
             })?;
             std::fs::remove_file(from)
-        })
+        });
+        if let (Ok(()), Some(other)) = (&done, other) {
+            let _ = std::fs::remove_file(other);
+        }
+        done
     }
 
     /// Makes a copy there too, in the place of any older one. On the same disk it takes no more room.
@@ -932,6 +959,8 @@ fn machines(game: &Path) -> Vec<PathBuf> {
 pub struct Known {
     pub signature: Option<String>,
     pub arcade: bool,
+    /// If it is an archive
+    pub wish: Wish,
 }
 
 /// The copy of a game to play, first itself and then all that belongs to it, which is fetched if it is not there or not the newest. Ok(None): it
@@ -945,7 +974,7 @@ pub fn bring(
         files.extend(machines(&files[0]));
     }
     let newest = |file: &Path| {
-        let now = file.metadata().ok().and_then(|m| Some(format!("{}-{}", m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())));
+        let now = file.metadata().ok().and_then(|m| Some(format!("{}-{}", packed::part_of(file).map_or(m.len(), |p| p.0), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())));
         known.signature.is_some() && now == known.signature && !crate::updates::is_outdated(dirs, &address.to_path())
     };
     let play = |files: &[PathBuf]| {
@@ -961,7 +990,7 @@ pub fn bring(
         (Err(_), Some(files)) => return play(files),
         (Err(e), None) => return Err(e),
     };
-    let result = fetch(dirs, &warm, address, known.arcade, progress, server.as_mut());
+    let result = fetch(dirs, &warm, address, known, progress, server.as_mut());
     match (result, &copy) {
         (Err(e), Some(files)) if e.lost => play(files),
         (Err(e), _) => Err(Trouble::Other(e.text)),
@@ -976,6 +1005,8 @@ pub struct Plan {
     pub places: Vec<PathBuf>,
     /// Which of it is to be fetched, from where to where. The game itself is last: if it is there, so is what it names.
     pub wanted: Vec<(String, Item, PathBuf)>,
+    /// Each .7z beside which there is a zip with the same name
+    twins: HashSet<String>,
 }
 
 fn refused(text: String) -> Failure {
@@ -994,8 +1025,9 @@ pub fn plan(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, server: &
     if arcade {
         parts.extend(skeleton.machines(folder).into_iter().filter(|p| !parts.contains(p)).collect::<Vec<_>>());
     }
-    let places: Vec<PathBuf> = parts.iter().map(|p| Warm::place_in(warm.root_for(address), &address.at(p))).collect();
-    let wanted: Vec<_> = parts.into_iter().zip(&places).map(|(p, to)| (skeleton.items[&p].clone(), p, to.clone())).map(|(i, p, to)| (p, i, to)).filter(|(_, i, to)| !Warm::is_version(to, i)).rev().collect();
+    let places: Vec<PathBuf> = parts.iter().map(|p| Warm::whole_in(warm.root_for(address), &address.at(p))).collect();
+    let twins = parts.iter().filter(|p| ext(p) == "7z" && skeleton.items.contains_key(&format!("{}zip", &p[..p.len() - 2]))).cloned().collect();
+    let wanted: Vec<_> = parts.into_iter().zip(&places).map(|(p, to)| (skeleton.items[&p].clone(), p, to.clone())).map(|(i, p, to)| (p, i, to)).filter(|(_, i, to)| !Warm::is_version(&Warm::as_zip(to.clone()), i)).rev().collect();
     let need: u64 = wanted.iter().map(|w| w.1.size).sum();
     let gib = |n: u64| n as f64 / GIB;
     // Without room for both, the older version goes first, before any other game does.
@@ -1008,9 +1040,9 @@ pub fn plan(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, server: &
             warm.delete(&w.2);
         });
     }
-    warm.make_room(need, &places.iter().cloned().collect(), &address.to_path())
+    warm.make_room(need, &places.iter().cloned().chain(places.iter().cloned().map(Warm::as_zip)).collect(), &address.to_path())
         .map_err(|most| refused(t!("Not enough disk space: {need} GiB required, {free} GiB available.", need = format!("{:.1}", gib(need)), free = format!("{:.1}", gib(most)))))?;
-    Ok(Plan { places, wanted })
+    Ok(Plan { places, wanted, twins })
 }
 
 /// Gets one file of a plan, but does not put it into its place yet. None: it was cancelled.
@@ -1042,21 +1074,91 @@ pub fn bring_file(dirs: &Dirs, warm: &Warm, address: &Address, (path, item, to):
     part.map_or(Ok(false), |p| store(warm, p, item, to).map(|()| true))
 }
 
-fn fetch(dirs: &Dirs, warm: &Warm, address: &Address, arcade: bool, progress: &Progress, server: &mut dyn Server) -> Result<Option<Vec<PathBuf>>, Failure> {
-    let plan = plan(dirs, warm, address, arcade, server)?;
+/// Gets only what is needed of an archive, as a new one. None: all of it is to be fetched, or it was cancelled.
+fn part_of_archive(dirs: &Dirs, address: &Address, (path, item): (&str, &Item), wish: &Wish, progress: &Progress, server: &mut dyn Server) -> Result<Option<Partial>, Failure> {
+    if *wish == Wish::Whole || !["zip", "7z"].contains(&ext(path).as_str()) {
+        return Ok(None);
+    }
+    // If another is at it right now, that one gets all.
+    let Ok(mut part) = Partial::open(dirs, &address.at(path), item, address) else { return Ok(None) };
+    let file = part.path.clone();
+    let cancelled = || progress.cancel.load(Relaxed);
+    let mut fetched = 0;
+    let mut get = |part: &mut Partial, from: u64, len: u64| {
+        let blocks = (from / partial::BLOCK, (from + len).div_ceil(partial::BLOCK));
+        while let Some((first, count)) = part.missing_in(blocks.0, blocks.1) {
+            let go = part.fetch(server, path, first, count, &mut |n| {
+                fetched += n;
+                progress.done.fetch_add(n, Relaxed);
+                !cancelled()
+            })?;
+            if !go || part.missing_in(first, first + count).is_some() {
+                return Err(refused(t!("{path}: incomplete transfer ({size} of {all} bytes)", path, size = part.there(), all = item.size)));
+            }
+        }
+        Ok(())
+    };
+    let name = Path::new(path);
+    let choice = packed::choose(name, &file, item.size, wish, &mut |from, len| {
+        get(&mut part, from, len)?;
+        part.read(from, len as usize).map_err(here)
+    });
+    let mut new = None;
+    let choice = match choice {
+        Err(_) if cancelled() => return Ok(None),
+        choice => choice?,
+    };
+    if let Some(choice) = choice {
+        // What is left out does not come.
+        let all: u64 = choice.ranges.iter().map(|r| r.1 - r.0).sum();
+        let less = item.size.saturating_sub(all);
+        progress.total.fetch_sub(less, Relaxed);
+        for (from, to) in &choice.ranges {
+            match get(&mut part, *from, to - from) {
+                Err(_) if cancelled() => return Ok(None),
+                got => got?,
+            }
+        }
+        let to = dirs.cache.join(unique("fetching") + ".zip");
+        match packed::build(&choice, name, &file, item.size, &to, &|| !cancelled()).and_then(|()| to.metadata()) {
+            // A .7z may be smaller than what is needed of it in a zip.
+            Ok(m) if m.len() < item.size => new = Some(Partial::made(to, m.len()).map_err(here)?),
+            result => {
+                if let (Err(e), false) = (result, cancelled()) {
+                    eprintln!("rfe: {path}: {e}");
+                }
+                let _ = std::fs::remove_file(&to);
+                progress.total.fetch_add(less, Relaxed);
+            }
+        }
+    }
+    if new.is_some() {
+        let _ = std::fs::remove_file(part.take());
+    } else {
+        // It is counted again with the rest.
+        progress.done.fetch_sub(fetched, Relaxed);
+    }
+    Ok(new)
+}
+
+fn fetch(dirs: &Dirs, warm: &Warm, address: &Address, known: &Known, progress: &Progress, server: &mut dyn Server) -> Result<Option<Vec<PathBuf>>, Failure> {
+    let plan = plan(dirs, warm, address, known.arcade, server)?;
     progress.total.store(plan.wanted.iter().map(|w| w.1.size).sum(), Relaxed);
     // An older version stays until all of the new one is here.
     let mut parts = Vec::new();
     for (path, item, _) in &plan.wanted {
-        match complete_file(dirs, address, path, item, progress, server)? {
+        let wish = if plan.twins.contains(path) { &Wish::Whole } else { &known.wish };
+        let part = part_of_archive(dirs, address, (path, item), wish, progress, server)?;
+        match part.map_or_else(|| complete_file(dirs, address, path, item, progress, server), |p| Ok(Some(p)))? {
             Some(part) => parts.push(part),
             None => return Ok(None),
         }
     }
     for (part, (_, item, to)) in parts.into_iter().zip(&plan.wanted) {
-        store(warm, part, item, to)?;
+        let is_zip = part.is_made() && ext(&to.to_string_lossy()) == "7z";
+        store(warm, part, item, &if is_zip { to.with_extension("zip") } else { to.clone() })?;
     }
-    Ok(Some(plan.places))
+    Ok(Some(plan.places.into_iter().map(Warm::as_zip).collect()))
 }
 
 #[cfg(test)]
@@ -1143,6 +1245,89 @@ pub mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Of archives only what is needed is fetched, if that is much less. RFE_TEST_KEEP: where to put them for other programs
+    #[test]
+    fn parts_of_archives() {
+        use crate::packed::tests::{noise, seven, streamed, zip};
+        use gamechecker::readers::archive_entries;
+        let (root, dirs) = dirs("part-of-archive");
+        let text: Vec<u8> = (0..60_000u32).flat_map(|i| (i / 7).to_le_bytes()).collect();
+        let (game, extra) = ([noise(300_000, 3), text].concat(), noise(2_000_000, 4));
+        let files: [(&str, &[u8]); 4] = [("Gäme (USA)/Game.sfc", &game), ("Manual.pdf", &extra), ("empty.sfc", b""), ("read me.txt", b"hello")];
+        let small_one: [(&str, &[u8]); 2] = [("Game.sfc", &game), ("Manual.pdf", &extra[..50_000])];
+        let mut damaged = zip(&files);
+        damaged[1000] ^= 1;
+        let text_only = vec![b'x'; 9_000_000];
+        let mut fake = Fake::default();
+        // Whether a part of it does
+        let all = [
+            ("a.zip", zip(&files), true), ("streamed.zip", streamed(&files), true), ("each.7z", seven(&files, false), true),
+            // All of it is in one block, so all of it comes, but not all of it stays.
+            ("solid.7z", seven(&files, true), true), ("whole.zip", zip(&small_one), false), ("whole.7z", seven(&small_one, false), false), ("damaged.zip", damaged, false),
+            ("no archive.zip", noise(500_000, 5), false),
+            // In a zip it would be larger than the .7z with everything.
+            ("dense.7z", seven(&[("Game.sfc", &text_only), ("x.pdf", &text_only)], false), false),
+        ];
+        for (name, data, _) in &all {
+            fake.files.insert(format!("/g/{name}"), data.clone());
+        }
+        let base = Address::parse("sftp://nas").unwrap().0;
+        let warm = Warm::new(&dirs, 0);
+        for (name, data, part) in &all {
+            let (address, known) = (base.at(&format!("/g/{name}")), Known { signature: Some(format!("{}-1000", data.len())), wish: Wish::Game, ..Default::default() });
+            let progress = Progress::default();
+            let bring = |online: bool| super::bring(&dirs, 1_000_000_000.into(), &address, &known, &progress, &mut || if online { Ok(Box::new(fake.clone())) } else { Err(Trouble::Other("off".into())) }).unwrap().unwrap()[0].clone();
+            fake.read.lock().unwrap().clear();
+            let copy = bring(true);
+            let read: u64 = fake.read.lock().unwrap().iter().map(|r| r.1).sum();
+            let size = copy.metadata().unwrap().len();
+            assert_eq!(copy.extension().unwrap() == "zip", *part || name.ends_with("zip"), "{name}");
+            assert_eq!((crate::packed::part_of(&copy).map(|p| p.0), size < data.len() as u64 * 78 / 100), (part.then_some(data.len() as u64), *part), "{name}");
+            assert!(read <= if *part && !name.starts_with("solid") { 800_000 } else { data.len() as u64 }, "{name}: {read}");
+            if *part {
+                let found = archive_entries(&copy).unwrap();
+                assert_eq!(found.iter().filter(|e| e.size > 0).map(|e| (e.name.as_str(), e.read(1 << 30) == game)).collect::<Vec<_>>(), [(files[0].0, true)], "{name}");
+                if let Some(keep) = std::env::var_os("RFE_TEST_KEEP") {
+                    std::fs::copy(&copy, Path::new(&keep).join(name).with_added_extension("zip")).unwrap();
+                }
+            } else {
+                assert!(std::fs::read(&copy).unwrap() == *data, "{name}");
+            }
+            let (done, total) = (progress.done.load(Relaxed), progress.total.load(Relaxed));
+            assert!(done <= total + 200_000 && done + 200_000 >= total, "{name}: {done} of {total}");
+            // It is the newest there is, and stays so where it is kept.
+            assert_eq!(bring(false), copy);
+            warm.keep(&address.to_path(), true).unwrap();
+            fake.read.lock().unwrap().clear();
+            assert!(bring(true).starts_with(&dirs.kept) && fake.read.lock().unwrap().is_empty(), "{name}");
+        }
+        assert!(crate::partial::all(&dirs.cache).is_empty());
+        // A .7z beside a zip with its name stays what it is.
+        for name in ["both.7z", "both.zip"] {
+            fake.files.insert(format!("/g/{name}"), if name.ends_with("7z") { seven(&files, false) } else { zip(&files) });
+        }
+        let known = Known { wish: Wish::Game, ..Default::default() };
+        let bring = |fake: &Fake, name: &str| super::bring(&dirs, 1_000_000_000.into(), &base.at(&format!("/g/{name}")), &known, &Progress::default(), &mut || Ok(Box::new(fake.clone()))).unwrap().unwrap()[0].clone();
+        let both = ["both.7z", "both.zip"].map(|n| bring(&fake, n));
+        assert!(both[0].extension().unwrap() == "7z" && both[1].extension().unwrap() == "zip" && both.iter().all(|b| b.is_file()));
+        // Another version of one: there is never an older one beside the new one.
+        let seven_of = |small: bool| if small { seven(&files[..2], false) } else { seven(&small_one, false) };
+        for small in [true, false, true] {
+            fake.files.insert("/g/new.7z".into(), seven_of(small));
+            let copy = bring(&fake, "new.7z");
+            let all: Vec<_> = ["7z", "zip"].iter().map(|e| copy.with_extension(e)).filter(|p| p.is_file()).collect();
+            assert_eq!((all, copy.extension().unwrap() == "zip"), (vec![copy.clone()], small));
+        }
+        warm.remove(&bring(&fake, "new.7z")).unwrap();
+        assert!(!warm.has_any(&base.at("/g/new.7z").to_path()));
+        // Cancelled, it is no copy.
+        let progress = Progress { cancel: true.into(), ..Default::default() };
+        let known = Known { wish: Wish::Game, ..Default::default() };
+        fake.files.insert("/g/b.zip".into(), zip(&files));
+        assert_eq!(super::bring(&dirs, 1_000_000_000.into(), &base.at("/g/b.zip"), &known, &progress, &mut || Ok(Box::new(fake.clone()))), Ok(None));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn bringing() {
         let (root, dirs) = dirs("warm");
@@ -1164,7 +1349,7 @@ pub mod tests {
         assert_eq!((std::fs::read(&one).unwrap(), one.file_name().unwrap().to_str()), (vec![1; 400], Some("One.nes")));
         // It is there: with what the library knows nobody is asked, and without a connection it has to do.
         fake.read.lock().unwrap().clear();
-        for (known, online) in [(Known { signature: Some("400-1000".into()), arcade: false }, false), (Known::default(), false), (Known::default(), true)] {
+        for (known, online) in [(Known { signature: Some("400-1000".into()), arcade: false, ..Default::default() }, false), (Known::default(), false), (Known::default(), true)] {
             assert_eq!(bring("/g/One.nes", 1000, &known, online), Ok(Some(one.clone())));
         }
         assert!(fake.read.lock().unwrap().is_empty());
@@ -1210,7 +1395,7 @@ pub mod tests {
         assert_eq!(names(&warm.root), "A.bin A.cue A.sbi Set.m3u Two.nes secret.nes");
         let bring = |path: &str, limit: u64, known: &Known, _: bool| super::bring(&dirs, limit.into(), &base.at(path), known, &Progress::default(), &mut || Ok(Box::new(fake.clone()))).map(|files| files.map(|f| f[0].clone()));
         // An arcade game's machine
-        let game = bring("/g/mslug.zip", 1000, &Known { arcade: true, signature: None }, true).unwrap().unwrap();
+        let game = bring("/g/mslug.zip", 1000, &Known { arcade: true, ..Default::default() }, true).unwrap().unwrap();
         assert!(game.with_file_name("neogeo.zip").is_file());
         warm.keep(&base.at("/g/mslug.zip").to_path(), true).unwrap();
         assert_eq!(names(&dirs.kept), "mslug.zip neogeo.zip");
@@ -1239,7 +1424,7 @@ pub mod tests {
         fake.files.insert("/g/A.bin".into(), vec![1; 300_000]);
         let game = Address::of(Path::new("ftp://far/g/A.cue")).unwrap();
         let path = game.to_path();
-        let bring = |fake: &Fake, progress: &Progress| super::bring(&dirs, 1_000_000_000.into(), &game, &Known { signature: Some(format!("{}-1000", fake.files["/g/A.cue"].len())), arcade: false }, progress, &mut || Ok(Box::new(fake.clone())));
+        let bring = |fake: &Fake, progress: &Progress| super::bring(&dirs, 1_000_000_000.into(), &game, &Known { signature: Some(format!("{}-1000", fake.files["/g/A.cue"].len())), arcade: false, ..Default::default() }, progress, &mut || Ok(Box::new(fake.clone())));
         let copy = bring(&fake, &Progress::default()).unwrap().unwrap();
         let warm = Warm::new(&dirs, 1_000_000_000);
         let found = |size: u64| vec![(path.clone(), vec![(path.clone(), fake.files["/g/A.cue"].len() as u64, 1000), (game.at("/g/A.bin").to_path(), size, 1000)])];

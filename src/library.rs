@@ -581,8 +581,16 @@ fn in_playlist(path: &Path) -> Vec<PathBuf> {
 
 /// What the library knows about a game, for `warm::bring`
 pub fn known_of(dirs: &Dirs, path: &Path) -> InLibrary {
+    use crate::packed::Wish;
+    let bios = || crate::bios::archives(dirs).remove(path).map(|a| a.files.into_iter().map(|f| f.0).collect::<Vec<_>>()).filter(|f| !f.is_empty());
     load(&dirs.cache.join("library.json")).get(path).map_or(InLibrary::default(), |s| InLibrary {
         signature: Some(s.signature.clone()), arcade: s.entry.as_ref().is_some_and(|e| e.system == "arcade"),
+        wish: match &s.entry {
+            // Their cores read the archives themselves.
+            Some(e) if e.system == "arcade" => Wish::Whole,
+            Some(_) => Wish::Game,
+            None => bios().map_or(Wish::Whole, Wish::Files),
+        },
     })
 }
 
@@ -718,7 +726,7 @@ impl Remote {
             let local = self.skeleton.local(part);
             // Others may need it too, such as a sheet: a copy of the copy.
             let copy = local.with_extension("copy");
-            if keep && std::fs::copy(&local, &copy).and_then(|_| self.warm.adopt(&copy, &self.warm.place(&place(part)), item(part), false)).is_ok() {
+            if keep && std::fs::copy(&local, &copy).and_then(|_| self.warm.adopt(&copy, &self.warm.place_for_whole(&place(part)), item(part), false)).is_ok() {
                 self.room.take(self.skeleton.items[part].size);
             }
             self.skeleton.clear(part);
