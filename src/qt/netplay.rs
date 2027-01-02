@@ -603,6 +603,15 @@ impl Qt {
         if !self.has_core(dirs, entry)? || self.netplay.is_none() {
             return Ok(None);
         }
+        // Two cartridges as one: the others get that from this device's memory.
+        let mut memory = None;
+        if entry.locked_on.is_some() {
+            if !matches!(self.download_parts(dirs, entry)?, Download::Done) {
+                return Ok(None);
+            }
+            let files = crate::lockon::here(dirs, entry).ok_or(t!("The game is not downloaded."))?;
+            memory = Some(crate::content::Memory::of(&crate::lockon::join(&files)?)?);
+        }
         let warm = Warm::new(dirs, 0);
         if is_remote(&entry.path) && !warm.is_here(&entry.path) {
             match self.download(dirs, entry)? {
@@ -617,7 +626,7 @@ impl Qt {
         let about = [entry.tags.console.clone(), entry.tags.publisher.clone().unwrap_or_default(), entry.released()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         let cover = Boxes::new(dirs, self.settings.boxes()).of(entry);
         if let Some(session) = &mut self.netplay {
-            session.choose(Game { title: entry.tags.title.clone(), about, system: entry.system.clone(), core: core.id.into(), game: entry.path.clone(), rom, cover });
+            session.choose(Game { title: entry.tags.title.clone(), about, system: entry.system.clone(), core: core.id.into(), game: entry.path.clone(), rom, memory, cover });
         }
         Ok(self.run_session(dirs))
     }

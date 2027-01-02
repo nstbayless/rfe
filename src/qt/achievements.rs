@@ -179,7 +179,9 @@ impl Qt {
             },
         };
         let warm = Warm::new(dirs, 0);
-        let file = if crate::remote::is_remote(&game.path) {
+        let file = if game.locked_on.is_some() {
+            crate::lockon::find(&game.path).ok_or(t!("Download required to identify the game."))?.path.clone()
+        } else if crate::remote::is_remote(&game.path) {
             let copy = warm.places(&game.path).find(|p| warm.is_here(&game.path) && p.is_file());
             copy.ok_or(t!("Download required to identify the game."))?
         } else {

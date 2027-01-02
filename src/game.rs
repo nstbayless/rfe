@@ -310,7 +310,10 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         Some(hosts) => hosts,
         None => crate::hacks::active(&Settings::new(dirs.settings.clone()), dirs, system, rom),
     };
-    let mut content = content::prepare(rom, &core, &dirs.cache, !hacks.is_empty())?;
+    // Flycast reads archives too, but only those with arcade games.
+    let whole = !hacks.is_empty() || system == "dreamcast";
+    let name = crate::lockon::called(rom).unwrap_or_else(|| rom.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let Some(mut content) = content::prepare(rom, &core, &dirs.cache, whole, &mut |part| !ui.unpacking(&name, part))? else { return Ok(Outcome::Quit) };
     let mut patched = None;
     if !hacks.is_empty() {
         if crate::stream::is_active() {
@@ -327,7 +330,7 @@ pub fn play(ui: &mut dyn Ui, info: &CoreInfo, rom: &Path, system: &str, dirs: &D
         crate::unlock::begin(dirs, info.id, &mut content)?;
     }
     // Achievements are of the game that is played.
-    let played = if hacks.is_empty() { rom.to_path_buf() } else { content.path.clone() };
+    let played = if hacks.is_empty() && !content.is_memory() { rom.to_path_buf() } else { content.path.clone() };
     if crate::stream::is_active() {
         match crate::cores::streams(info.id) {
             None if crate::inspect::is_on_disc(system, rom) => return Err(t!("{core} does not support disc streaming.", core = info.name)),
@@ -561,7 +564,7 @@ fn play_loaded(
     };
     let g = av.geometry;
     let aspect = if g.aspect_ratio > 0.0 { g.aspect_ratio } else { g.base_width.max(1) as f32 / g.base_height.max(1) as f32 };
-    ui.open_screen(&format!("{stem} - {}", core.name), system, if rotation % 2 == 1 { 1.0 / aspect } else { aspect }, hw.as_ref())?;
+    ui.open_screen(&format!("{} - {}", crate::lockon::called(rom).unwrap_or(stem), core.name), system, if rotation % 2 == 1 { 1.0 / aspect } else { aspect }, hw.as_ref())?;
     *screen_open = true;
     if let Some(hw) = &hw {
         let screen = ui.screen();

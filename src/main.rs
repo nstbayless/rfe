@@ -41,6 +41,7 @@ mod leaflet;
 mod library;
 mod listen;
 mod lobby;
+mod lockon;
 mod look;
 mod mappings;
 mod masking;
@@ -424,8 +425,12 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     library::go_on(&dirs);
     // One from a server is fetched first, which needs the window to show how far that is.
     let mut window = None;
+    // The library knows its system. To find that out again, all of an archive would have to be unpacked.
+    let is_archive = ["7z", "zip"].contains(&gamechecker::readers::ext_of(&rom.to_string_lossy()).as_str());
+    let listed = if from_home && is_archive { library::entry_of(&dirs, &rom).map(|g| g.system) } else { None };
     let mut rom = rom;
     let how = std::env::var(HOW).unwrap_or_default();
+    let locked_on = lockon::parts_of(&how);
     let mut streamed = how.strip_prefix(STREAM).filter(|_| remote::is_remote(&rom)).map(String::from);
     if remote::is_remote(&rom) {
         let mut qt = qt::Qt::new(&dirs, None, big_picture)?;
@@ -452,9 +457,44 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         };
         window = Some(qt);
     }
+    // Two cartridges as one
+    let mut copies = Vec::new();
+    if let Some(parts) = &locked_on {
+        let mut files = Vec::new();
+        for part in parts {
+            if !remote::is_remote(part) {
+                files.push(part.clone());
+                continue;
+            }
+            if window.is_none() {
+                window = Some(qt::Qt::new(&dirs, None, big_picture)?);
+            }
+            let qt = window.as_mut().expect("made just now");
+            match qt.bring(&dirs, part) {
+                Ok(Some(copy)) => {
+                    copies.push(copy.clone());
+                    files.push(copy);
+                }
+                Ok(None) if from_home && !qt.closing => return Ok(Next::Home(String::new())),
+                Ok(None) => return Ok(Next::Leave),
+                Err(e) => {
+                    eprintln!("rfe: {e}");
+                    return Ok(Next::Home(e));
+                }
+            }
+        }
+        if let Err(e) = lockon::begin(&rom, &files) {
+            eprintln!("rfe: {e}");
+            return Ok(Next::Home(e));
+        }
+        streamed = Some(lockon::SYSTEM.into());
+    }
     // Before the window, so that a mistake does not flash up a black screen.
     let agreed = netplay::play::Start::from_env()?;
-    let known = streamed.or(agreed.as_ref().map(|s| s.system.clone()).filter(|s| !s.is_empty()));
+    if let Some(fd) = agreed.as_ref().and_then(|s| s.memory) {
+        lockon::begin_with(&rom, content::Memory::given(fd)?);
+    }
+    let known = streamed.or(agreed.as_ref().map(|s| s.system.clone()).filter(|s| !s.is_empty())).or(listed);
     let system = match known.map_or_else(|| detect::detect(&rom), |id| Ok(detect::named(&id))) {
         Ok(system) => system,
         Err(e) if big_picture && !from_home => return Err(e),
@@ -474,7 +514,8 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
     stream::close(&dirs, qt.cache_limit());
     if fetched {
         // The game may be more than the cache is to hold.
-        warm::Warm::new(&dirs, qt.cache_limit()).close(&rom);
+        let warm = warm::Warm::new(&dirs, qt.cache_limit());
+        if locked_on.is_none() { warm.close(&rom) } else { copies.iter().for_each(|c| warm.close(c)) }
     }
     match played {
         Ok(None) if from_home && !qt.closing => Ok(Next::Home(String::new())),
@@ -482,7 +523,11 @@ fn run(big_picture: bool, rom: Option<PathBuf>) -> Result<Next, String> {
         // The others are not to lose the connection: it goes back to the main screen first.
         Ok(Some(_)) if agreed.is_some() && from_home => Ok(Next::Home(String::new())),
         // Opened during a game: the way back stays the same.
-        Ok(Some(rom)) => Ok(Next::Play(rom, from_home, String::new())),
+        Ok(Some(next)) => {
+            // The same one again
+            let how = if locked_on.is_some() && next == rom { how } else { String::new() };
+            Ok(Next::Play(next, from_home, how))
+        }
         next => next.map(|_| Next::Leave),
     }
 }
@@ -502,7 +547,7 @@ fn play(ui: &mut dyn Ui, dirs: &cores::Dirs, rom: &Path, system: &detect::Detect
     let its_core = state.as_ref().and_then(|s| known.iter().find(|c| s.parent().is_some_and(|p| p.ends_with(c.id)) && dirs.core_path(c).exists()));
     let settings = settings::Settings::new(dirs.settings.clone());
     let key = settings::game_key(&system.id, rom);
-    let file = rom.file_name().unwrap_or_default().to_string_lossy();
+    let file = lockon::called(rom).unwrap_or_else(|| rom.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let title = format!("{file}\n{}", system.name);
     // In netplay everyone has the host's, and nothing is asked: the lobby saw to all that it needs.
     let agreed = netplay::play::Start::from_env()?.map(|s| s.core).filter(|c| !c.is_empty());

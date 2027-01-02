@@ -1,6 +1,7 @@
 //! What a game is made of, so that all devices play the very same: its files, the hacks that are on, and the BIOS files.
 //! The host lists them with their checksums (`Parcel`), the others look for theirs (`find`), and what one does not have
 //! comes from the host. That goes to a folder which is only there for the session.
+use crate::content::Memory;
 use crate::cores::{Dirs, Progress};
 use crate::settings::Settings;
 use gamechecker::readers::{archive_entries, ext_of};
@@ -36,7 +37,12 @@ pub struct Part {
     pub inner: Option<(u64, String)>,
     /// A hack's
     pub id: String,
+    /// Nobody has it in a file, the host neither: it goes from memory to memory. Only a game alone
+    pub memory: bool,
 }
+
+/// The most that this can be: two cartridges are far smaller.
+const MOST_MEMORY: u64 = 32 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parcel {
@@ -48,7 +54,7 @@ pub struct Parcel {
 impl Parcel {
     pub fn json(&self) -> Value {
         let parts: Vec<Value> = self.parts.iter().map(|p| json!({
-            "role": ROLES[p.role as usize].1, "name": p.name, "size": p.size, "sha1": p.sha1, "inner": p.inner, "id": p.id,
+            "role": ROLES[p.role as usize].1, "name": p.name, "size": p.size, "sha1": p.sha1, "inner": p.inner, "id": p.id, "memory": p.memory,
         })).collect();
         json!({ "parts": parts, "without": self.without })
     }
@@ -59,13 +65,14 @@ impl Parcel {
         let part = |p: &Value| {
             let part = Part {
                 role: ROLES.iter().find(|r| p["role"] == r.1)?.0, name: text(&p["name"])?, size: p["size"].as_u64()?, sha1: text(&p["sha1"])?,
-                inner: serde_json::from_value(p["inner"].clone()).ok()?, id: text(&p["id"])?,
+                inner: serde_json::from_value(p["inner"].clone()).ok()?, id: text(&p["id"])?, memory: p["memory"] == true,
             };
-            is_inside(&part.name).then_some(part)
+            is_inside(&part.name).then_some(part).filter(|p| !p.memory || p.role == Role::Game && p.size <= MOST_MEMORY)
         };
         let parts: Vec<Part> = v["parts"].as_array()?.iter().map(part).collect::<Option<_>>()?;
         let without: Vec<String> = serde_json::from_value(v["without"].clone()).ok()?;
-        (parts.first()?.role == Role::Game && parts.len() < 5000 && without.iter().all(|w| is_inside(w))).then_some(Parcel { parts, without })
+        let games = parts.iter().filter(|p| p.role == Role::Game).count();
+        (parts.first()?.role == Role::Game && (games == 1 || !parts.iter().any(|p| p.memory)) && parts.len() < 5000 && without.iter().all(|w| is_inside(w))).then_some(Parcel { parts, without })
     }
 }
 
@@ -121,11 +128,16 @@ fn inner(file: &Path) -> Option<(u64, impl FnOnce() -> Option<String>)> {
     }))
 }
 
-/// Everything of a game that this device hosts. `rom`: on this device. Also where each part is
-pub fn pack(dirs: &Dirs, settings: &Settings, [rom, game]: [&Path; 2], system: &str, core: &str, cover: Option<PathBuf>, progress: &Progress) -> Result<(Parcel, Vec<PathBuf>), String> {
+/// Everything of a game that this device hosts. `rom`: on this device, or what the one in `memory` is called. Also where
+/// each part is
+pub fn pack(dirs: &Dirs, settings: &Settings, [rom, game]: [&Path; 2], memory: Option<&Memory>, system: &str, core: &str, cover: Option<PathBuf>, progress: &Progress) -> Result<(Parcel, Vec<PathBuf>), String> {
     let folder = rom.parent().unwrap_or(Path::new("/"));
     let mut all: Vec<(Role, String, String, PathBuf)> = Vec::new();
-    for file in crate::warm::parts_of(rom) {
+    if let Some(memory) = memory {
+        let name = rom.file_name().and_then(|n| n.to_str()).unwrap_or("game");
+        all.push((Role::Game, name.into(), String::new(), memory.path()));
+    }
+    for file in if memory.is_none() { crate::warm::parts_of(rom) } else { Vec::new() } {
         // One that a playlist names from elsewhere could not be put in its place.
         let name = file.strip_prefix(folder).ok().and_then(Path::to_str).filter(|n| is_inside(n)).ok_or_else(|| t!("{file} is not in the folder of the game", file = file.display()))?;
         all.push((Role::Game, name.into(), String::new(), file.clone()));
@@ -159,7 +171,7 @@ pub fn pack(dirs: &Dirs, settings: &Settings, [rom, game]: [&Path; 2], system: &
     for ((role, name, id, file), size) in all.iter().zip(sizes) {
         let sha1 = sha1_of(file, progress).ok_or_else(|| t!("cannot read {file}", file = file.display()))?;
         let inner = if *role == Role::Game && system != "arcade" { inner(file).and_then(|(size, sum)| Some((size, sum()?))) } else { None };
-        parts.push(Part { role: *role, name: name.clone(), size, sha1, inner, id: id.clone() });
+        parts.push(Part { role: *role, name: name.clone(), size, sha1, inner, id: id.clone(), memory: *role == Role::Game && memory.is_some() });
     }
     Ok((Parcel { parts, without }, all.into_iter().map(|a| a.3).collect()))
 }
@@ -320,7 +332,7 @@ mod tests {
         write(&guest.system.join("bios_CD_J.bin"), b"japan");
         write(&guest.system.join("sub/else"), b"x");
         let rom = root.join("games/g.cue");
-        let (parcel, places) = pack(&host, &settings, [&rom, &rom], "segacd", "genesis_plus_gx", None, &progress).unwrap();
+        let (parcel, places) = pack(&host, &settings, [&rom, &rom], None, "segacd", "genesis_plus_gx", None, &progress).unwrap();
         assert_eq!(parcel.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["g.cue", "g 1.bin", "g 2.bin", "bios_CD_U.bin"]);
         assert_eq!(Parcel::read(&serde_json::from_str(&parcel.json().to_string()).unwrap()), Some(parcel.clone()));
         // This one has another second track.
@@ -358,7 +370,7 @@ mod tests {
         z.finish().unwrap();
         for (host, guest) in [(&zip, &plain), (&plain, &zip)] {
             let progress = Progress::default();
-            let (parcel, _) = pack(&dirs, &Settings::new(dirs.settings.clone()), [host, host], "nes", "fceumm", None, &progress).unwrap();
+            let (parcel, _) = pack(&dirs, &Settings::new(dirs.settings.clone()), [host, host], None, "nes", "fceumm", None, &progress).unwrap();
             assert_eq!(find(&parcel, &[root.join("none"), guest.clone()], &dirs, &progress), [Some(guest.clone())]);
         }
         std::fs::remove_dir_all(root).unwrap();

@@ -1698,7 +1698,7 @@ msgstr "unsupported file names in {file}"
 msgid "Not enough memory to patch this game: {n} MiB required"
 msgstr "Not enough memory to patch this game: {n} MiB required"
 
-#: src/hacks.rs src/netplay/parcel.rs
+#: src/hacks.rs src/lockon.rs src/netplay/parcel.rs
 #, fuzzy
 msgid "cannot read {file}"
 msgstr "cannot read {file}"
@@ -1894,6 +1894,11 @@ msgstr "Cannot read {file} and {more} more"
 #, fuzzy
 msgid "Unsupported audio format"
 msgstr "Unsupported audio format"
+
+#: src/lockon.rs
+#, fuzzy
+msgid "A part of the game is missing."
+msgstr "A part of the game is missing."
 
 #: src/look.rs
 #, fuzzy
@@ -3350,6 +3355,16 @@ msgstr "Inspect Contents..."
 #, fuzzy
 msgid "Tracks, files, system area"
 msgstr "Tracks, files, system area"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Lock On"
+msgstr "Lock On"
+
+#: src/qt/game_page.rs
+#, fuzzy
+msgid "Attach another Genesis game"
+msgstr "Attach another Genesis game"
 
 #: src/qt/game_page.rs
 #, fuzzy
@@ -4859,6 +4874,11 @@ msgstr "Audio, {time}"
 msgid "Reading..."
 msgstr "Reading..."
 
+#: src/qt/inspect.rs src/qt/netplay.rs
+#, fuzzy
+msgid "The game is not downloaded."
+msgstr "The game is not downloaded."
+
 #: src/qt/inspect.rs
 #, fuzzy
 msgid "No header found."
@@ -5318,11 +5338,6 @@ msgstr "Netplay needs the whole game: disc streaming is not available."
 #, fuzzy
 msgid "Netplay needs the whole game: cartridge streaming is not available."
 msgstr "Netplay needs the whole game: cartridge streaming is not available."
-
-#: src/qt/netplay.rs
-#, fuzzy
-msgid "The game is not downloaded."
-msgstr "The game is not downloaded."
 
 #: src/qt/netplay.rs
 #, fuzzy
@@ -7109,6 +7124,11 @@ msgstr "Press a button… {left}"
 
 #: src/qt.rs
 #, fuzzy
+msgid "Unpacking {name}"
+msgstr "Unpacking {name}"
+
+#: src/qt.rs
+#, fuzzy
 msgid "{name} system files"
 msgstr "{name} system files"
 
@@ -7124,13 +7144,13 @@ msgstr "cannot create an OpenGL context ({api})"
 
 #: src/releases.rs
 #, fuzzy
-msgid "Cannot check for updates: {e}"
-msgstr "Cannot check for updates: {e}"
+msgid "signature does not match"
+msgstr "signature does not match"
 
 #: src/releases.rs
 #, fuzzy
-msgid "signature does not match"
-msgstr "signature does not match"
+msgid "Cannot check for updates: {e}"
+msgstr "Cannot check for updates: {e}"
 
 #: src/releases.rs
 #, fuzzy

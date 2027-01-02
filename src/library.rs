@@ -40,6 +40,10 @@ pub struct Entry {
     pub original: String,
     /// Its contents are encrypted, so no core can play it. Only known of 3DS games
     pub locked: bool,
+    /// Of a cartridge with a slot on top: the file of its second chip, see `lockon`
+    pub chip: Option<PathBuf>,
+    /// Two cartridges as one: the one on top, and that one
+    pub locked_on: Option<Box<(Entry, Entry)>>,
 }
 
 impl Entry {
@@ -252,6 +256,7 @@ impl Found {
 
 /// The games as the user has edited them
 pub fn edited(mut entries: Vec<Entry>, settings: &Settings) -> Vec<Entry> {
+    entries.iter_mut().for_each(|e| e.tags.console = crate::tree::local_console(&e.tags.console));
     let games = settings.games();
     if games.is_empty() {
         return entries;
@@ -770,7 +775,10 @@ fn run(dirs: &Dirs, folders: &[PathBuf], scan: Scan, found: &Mutex<Found>, stop:
             let inside = folders.iter().filter(|f| remote::is_remote(f)).find_map(|f| path.strip_prefix(f).ok());
             inside.is_some_and(|i| folders.iter().filter(|f| !remote::is_remote(f) && !missing.contains(f)).any(|f| known.get(&f.join(i)).is_some_and(|k| k.entry.is_some() && size(k) == size(seen))))
         };
-        let entries = tidy(shown.into_iter().filter(|(p, s)| !kept(p, s)).filter_map(|f| f.1.entry.clone()).collect());
+        let chips: Vec<PathBuf> = shown.iter().filter(|(p, s)| crate::lockon::may_be_chip(p, &s.signature)).map(|f| f.0.clone()).collect();
+        let mut entries = shown.into_iter().filter(|(p, s)| !kept(p, s)).filter_map(|f| f.1.entry.clone()).collect();
+        crate::lockon::mark(&mut entries, &chips);
+        let entries = tidy(entries);
         let mut f = lock();
         if f.entries != entries {
             f.entries = entries;
@@ -1041,18 +1049,62 @@ fn identify(checker: &Checker, path: &Path, part: bool) -> Result<Option<(Entry,
     // A hack goes with its original.
     let original = game.based_on.as_deref().map(names::title);
     let date_in = |region: &str| date_of(checker, &title, &system, region).or_else(|| date_of(checker, original.as_deref()?, &system, region));
-    let (date, year) = (date_in(""), date_in(&release.join(", ")).map(|d| d.0));
+    let date = date_in("").or_else(|| printed_date(&system, &file));
+    let (date, year) = (date, date_in(&release.join(", ")).map(|d| d.0));
     let launch = launch(&system);
     let locked = system == "3ds" && match readers::archive_entries(&file) {
         Some(all) => all.iter().filter(|e| ["3ds", "cci", "cxi", "cia"].contains(&readers::ext_of(&e.name).as_str())).any(|e| crate::cartridge::is_encrypted(&**e)),
         None => crate::cartridge::is_encrypted(&readers::FileSrc(file.clone())),
     };
     let entry = Entry {
-        locked,
+        locked, chip: None, locked_on: None,
         path: path.into(), release: release.join(", "), year, disc, art, badges, system, sha1: game.sha1.clone(), original: original.as_deref().map(natural).unwrap_or_default(),
         tags: Tags { title: natural(&title), console: short(&console).into(), series, subseries, licenses: game.licenses.clone(), publisher, date, launch },
     };
     Ok(Some((entry, game.matched_bytes > 0)))
+}
+
+/// Systems of Sega's whose games say themselves when they were made
+const DATED: [&str; 5] = ["megadrive", "segacd", "32x", "saturn", "dreamcast"];
+
+/// What the game's own header says, for those that the databases have no date of
+fn printed_date(system: &str, file: &Path) -> Option<Date> {
+    use gamechecker::inspect;
+    if !DATED.contains(&system) {
+        return None;
+    }
+    let entries = readers::archive_entries(file);
+    let fields = if inspect::is_disc(system) {
+        let disc = match &entries {
+            Some(all) => readers::open_archive_disc(all),
+            None => readers::open_disc(file),
+        };
+        inspect::disc(system, &disc?)
+    } else {
+        match &entries {
+            Some(all) => {
+                let largest = all.iter().max_by_key(|e| e.size)?;
+                inspect::rom(system, &readers::ext_of(&largest.name), &**largest, largest.size)
+            }
+            None => inspect::rom(system, &readers::ext_of(&file.to_string_lossy()), &readers::FileSrc(file.into()), file.metadata().ok()?.len()),
+        }
+    };
+    let launch = launch(system).0;
+    let found = fields.iter().filter(|f| ["Copyright and date", "Date"].contains(&f.name)).find_map(|f| date_in_text(&f.value));
+    // Some have anything there.
+    found.filter(|d| (launch..launch + 14).contains(&d.0))
+}
+
+/// "(C)SEGA 1994.OCT", "(C)T-45 1993.11" or "1995-11-22"
+fn date_in_text(text: &str) -> Option<Date> {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let parts: Vec<String> = text.to_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| !p.is_empty()).map(String::from).collect();
+    let at = parts.iter().position(|p| p.len() >= 4 && p.as_bytes()[..4].iter().all(u8::is_ascii_digit) && (p.starts_with("19") || p.starts_with("20")))?;
+    let (year, rest) = parts[at].split_at(4);
+    let month = if rest.is_empty() { parts.get(at + 1).map_or("", |p| p) } else { rest };
+    let number = month.parse().ok().filter(|m| (1..=12).contains(m));
+    let named = || MONTHS.iter().position(|m| month.starts_with(m)).map(|m| m as u8 + 1);
+    Some((year.parse().ok()?, number.or_else(named).unwrap_or(13)))
 }
 
 /// When a game first came out for this system. `release`: in one of the regions that this begins with;
@@ -1164,7 +1216,7 @@ fn load(store: &Path) -> Known {
         let path = PathBuf::from(path);
         let g = &file["game"];
         let entry = g.is_object().then(|| Entry {
-            path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]), sha1: g["sha1"].as_str().map(String::from), original: text(&g["original"]), locked: g["locked"] == true,
+            chip: None, locked_on: None, path: path.clone(), system: text(&g["system"]), release: text(&g["release"]), year: g["year"].as_u64().map(|y| y as u16), disc: g["disc"].as_u64().map(|d| d as u32), art: strings(&g["art"]), badges: pairs(&g["badges"]), sha1: g["sha1"].as_str().map(String::from), original: text(&g["original"]), locked: g["locked"] == true,
             tags: Tags {
                 title: text(&g["title"]), console: text(&g["console"]), series: strings(&g["series"]), licenses: strings(&g["licenses"]),
                 publisher: g["publisher"].as_str().map(String::from),
@@ -1177,7 +1229,7 @@ fn load(store: &Path) -> Known {
         // Nor did they find it for every hack that the databases list. Now `false` stands for having none.
         let based = !text(&g["release"]).contains("Hack") || g.get("original").is_some_and(|o| o != "");
         let entry = entry.map(|e| if based { e } else { Entry { original: e.art.first().map(|a| pictured(a)).filter(|t| same_title(t) != same_title(&e.tags.title)).unwrap_or_default(), ..e } });
-        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, tried: g["system"] != "3ds" || g["locked"].is_boolean(), entry })
+        (path, Seen { signature: text(&file["signature"]), databases: text(&file["databases"]), exact: file["exact"] == true, part: file["part"] == true, dated: !g.is_object() || g.get("date").is_some() && g.get("year").is_some(), hashed: !g.is_object() || g.get("sha1").is_some(), based, tried: (g["system"] != "3ds" || g["locked"].is_boolean()) && !(g["date"].is_null() && DATED.iter().any(|s| g["system"] == *s)), entry })
     }).collect()
 }
 
@@ -1209,6 +1261,8 @@ fn keep(store: &Path, known: &Known) -> Result<(), String> {
         let game = game.map(|mut g| { if !seen.dated { g.as_object_mut().map(|g| g.remove("year")); }
             if !seen.hashed { g.as_object_mut().map(|g| g.remove("sha1")); }
             if !seen.tried || g["system"] != "3ds" { g.as_object_mut().map(|g| g.remove("locked")); }
+            // `false`: it has none, not even in its header.
+            if seen.tried && g["date"].is_null() && DATED.iter().any(|s| g["system"] == *s) { g["date"] = false.into(); }
             if is_alone(&g) { g["original"] = false.into(); }
             if !seen.based { g.as_object_mut().map(|g| g.remove("original")); }
             g
@@ -1379,6 +1433,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         library.news(&mut 0).unwrap_or_default()
+    }
+
+    #[test]
+    fn dates_in_headers() {
+        for (text, date) in [
+            ("(C)SEGA 1994.OCT", Some((1994, 10))), ("(C)T-45 1993.11", Some((1993, 11))), ("1995-11-22", Some((1995, 11))), ("(C)T-45  1995JUL", Some((1995, 7))),
+            ("(C)ACLD 1991", Some((1991, 13))), ("(C)SEGA", None), ("", None),
+        ] {
+            assert_eq!(date_in_text(text), date, "{text}");
+        }
     }
 
     #[test]

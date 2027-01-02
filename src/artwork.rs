@@ -9,7 +9,7 @@ use anyrender::types::AntiAliasing;
 use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use image::{imageops, RgbaImage};
-use kurbo::{Affine, BezPath, Join, Stroke};
+use kurbo::{Affine, BezPath, Cap, Join, RoundedRect, Shape, Stroke};
 use peniko::{Color, Fill, Gradient};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -29,6 +29,8 @@ pub struct Picture {
     pub shape: String,
     /// Written on it
     pub title: String,
+    /// What its lower part fades into
+    pub below: Option<Box<Picture>>,
 }
 
 // In parts of the picture's side
@@ -64,7 +66,11 @@ pub fn draw(picture: &Picture, window: Option<Sprite>, side: u32) -> (Sprite, Sp
     // In a window things are in the middle, otherwise they all stand on the same line.
     let low = if side == whole { 1.0 } else { 0.5 };
     let boxes: Vec<RgbaImage> = picture.boxes.iter().filter_map(|f| crate::library::open_picture(f)).collect();
-    if boxes.is_empty() {
+    if let Some(below) = &picture.below {
+        let both = faded(&alone(picture, side), &alone(below, side));
+        let (x, y) = ((side - both.width()) / 2, ((side - both.height()) as f64 * low) as u32);
+        imageops::overlay(&mut canvas, &both, (x + around) as i64, (y + around) as i64);
+    } else if boxes.is_empty() {
         let shape = media(&picture.shape, &picture.title, side);
         let (x, y) = ((side - shape.width()) / 2, ((side - shape.height()) as f64 * low) as u32);
         imageops::overlay(&mut canvas, &shape, (x + around) as i64, (y + around) as i64);
@@ -137,6 +143,32 @@ pub fn blur(sprite: &Sprite, reach: u32) -> Sprite {
         (from, wide, high) = (turned, high, wide);
     }
     Sprite { size: (size.0 as u32, size.1 as u32), pixels: from }
+}
+
+/// One box or cartridge, as large as there is room for
+fn alone(picture: &Picture, side: u32) -> RgbaImage {
+    match picture.boxes.iter().find_map(|f| crate::library::open_picture(f)) {
+        Some(b) => fit(&b, side as f64, side as f64),
+        None => media(&picture.shape, &picture.title, side),
+    }
+}
+
+/// The upper third is of the first picture and the lower one of the second, and between them one becomes the other.
+fn faded(above: &RgbaImage, below: &RgbaImage) -> RgbaImage {
+    let (w, h) = above.dimensions();
+    // The second takes the place of the first: what it has more is cut off at the sides or at the top.
+    let scale = (w as f64 / below.width().max(1) as f64).max(h as f64 / below.height().max(1) as f64);
+    let size = |n: u32, least: u32| ((n as f64 * scale).round() as u32).max(least);
+    let below = imageops::resize(below, size(below.width(), w), size(below.height(), h), imageops::FilterType::CatmullRom);
+    let (left, top) = ((below.width() - w) / 2, below.height() - h);
+    RgbaImage::from_fn(w, h, |x, y| {
+        let part = (((y as f64 + 0.5) / h as f64) * 3.0 - 1.0).clamp(0.0, 1.0);
+        let (a, b) = (above.get_pixel(x, y), below.get_pixel(x + left, y + top));
+        let (from, to) = (a[3] as f64 * (1.0 - part), b[3] as f64 * part);
+        let alpha = from + to;
+        let mix = |c: usize| if alpha > 0.0 { ((a[c] as f64 * from + b[c] as f64 * to) / alpha).round() as u8 } else { 0 };
+        image::Rgba([mix(0), mix(1), mix(2), alpha.round() as u8])
+    })
 }
 
 fn fit(image: &RgbaImage, width: f64, height: f64) -> RgbaImage {
@@ -438,6 +470,84 @@ fn write(image: &mut RgbaImage, title: &str, area: &Area, paint: &Paint) {
     }
 }
 
+/// The cartridge with a slot for another one: only what is behind a cartridge in there, or only the `front` with this
+/// written on it
+pub fn lock_on(label: &str, front: bool, size: (u32, u32)) -> Sprite {
+    let drawing = roxmltree::Document::parse(include_str!("../assets/lockon-genesis.svg")).expect("a part of rfe");
+    let number = |node: roxmltree::Node, name: &str| node.attribute(name).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let scale = size.0 as f64 / LOCK_ON.0;
+    let mut pixels = Vec::new();
+    VelloCpuImageRenderer::new(size.0, size.1).render_to_vec(|scene| {
+        let mut shapes = Vec::new();
+        for node in drawing.root_element().children().filter(|n| !n.has_tag_name("defs")) {
+            if (node.attribute("id") == Some("front")) == front {
+                shapes.extend(node.descendants().filter(|n| n.has_tag_name("path") || n.has_tag_name("rect")));
+            }
+        }
+        for node in shapes {
+            // What a group says is for all in it.
+            let of = |name: &str| node.ancestors().find_map(|n| n.attribute(name)).filter(|v| *v != "none");
+            let path = match node.attribute("d") {
+                Some(d) => BezPath::from_svg(d).unwrap_or_default(),
+                None => {
+                    let (x, y) = (number(node, "x"), number(node, "y"));
+                    RoundedRect::new(x, y, x + number(node, "width"), y + number(node, "height"), number(node, "rx")).to_path(0.05)
+                }
+            };
+            let fill = of("fill");
+            if let Some(name) = fill.and_then(|f| f.strip_prefix("url(#")).and_then(|f| f.strip_suffix(')')) {
+                let Some(gradient) = drawing.descendants().find(|n| n.attribute("id") == Some(name)) else { continue };
+                let area = path.bounding_box();
+                let at = |x, y| (area.x0 + area.width() * number(gradient, x), area.y0 + area.height() * number(gradient, y));
+                let stops: Vec<(f32, Color)> = gradient.children().filter(|n| n.has_tag_name("stop")).map(|n| {
+                    let opacity = n.attribute("stop-opacity").and_then(|o| o.parse().ok()).unwrap_or(1.0);
+                    (number(n, "offset") as f32, colour_of(n.attribute("stop-color").unwrap_or_default()).with_alpha(opacity))
+                }).collect();
+                let gradient = Gradient::new_linear(at("x1", "y1"), at("x2", "y2")).with_stops(stops.as_slice());
+                scene.fill(Fill::NonZero, Affine::scale(scale), &gradient, None, &path, AntiAliasing::Enabled);
+            } else if let Some(fill) = fill {
+                scene.fill(Fill::NonZero, Affine::scale(scale), colour_of(fill), None, &path, AntiAliasing::Enabled);
+            }
+            if let Some(stroke) = of("stroke") {
+                let round = |name: &str| of(name) == Some("round");
+                let width = of("stroke-width").and_then(|w| w.parse().ok()).unwrap_or(1.0);
+                let style = Stroke::new(width).with_caps(if round("stroke-linecap") { Cap::Round } else { Cap::Butt }).with_join(if round("stroke-linejoin") { Join::Round } else { Join::Miter });
+                scene.stroke(&style, Affine::scale(scale), colour_of(stroke), None, &path, AntiAliasing::Enabled);
+            }
+        }
+        let room = drawing.descendants().find(|n| n.attribute("data-role") == Some("title")).filter(|_| front);
+        if let Some((room, letters)) = room.zip(assets::FONTS.iter().find_map(|f| Letters::new(f.1)).filter(|l| l.has(label))) {
+            let (width, height) = (number(room, "width"), number(room, "height"));
+            let (size, lines) = lines(&letters, label, width * 0.94, height * 1.2);
+            let start = number(room, "y") + (height - lines.len() as f64 * size * LINE) / 2.0;
+            let (red, yellow) = (Color::from_rgb8(226, 24, 24), Color::from_rgb8(255, 221, 38));
+            let paths: Vec<Affine> = lines.iter().enumerate().map(|(i, line)| {
+                let x = number(room, "x") + (width - letters.width(line) * size) / 2.0;
+                Affine::scale(scale) * Affine::translate((x, start + (i as f64 + 0.5) * size * LINE + letters.high * size / 2.0)) * Affine::scale(size)
+            }).collect();
+            for (place, line) in paths.iter().zip(&lines) {
+                scene.stroke(&Stroke::new(0.17).with_join(Join::Round), *place, yellow, None, &letters.path(line), AntiAliasing::Enabled);
+            }
+            for (place, line) in paths.iter().zip(&lines) {
+                scene.fill(Fill::NonZero, *place, red, None, &letters.path(line), AntiAliasing::Enabled);
+            }
+        }
+    }, &mut pixels);
+    Sprite { size, pixels }
+}
+
+/// That drawing's width and height, and how far down a cartridge's lower end goes, which is hidden there
+pub const LOCK_ON: (f64, f64) = (600.0, 440.0);
+pub const LOCK_ON_DEPTH: f64 = 196.0;
+
+/// "#fff" or "#1e1f22"
+fn colour_of(text: &str) -> Color {
+    let hex = text.trim_start_matches('#');
+    let long: String = if hex.len() == 3 { hex.chars().flat_map(|c| [c, c]).collect() } else { hex.into() };
+    let [_, r, g, b] = u32::from_str_radix(&long, 16).unwrap_or(0).to_be_bytes();
+    Color::from_rgb8(r, g, b)
+}
+
 /// Draws the icon for where a game is in white into the middle of this.
 pub fn cloud(on: &mut Sprite, place: Whereabouts) {
     stamp(on, icon(place, on.size, 0.66));
@@ -492,6 +602,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_lock_on_cartridge() {
+        let at = |s: &Sprite, x: u32, y: u32| <[u8; 4]>::try_from(&s.pixels[((y * s.size.0 + x) * 4) as usize..][..4]).unwrap();
+        let (back, front, other) = (lock_on("& Knuckles", false, (600, 440)), lock_on("& Knuckles", true, (600, 440)), lock_on("", true, (600, 440)));
+        // Around it nothing is drawn. The slot is behind, the label before what is in it.
+        assert!([(2, 2), (2, 400), (597, 437)].iter().all(|p| at(&back, p.0, p.1)[3] == 0 && at(&front, p.0, p.1)[3] == 0));
+        assert!(at(&back, 300, 120)[3] == 255 && at(&front, 300, 120)[3] == 0);
+        assert!(at(&front, 300, 380)[3] == 255 && at(&back, 300, 380)[3] == 0);
+        let count = |s: &Sprite, f: fn(&[u8]) -> bool| s.pixels.chunks_exact(4).filter(|p| f(p)).count();
+        let (red, yellow): (fn(&[u8]) -> bool, fn(&[u8]) -> bool) = (|p| p[0] > 200 && p[1] < 60, |p| p[0] > 200 && p[1] > 180 && p[2] < 90);
+        assert!(count(&front, red) > 800 && count(&front, yellow) > 800, "{} {}", count(&front, red), count(&front, yellow));
+        assert_eq!((count(&other, red), count(&other, yellow)), (0, 0));
+    }
+
+    #[test]
+    fn one_fades_into_another() {
+        let plain = |w, h, c: [u8; 4]| RgbaImage::from_pixel(w, h, image::Rgba(c));
+        let both = faded(&plain(20, 30, [200, 0, 0, 255]), &plain(50, 60, [0, 100, 0, 255]));
+        assert_eq!(both.dimensions(), (20, 30));
+        assert_eq!([0, 9, 20, 29].map(|y| both.get_pixel(3, y).0), [[200, 0, 0, 255], [200, 0, 0, 255], [0, 100, 0, 255], [0, 100, 0, 255]]);
+        let middle = both.get_pixel(3, 15).0;
+        assert!((80..110).contains(&middle[0]) && (45..65).contains(&middle[1]), "{middle:?}");
+    }
+
+    #[test]
     fn every_system_has_a_shape() {
         for system in ["nes", "fds", "gb", "gba", "nds", "snes", "n64", "vb", "pokemini", "gc", "wii", "3ds", "xbox", "32x", "megadrive", "sms", "gg", "sg1000", "segacd", "a2600", "a7800", "lynx", "jaguar", "ws", "ngp", "pce", "psx", "ps2", "psp", "saturn", "dreamcast", "3do", "arcade"] {
             assert!(!crate::cores::for_system(system).is_empty());
@@ -522,7 +656,7 @@ mod tests {
 
     #[test]
     fn labels() {
-        let picture = |shape: &str, title: &str| draw(&Picture { boxes: Vec::new(), shape: shape.into(), title: title.into() }, None, 200);
+        let picture = |shape: &str, title: &str| draw(&Picture { boxes: Vec::new(), shape: shape.into(), title: title.into(), below: None }, None, 200);
         let (one, glow) = picture("nes", "Clu Clu Land");
         assert_eq!((one.size, glow.size, one.pixels.len()), ((228, 228), (228, 228), 228 * 228 * 4));
         assert!(one.pixels == picture("nes", "Clu Clu Land").0.pixels && one.pixels != picture("nes", "Wrecking Crew").0.pixels);
@@ -532,7 +666,7 @@ mod tests {
         assert!((0..228).any(|x| at(&one, x, 225) == [38, 40, 46, 255]));
         // In a window, whose corner is seen, and which has its own highlight
         let window = Sprite { size: (200, 200), pixels: [0, 0, 160, 255].repeat(200 * 200) };
-        let (folder, _) = draw(&Picture { boxes: Vec::new(), shape: "folder".into(), title: "Mario".into() }, Some(window), 200);
+        let (folder, _) = draw(&Picture { boxes: Vec::new(), shape: "folder".into(), title: "Mario".into(), below: None }, Some(window), 200);
         assert_eq!((at(&folder, 16, 16), at(&folder, 13, 13)), (vec![0, 0, 160, 255], vec![0; 4]));
         // Not in this font
         picture("psx", "ドラゴンクエスト");

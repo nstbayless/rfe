@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(on("megadrive", SwitchPro, &m[0], &["A", "B", "X", "Y", "C", "Z"]), ["A", "B", "X", "Y", "L", "R"]);
         for kind in [Standard, Xbox, Xbox360, XboxOne, Steam2, Dreamcast] {
             let m = all("megadrive", kind);
-            assert_eq!(names(&m), ["nominal", "nominal (alt)"], "{kind:?}");
+            assert_eq!(names(&m), ["nominal", "nominal (alt)", "positional"], "{kind:?}");
             let shoulders = if kind == Dreamcast { ["L", "R"] } else { [Button::LeftShoulder, Button::RightShoulder].map(|b| Source::Button(b).label(kind.into())) };
             assert_eq!(on("megadrive", kind, &m[0], &["A", "B", "C", "X", "Y", "Z"]), ["A", "B", "Y", "X", shoulders[0], shoulders[1]], "{kind:?}");
             let m = all("saturn", kind);
@@ -936,9 +936,9 @@ mod tests {
         }
         // Nintendo's: also as on an Xbox gamepad
         for kind in [SwitchPro, WiiUPro, Snes, JoyConPair] {
-            assert_eq!(names(&all("megadrive", kind)), ["nominal", "transposed"], "{kind:?}");
+            assert_eq!(names(&all("megadrive", kind)), ["nominal", "positional", "transposed"], "{kind:?}");
         }
-        assert_eq!(on("megadrive", SwitchPro, &all("megadrive", SwitchPro)[1], &["A", "B", "X", "Y", "C", "Z"]), ["B", "A", "L", "X", "Y", "R"]);
+        assert_eq!(on("megadrive", SwitchPro, &all("megadrive", SwitchPro)[2], &["A", "B", "X", "Y", "C", "Z"]), ["B", "A", "L", "X", "Y", "R"]);
         assert_eq!(names(&all("saturn", SwitchPro)), ["nominal", "positional"]);
         // PlayStation's: as on an Xbox gamepad
         for system in ["megadrive", "saturn"] {
@@ -952,6 +952,28 @@ mod tests {
         assert_eq!(on("psx", XboxOne, &all("psx", XboxOne)[0], &["Cross"]), ["A"]);
         assert_eq!(names(&all("snes", SwitchPro)), ["nominal"], "the same either way");
         assert_eq!(on("gc", XboxOne, &all("gc", XboxOne)[1], &["B"]), ["X"]);
+    }
+
+    /// As on the console: A, B and C from the left to the right, and above them X, Y and Z
+    #[test]
+    fn genesis_by_place() {
+        use Kind::*;
+        let button = |b: Button| Source::Button(b);
+        let places = [("A", Button::West), ("B", Button::South), ("C", Button::East), ("X", Button::LeftShoulder), ("Y", Button::North), ("Z", Button::RightShoulder)];
+        for kind in [Standard, Xbox360, XboxOne, Steam, Steam2, SteamDeck, SwitchPro, WiiUPro, Snes, JoyConPair, Ps3, Ps4, Ps5] {
+            // Those of three buttons have a list of their own.
+            let three = Setup::new("megadrive", "", &[], &[vec![(257, "MD Joypad 3 Button".to_string())]]).ports[0].iter().find(|p| !p.targets.iter().any(|t| t.1 == "Y")).unwrap().clone();
+            for (system, pad) in [("megadrive", pad("megadrive")), ("segacd", pad("segacd")), ("32x", pad("32x")), ("megadrive", three)] {
+                let all = mappings(system, kind.into(), &pad, None).0;
+                let by_place: Vec<_> = all.iter().filter(|m| m.name == "positional").collect();
+                assert_eq!(by_place.len(), 1, "{system} {kind:?}");
+                for (name, place) in places {
+                    let Some(target) = pad.targets.iter().find(|t| t.1 == name).map(|t| t.0) else { continue };
+                    assert_eq!(by_place[0].layout[target].first(), Some(&button(place)), "{system} {kind:?} {name}");
+                }
+                assert_eq!(by_place[0].warnings, Vec::<String>::new());
+            }
+        }
     }
 
     #[test]

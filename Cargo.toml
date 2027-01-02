@@ -51,6 +51,8 @@ libc = "0.2"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 # GameCube and Wii discs in their many formats, for RetroAchievements; gamechecker has it already.
 nod = { version = "1.4", default-features = false, features = ["compress-zlib", "compress-zstd", "compress-lzma"] }
+# The lock-on cartridge; fontconfig's crate uses it already
+roxmltree = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 crc32fast = "1.5"

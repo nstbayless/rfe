@@ -605,7 +605,7 @@ pub fn patch(mut content: Content, system: &str, rom: &Path, hacks: &[(String, P
     let fail = |e: std::io::Error| format!("{}: {e}", place.display());
     std::fs::create_dir_all(&place).map_err(fail)?;
     // As the game is called, so that cores that keep saves by themselves find them
-    let ext = content.path.extension().unwrap_or_default().to_os_string();
+    let ext = content.path.extension().or(rom.extension()).unwrap_or_default().to_os_string();
     let named = |ext: &std::ffi::OsStr| {
         let mut name = rom.file_stem().unwrap_or_default().to_os_string();
         name.push(".");

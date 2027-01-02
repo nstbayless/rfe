@@ -88,6 +88,19 @@ const RISE: f64 = 0.32;
 /// The longest that it waits there for its pictures
 const PATIENCE: Duration = Duration::from_millis(250);
 const FADE: f64 = 0.12;
+/// The cartridge that a game is put on: how wide, and how high up the two are once they are one
+const CART: f64 = 0.4;
+/// How many seconds they take to meet, how long and how far the screen shakes then, and how long they stay
+const MEET: f64 = 0.6;
+const SHAKE: f64 = 0.3;
+const SHAKEN: f64 = 0.012;
+const STAY: f64 = 0.15;
+/// How many seconds the cartridge's picture takes to rise into the game's from then on, and how soft its edge is
+const REVEAL: f64 = 0.5;
+const SOFT: f64 = 0.35;
+/// From the two as one to their name on a page, and how much of an upright window's height that needs
+const CART_BELOW: f64 = 0.015;
+const CART_UPRIGHT: f64 = 1.72;
 const FRAME: Duration = Duration::from_millis(12);
 
 struct Item {
@@ -130,6 +143,28 @@ impl Rise {
     }
 }
 
+/// A game on its way into the cartridge below it
+#[derive(Clone, Copy, Debug, Default)]
+struct Insert {
+    /// In seconds; None: it is over, or was not begun.
+    time: Option<f64>,
+    /// How far the two are on their way to each other, up and down
+    near: f64,
+    /// How far the game is on its way to above the cartridge
+    aside: f64,
+    /// They met, and nobody was told yet.
+    met: bool,
+    /// All of it is over, and nobody was told yet.
+    done: bool,
+}
+
+/// What `Home::inserted` tells once each
+#[derive(Debug, PartialEq)]
+pub enum Inserted {
+    Met,
+    Done,
+}
+
 struct Level {
     item: usize,
     selected: usize,
@@ -163,6 +198,10 @@ enum Key {
     Players,
     Update,
     Toast,
+    /// The cartridge that a game is put on: what is behind that, and its front
+    Cart(bool),
+    /// A tile on its way from one picture to another, see `reveal`
+    Mixed,
     /// In the place of a tile that is not drawn yet
     Blank,
     /// On a game that is on a server, or only in the cache
@@ -215,6 +254,7 @@ enum What {
     Bios { need: Need, side: u32 },
     Lock { opens: bool, side: u32 },
     Blank { side: u32 },
+    Cart { label: String, front: bool, size: (u32, u32) },
 }
 
 /// What is to be drawn, the last one first
@@ -265,6 +305,7 @@ fn draw(artist: &mut menu::Artist, key: Key, what: What) -> Vec<(Key, Sprite)> {
             artwork::lock(&mut window, opens);
             vec![(key, window)]
         }
+        (What::Cart { label, front, size }, key) => vec![(key, artwork::lock_on(&label, front, size))],
         (What::Blank { side }, key) => vec![(key, artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0))],
         (What::Tile { picture, window, blur, side }, key) => {
             let window = window.then(|| artist.draw(r#"<div class="mako-window tile"></div>"#, (side, side), side as f32 / 288.0));
@@ -447,6 +488,13 @@ pub struct Home {
     pub needs: Box<dyn Fn(&Entry) -> Option<Need>>,
     /// Can an encrypted game be played? See `unlock`
     pub opens: Box<dyn Fn(&Entry) -> bool>,
+    /// A game on top of a cartridge, see `lockon`
+    pub join: Box<dyn Fn(&Entry, &Entry) -> Entry>,
+    /// Where in which row two stand as one for the game on top, which is this item otherwise
+    joined: Option<(usize, usize, usize)>,
+    insert: Insert,
+    /// The id of the game whose picture becomes that of two, and since how many seconds
+    reveal: Option<(String, f64)>,
     /// Titles of hacks and other files that are shown as one game, by its path
     pub also: HashMap<PathBuf, Vec<String>>,
     /// Games as a search in the background found them, which would change what is on the screen
@@ -500,6 +548,20 @@ fn searched(id: &str) -> Option<&str> {
     id.strip_prefix(SEARCH).map(|rest| rest.split('\u{1f}').next().unwrap_or(rest))
 }
 
+/// What the id of a row of games for a cartridge with a slot begins with; then where that is
+const LOCK_ON: &str = "\u{1f}LockOn ";
+
+fn slot(id: &str) -> Option<&str> {
+    id.strip_prefix(LOCK_ON).map(|rest| rest.split('\u{1f}').next().unwrap_or(rest))
+}
+
+/// All that fit into that slot, by their titles
+fn fitting(entries: &[Entry]) -> Vec<usize> {
+    let mut all: Vec<usize> = (0..entries.len()).filter(|i| entries[*i].system == crate::lockon::SYSTEM && entries[*i].locked_on.is_none()).collect();
+    all.sort_by(|a, b| tree::order(&entries[*a].tags.title, &entries[*b].tags.title).then_with(|| entries[*a].path.cmp(&entries[*b].path)));
+    all
+}
+
 fn items(entries: &[Entry]) -> Vec<Item> {
     let tags: Vec<Tags> = entries.iter().map(|e| e.tags.local()).collect();
     let mut all = Vec::new();
@@ -518,6 +580,22 @@ fn add(all: &mut Vec<Item>, entries: &[Entry], node: &Node, parent: &str) -> usi
     let children = node.children.iter().map(|c| add(all, entries, c, &id)).collect();
     all[at].children = children;
     at
+}
+
+/// From one picture to another of the same size, from below. `part`: how far that is
+fn risen(from: &Sprite, to: &Sprite, part: f64) -> Sprite {
+    let (row, high) = ((from.size.0 * 4) as usize, from.size.1.max(1) as f64);
+    // Their upper thirds are the same.
+    let edge = 1.0 - part * (2.0 / 3.0 + SOFT);
+    let mut pixels = from.pixels.clone();
+    for (y, (to, from)) in pixels.chunks_exact_mut(row).zip(to.pixels.chunks_exact(row)).enumerate() {
+        let near = ((y as f64 / high - edge) / SOFT).clamp(0.0, 1.0);
+        let much = (near * near * (3.0 - 2.0 * near) * 256.0) as u32;
+        for (a, b) in to.iter_mut().zip(from) {
+            *a = ((*a as u32 * (256 - much) + *b as u32 * much) / 256) as u8;
+        }
+    }
+    Sprite { size: from.size, pixels }
 }
 
 fn approach(now: &mut f64, to: f64, seconds: f64) -> bool {
@@ -559,7 +637,7 @@ pub struct Keys {
 impl Home {
     pub fn new(boxes: Boxes, warm: Warm, wanted: Vec<String>) -> Home {
         let mut home = Home {
-            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None), opens: Box::new(|_| false),
+            entries: Vec::new(), items: Vec::new(), levels: Vec::new(), leaving: Vec::new(), opened: Instant::now(), ready: false, soon: Vec::new(), ahead: Vec::new(), lines: Vec::new(), line: 0, open: false, part: None, bars: [None; 2], slide: 0.0, places: Vec::new(), wanted: Some(wanted).filter(|w| !w.is_empty()), last: HashMap::new(), boxes, warm, copy: None, needs: Box::new(|_| None), opens: Box::new(|_| false), join: Box::new(|game, _| game.clone()), joined: None, insert: Insert::default(), reveal: None,
             pending: None, also: HashMap::new(), fold: 0.0, keys: Keys::default(), boxed: None, leaves: false, corner: Default::default(), netplay: Default::default(), back: None, puts: Vec::new(), toasts: Vec::new(),
             prompts: Vec::new(), status: String::new(), scan: None, message: String::new(), painter: Painter::new(), sprites: HashMap::new(), asked: HashSet::new(),
             size: (0, 0), background: Vec::new(), noise: Vec::new(), colours: look::now().scheme(), painted: None, badges: HashMap::new(), pixels: Vec::new(), drawn: None, stale: true, tiles: Vec::new(),
@@ -574,9 +652,11 @@ impl Home {
         let before = self.selected().map(|e| e.path.clone());
         self.items = items(&entries);
         self.entries = entries;
+        self.joined = None;
         self.pending = None;
         self.levels = vec![Level::new(0, 0)];
         for (i, id) in place.iter().enumerate() {
+            self.join_as(id);
             let last = self.levels.last_mut().expect("the root's at least");
             let Some(at) = self.items[last.item].children.iter().position(|c| self.items[*c].id == *id) else { break };
             (last.selected, last.cursor) = (at, at as f64);
@@ -586,6 +666,9 @@ impl Home {
             } else if let Some(term) = searched(&place[i + 1]) {
                 let Some(found) = self.find(term) else { break };
                 self.levels.push(Level::new(found, 0));
+            } else if let Some(cart) = slot(&place[i + 1]) {
+                let Some(row) = self.row_for(std::path::Path::new(cart)) else { break };
+                self.levels.push(Level::new(row, 0));
             } else if !self.items[child].children.is_empty() {
                 self.levels.push(Level::new(child, self.last_in(child)));
             }
@@ -613,7 +696,7 @@ impl Home {
         let Item { id, children, .. } = &self.items[level.item];
         let name = children.get(level.selected).and_then(|c| self.items[*c].id.strip_prefix(id.as_str())?.strip_prefix('\u{1f}'));
         // Searches are not categories.
-        if let Some(name) = name.filter(|_| level.item != 0 && searched(id).is_none()) {
+        if let Some(name) = name.filter(|_| level.item != 0 && searched(id).is_none() && self.joined.is_none()) {
             self.last.insert(id.clone(), name.into());
         }
     }
@@ -651,6 +734,9 @@ impl Home {
             if let Some(term) = searched(id) {
                 let paths = self.items[level.item].games.iter().map(|g| &self.entries[*g].path);
                 return paths.eq(self.matching(term, &entries).into_iter().map(|g| &entries[g].path));
+            }
+            if slot(id).is_some() {
+                return fitting(&self.entries).iter().map(|g| &self.entries[*g].path).eq(fitting(&entries).iter().map(|g| &entries[*g].path));
             }
             if level.item != 0 {
                 let Some(found) = new[at].children.iter().copied().find(|c| new[*c].id == *id) else { return false };
@@ -718,6 +804,120 @@ impl Home {
         self.levels.push(level);
         (self.opened, self.ready, self.wanted, self.stale) = (Instant::now(), false, None, true);
         true
+    }
+
+    /// A row of what can be put on top of this cartridge. None: it is not there.
+    fn row_for(&mut self, cart: &std::path::Path) -> Option<usize> {
+        let at = self.entries.iter().position(|e| e.path == cart && e.chip.is_some())?;
+        let mut games = fitting(&self.entries);
+        // Those that it was made for come first.
+        let cart_title = self.entries[at].tags.title.clone();
+        games.sort_by_key(|g| !crate::lockon::is_meant(&cart_title, &self.entries[*g].tags.title));
+        let id = format!("{LOCK_ON}{}", cart.display());
+        let first = self.items.len();
+        self.items.extend(games.iter().map(|&g| {
+            let entry = &self.entries[g];
+            Item { kind: Kind::Game(g), name: entry.tags.title.clone(), id: format!("{id}\u{1f}{}", entry.path.display()), children: Vec::new(), games: vec![g] }
+        }));
+        self.items.push(Item { kind: Kind::LockOn, name: self.entries[at].tags.title.clone(), id, children: (first..self.items.len()).collect(), games });
+        Some(self.items.len() - 1)
+    }
+
+    /// From the page of a cartridge with a slot: opens that row. False: it has none.
+    pub fn lock_on(&mut self) -> bool {
+        let Some(cart) = self.selected().map(|e| e.path.clone()) else { return false };
+        let Some(row) = self.row_for(&cart) else { return false };
+        let mut level = Level { rise: Rise { to: 0.0, ..Rise::START }, ..Level::new(row, self.last_in(row)) };
+        level.rise.turn(1.0);
+        self.levels.push(level);
+        (self.open, self.opened, self.ready, self.wanted, self.stale) = (false, Instant::now(), false, None, true);
+        true
+    }
+
+    /// Is the player in such a row?
+    pub fn is_locking_on(&self) -> bool {
+        self.levels.last().is_some_and(|l| self.items[l.item].kind == Kind::LockOn)
+    }
+
+    /// There the selected game goes into the cartridge, before it becomes one with it. See `inserted`
+    pub fn insert(&mut self) {
+        if self.is_locking_on() {
+            (self.insert, self.stale) = (Insert { time: Some(0.0), ..Default::default() }, true);
+        }
+    }
+
+    pub fn is_inserting(&self) -> bool {
+        self.insert.time.is_some() || self.insert.done
+    }
+
+    /// What has happened since the last time
+    pub fn inserted(&mut self) -> Option<Inserted> {
+        if std::mem::take(&mut self.insert.met) {
+            return Some(Inserted::Met);
+        }
+        std::mem::take(&mut self.insert.done).then_some(Inserted::Done)
+    }
+
+    /// There the selected game becomes one with the cartridge.
+    pub fn join_selected(&mut self) {
+        let Some(level) = self.levels.last().filter(|_| self.is_locking_on() && self.joined.is_none()) else { return };
+        let (row, at) = (level.item, level.selected);
+        let Some(both) = self.joined_at(row, at) else { return };
+        self.put_joined(row, at, both);
+        self.reveal = self.joined.map(|j| (self.items[j.2].id.clone(), 0.0));
+    }
+
+    /// The selected game's picture, once the one that it becomes is drawn
+    fn drawn_for_two(&self) -> Option<&Sprite> {
+        let (row, at, _) = self.joined?;
+        let id = &self.items[*self.items[row].children.get(at)?].id;
+        // Until then it has that of the game alone: see `put_joined`.
+        self.sprites.get(&Key::Tile(id.clone())).filter(|s| !s.2.is_empty()).map(|s| &s.0)
+    }
+
+    fn joined_at(&self, row: usize, at: usize) -> Option<Entry> {
+        let cart = self.entries.iter().find(|e| Some(&*e.path.to_string_lossy()) == slot(&self.items[row].id))?;
+        let Kind::Game(game) = self.items[*self.items[row].children.get(at)?].kind else { return None };
+        Some((self.join)(&self.entries[game], cart))
+    }
+
+    fn put_joined(&mut self, row: usize, at: usize, both: Entry) {
+        let (game, id) = (self.entries.len(), format!("{}\u{1f}{}", self.items[row].id, both.path.display()));
+        let old = self.items[row].children[at];
+        // What is there of the game on top stays until the new picture is drawn.
+        let before = self.items[old].id.clone();
+        for key in [Key::Tile, Key::Glow, Key::Caption] {
+            if let Some((sprite, since, _)) = self.sprites.get(&key(before.clone())) {
+                let same = (Sprite { size: sprite.size, pixels: sprite.pixels.clone() }, *since, String::new());
+                self.sprites.entry(key(id.clone())).or_insert(same);
+            }
+        }
+        self.items.push(Item { kind: Kind::Game(game), name: both.tags.title.clone(), id, children: Vec::new(), games: vec![game] });
+        self.entries.push(both);
+        self.items[row].children[at] = self.items.len() - 1;
+        (self.joined, self.copy, self.stale) = (Some((row, at, old)), None, true);
+    }
+
+    /// If this is the id of two games as one, they become that in the row that was opened last.
+    fn join_as(&mut self, id: &str) {
+        let Some(row) = self.levels.last().map(|l| l.item).filter(|_| self.is_locking_on() && self.joined.is_none()) else { return };
+        let Some(path) = id.strip_prefix(&self.items[row].id).and_then(|p| p.strip_prefix('\u{1f}')).map(PathBuf::from) else { return };
+        for at in 0..self.items[row].children.len() {
+            if let Some(both) = self.joined_at(row, at).filter(|b| b.path == path) {
+                return self.put_joined(row, at, both);
+            }
+        }
+    }
+
+    /// The game on top is one of its own again.
+    pub fn part(&mut self) {
+        let Some((row, at, old)) = self.joined.take() else { return };
+        self.reveal = None;
+        self.items[row].children[at] = old;
+        // They were the last ones to come.
+        self.items.pop();
+        self.entries.pop();
+        (self.copy, self.stale) = (None, true);
     }
 
     /// Something went wrong that the player should know.
@@ -812,6 +1012,13 @@ impl Home {
         if let Some(also) = self.also.remove(game) {
             self.also.insert(by.path.clone(), also);
         }
+        // The row of what can be put on it
+        let (row, now) = (format!("{LOCK_ON}{old}"), format!("{LOCK_ON}{new}"));
+        for item in &mut self.items {
+            if let Some(rest) = item.id.strip_prefix(&row).filter(|r| r.is_empty() || r.starts_with('\u{1f}')) {
+                item.id = format!("{now}{rest}");
+            }
+        }
         self.entries[at] = by;
         (self.stale, self.copy) = (true, None);
     }
@@ -827,6 +1034,10 @@ impl Home {
 
     /// What is selected. Publishers say little without their console: "NES (Hudson)"
     fn heading(&self) -> String {
+        // What the two will be called
+        if let (true, None, Some(game), Some(level)) = (self.is_locking_on(), self.joined, self.selected(), self.levels.last()) {
+            return crate::lockon::title(&game.tags.title, &self.items[level.item].name);
+        }
         let below = self.levels.last().and_then(|l| self.items[l.item].children.get(l.selected)).copied();
         self.levels.iter().skip(1).map(|l| l.item).chain(below).fold(String::new(), |before, item| {
             let Item { kind, name, .. } = &self.items[item];
@@ -843,6 +1054,10 @@ impl Home {
 
     /// Shows what can be done with the selected game, or shows it anew.
     pub fn show_lines(&mut self, lines: Vec<Line>, part: Option<f64>) {
+        if !self.open && self.slide == 0.0 {
+            // Those of the page before would be seen until its own are drawn.
+            self.sprites.retain(|key, _| !matches!(key, Key::Lines | Key::Note | Key::Path));
+        }
         // Still the same one, though it may have lost its star. When that is gone: the first
         let name = |l: &Line| l.name.trim_end_matches('*').to_string();
         let before = self.lines.get(self.line).filter(|_| self.open).map(name);
@@ -886,6 +1101,7 @@ impl Home {
             Action::Left | Action::Right if self.lines.get(self.line).is_some_and(|l| l.turns) => return Outcome::Line(self.line),
             Action::Back => {
                 self.open = false;
+                self.part();
                 return Outcome::Closed;
             }
             _ => {}
@@ -898,6 +1114,10 @@ impl Home {
     }
 
     pub fn handle(&mut self, action: Action) -> Outcome {
+        // That takes only a second.
+        if self.is_inserting() {
+            return Outcome::Nothing;
+        }
         let outcome = self.act(action);
         if !matches!(outcome, Outcome::Nothing | Outcome::Corner(_)) && self.boxed.is_none() {
             // From here on the player decides.
@@ -912,7 +1132,7 @@ impl Home {
     }
 
     fn has_folders(&self) -> bool {
-        self.items.iter().skip(1).any(|i| !matches!(i.kind, Kind::Game(_) | Kind::Search))
+        self.items.iter().skip(1).any(|i| !matches!(i.kind, Kind::Game(_) | Kind::Search | Kind::LockOn))
     }
 
     /// What is in the box now
@@ -985,6 +1205,9 @@ impl Home {
         if self.open {
             return self.act_on_page(action);
         }
+        if !matches!(action, Action::Hover(..)) {
+            self.part();
+        }
         let level = self.levels.last().expect("the root's at least");
         let (count, selected) = (self.items[level.item].children.len(), level.selected);
         match action {
@@ -1036,6 +1259,8 @@ impl Home {
                 self.levels = vec![Level::new(0, 0)];
                 Outcome::Updated
             }
+            // The row of what goes on a cartridge has nothing above it.
+            Action::Up if self.is_locking_on() => Outcome::Nothing,
             Action::Back | Action::Up if self.is_deeper() => {
                 self.leave(self.levels.len() - 1);
                 Outcome::Closed
@@ -1060,10 +1285,11 @@ impl Home {
     /// Where turning a page leads to in the row of this item: the first and the last entry, and where each letter begins. What
     /// is not in the order of the alphabet (games are in that of their dates) has a stop every so often instead.
     fn stops(&self, item: usize) -> Vec<usize> {
-        let children = &self.items[item].children;
+        let (children, item_of_row) = (&self.items[item].children, item);
         let letter = |place: usize| {
             let item = &self.items[children[place]];
-            matches!(item.kind, Kind::Series | Kind::Subseries | Kind::License | Kind::Publisher).then(|| tree::letter(&item.name))
+            let named = self.items[item_of_row].kind == Kind::LockOn || matches!(item.kind, Kind::Series | Kind::Subseries | Kind::License | Kind::Publisher);
+            named.then(|| tree::letter(&item.name))
         };
         let mut stops: Vec<usize> = Vec::new();
         for place in 0..children.len() {
@@ -1130,6 +1356,33 @@ impl Home {
         }
         self.leaving.retain(|l| l.1.rise.time < 1.0);
         moving |= approach(&mut self.slide, if self.open { 1.0 } else { 0.0 }, seconds);
+        if let Some(time) = &mut self.insert.time {
+            let before = *time;
+            *time += seconds;
+            let (time, all) = (*time, MEET + SHAKE + STAY);
+            // First the game goes above the slot, slower and slower, then the two go for each other, faster and faster.
+            let part = (time / MEET).min(1.0);
+            (self.insert.near, self.insert.aside) = (part.powi(3), 1.0 - (1.0 - part).powi(3));
+            self.insert.met |= before < MEET && time >= MEET;
+            if time >= all {
+                (self.insert.time, self.insert.done) = (None, true);
+            }
+            moving = true;
+        } else if self.slide == 1.0 {
+            (self.insert.near, self.insert.aside) = (0.0, 0.0);
+        } else if !self.open && !self.insert.done {
+            moving |= approach(&mut self.insert.near, 0.0, seconds);
+            moving |= approach(&mut self.insert.aside, 0.0, seconds);
+        }
+        let drawn = self.drawn_for_two().is_some();
+        // That begins when the two meet.
+        if let Some((_, time)) = self.reveal.as_mut().filter(|_| drawn && self.insert.time.is_none_or(|t| t >= MEET)) {
+            *time += seconds;
+            if *time >= REVEAL {
+                self.reveal = None;
+            }
+            moving = true;
+        }
         moving |= approach(&mut self.fold, if self.pending.is_some() && !self.open { 1.0 } else { 0.0 }, seconds);
         let targets: Vec<f64> = self.levels.iter().map(|l| self.target(l, wide)).collect();
         for (level, target) in self.levels.iter_mut().zip(targets) {
@@ -1236,9 +1489,14 @@ impl Home {
         if kind == Kind::Console && artwork::is_there(&shape) {
             boxes.clear();
         }
+        let (mut title, mut below) = (name.clone(), None);
+        if let (Kind::Game(_), Some(two)) = (kind, entry.locked_on.clone()) {
+            title = two.0.tags.title.clone();
+            below = Some(Box::new(Picture { boxes: self.boxes.of(&two.1).into_iter().collect(), shape: two.1.system.clone(), title: two.1.tags.title.clone(), below: None }));
+        }
         let side = (TILE * menu::unit(self.size)).round().max(1.0) as u32;
         let html = format!(r#"<div class="caption"><div class="name">{}</div><div class="detail">{detail}</div></div>"#, menu::escape(&name));
-        self.ask(Key::Tile(id.clone()), What::Tile { picture: Picture { boxes, shape, title: name }, window: !matches!(kind, Kind::Game(_)), blur, side });
+        self.ask(Key::Tile(id.clone()), What::Tile { picture: Picture { boxes, shape, title, below }, window: !matches!(kind, Kind::Game(_)), blur, side });
         self.ask_for_words(Key::Caption(id), html, (STEP + 2.0 * GAP, CAPTION * menu::closer(self.size)));
     }
 
@@ -1263,7 +1521,15 @@ impl Home {
             Some((last, here, since)) if last == path && since.elapsed() < Duration::from_secs(1) => *here,
             _ => {
                 let lock = self.entries[game].locked.then(|| (self.opens)(&self.entries[game]));
-                let here = (self.warm.whereabouts(path), (self.needs)(&self.entries[game]), lock);
+                let parts = crate::lockon::parts(&self.entries[game]);
+                // Of two cartridges, the part that is the furthest away
+                let far = parts.iter().map(|p| self.warm.whereabouts(p)).max_by_key(|w| match w {
+                    Whereabouts::Own => 0,
+                    Whereabouts::Kept => 1,
+                    Whereabouts::Cached => 2,
+                    Whereabouts::Server => 3,
+                });
+                let here = (far.unwrap_or_else(|| self.warm.whereabouts(path)), (self.needs)(&self.entries[game]), lock);
                 self.copy = Some((path.clone(), here, Instant::now()));
                 here
             }
@@ -1322,6 +1588,13 @@ impl Home {
         let inset = menu::top_inset(self.size) / height;
         // What an upright window has more goes above and below the row, but the row above is not to be behind the corner's window.
         let centre = if upright { ((high - 1.0) / 2.0).max((inset + 0.345).min(high - 0.93)) } else { 0.0 };
+        // While a game is chosen for it, the cartridge with the slot is below the row, which makes room for that.
+        let cart = self.levels.iter().chain(self.leaving.iter().map(|l| &l.1)).filter(|l| self.items[l.item].kind == Kind::LockOn).map(|l| (l.item, l.rise.at())).last();
+        let tall = CART * artwork::LOCK_ON.1 / artwork::LOCK_ON.0;
+        let cart_top = if upright { high - foot - 0.02 - tall } else { high + 0.01 - tall };
+        let (usual, union, aside_by) = (centre, self.insert.near, self.insert.aside);
+        let raise = (centre + MIDDLE + TILE / 2.0 + BELOW + CAPTION * close - cart_top).max(0.0);
+        let centre = centre - raise * cart.map_or(0.0, |c| c.1) * (1.0 - self.slide);
         let boxed = self.in_corner();
         let box_size = ((ENTRY.0 + if self.keys.enter.is_none() { 0.02 } else { BEFORE }) * close, (boxed.len() as f64 * ENTRY.1 + 2.0 * ENTRIES_AROUND) * close);
         self.puts.clear();
@@ -1352,7 +1625,25 @@ impl Home {
         let large = if upright && high > 1.75 { close.min(1.25) } else { 1.0 };
         // Upright, a chosen game's picture goes up instead of aside, and the lines are below it.
         let page = PAGE_UPRIGHT.max(inset + 0.18 + (high - 1.0 - UPRIGHT_NEEDS - if large > 1.0 { 0.2 } else { 0.0 }) / 2.0);
-        let lift = if upright { (centre + MIDDLE - TILE / 2.0 - page) * slide } else { 0.0 };
+        // How much the cartridge adds to the picture on a page, if there is room for it
+        let depth_in = CART * artwork::LOCK_ON_DEPTH / artwork::LOCK_ON.0;
+        let stays = !upright || high >= CART_UPRIGHT;
+        let more = if cart.is_some() && stays { tall - depth_in } else { 0.0 };
+        let page = page - more / 2.0;
+        let lift = if upright { (usual + MIDDLE - TILE / 2.0 - page) * slide } else { 0.0 };
+        // Both go equally far until they meet.
+        let way = (cart_top - (centre + MIDDLE - TILE / 2.0) - TILE + depth_in) / 2.0;
+        // On its page the game is higher up than others, as what is below it is higher too.
+        let higher = if more > 0.0 && !upright { (high - TILE - more - CART_BELOW - CAPTION) / 2.0 + 0.04 - (usual + MIDDLE - TILE / 2.0) } else { 0.0 };
+        // Where the cartridge is, and how opaque. It is before the row above, but behind the game.
+        let mut cart = cart.map(|(item, risen)| {
+            let size = ((CART * height).round().max(1.0) as u32, (tall * height).round().max(1.0) as u32);
+            let label = format!("& {}", crate::lockon::suffix(&self.items[item].name));
+            for front in [false, true] {
+                self.ask(Key::Cart(front), What::Cart { label: label.clone(), front, size });
+            }
+            ((wide - CART) / 2.0, cart_top + (1.0 - risen) * (tall + 0.05), if stays { 1.0 } else { ((1.0 - slide) * (1.0 + union)).min(1.0) })
+        });
         for (n, (depth, item, selected, cursor, scroll, rise)) in shown.into_iter().enumerate() {
             let above = self.above(depth);
             let middle = centre + MIDDLE - TILE / 2.0;
@@ -1377,7 +1668,13 @@ impl Home {
                 let mut left = place * STEP + aside * GAP - scroll;
                 // One that was chosen goes to the side, and all others out of sight.
                 let chosen = n == here && i == selected && round == 0;
+                let mut top = top;
+                if chosen && aside_by > 0.0 {
+                    left += ((wide - TILE) / 2.0 - left) * aside_by;
+                    top += way * union * (1.0 - slide);
+                }
                 if chosen {
+                    top += higher * slide;
                     left += (if upright { (wide - TILE) / 2.0 } else { PAGE } - left) * slide;
                 }
                 let child = children[i];
@@ -1397,7 +1694,7 @@ impl Home {
                 if n == here {
                     self.ready &= age.is_some();
                 }
-                let alpha = (1.0 - ABOVE * above) * if chosen { 1.0 } else { 1.0 - slide };
+                let alpha = (1.0 - ABOVE * above) * if chosen { 1.0 } else { (1.0 - slide) * (1.0 - aside_by) };
                 if alpha <= 0.0 {
                     continue;
                 }
@@ -1406,7 +1703,26 @@ impl Home {
                 if n <= here {
                     self.tiles.push((depth, i, x, y, TILE * height));
                 }
+                if let Some(cart) = cart.as_mut().filter(|_| chosen) {
+                    if slide > 0.0 {
+                        // It goes where the game does, and from there back to its own place.
+                        let with = (left + (TILE - CART) / 2.0, y / height + TILE - depth_in);
+                        let part = union.max(slide);
+                        (cart.0, cart.1) = (cart.0 + (with.0 - cart.0) * part, cart.1 + (with.1 - cart.1) * part);
+                    } else {
+                        cart.1 -= way * union;
+                    }
+                    fading |= self.put(Key::Cart(false), cart.0 * height, cart.1 * height, cart.2);
+                }
                 let id = self.items[child].id.clone();
+                let mut shown = Key::Tile(id.clone());
+                if let (true, Some((old, time)), Some(to)) = (chosen, &self.reveal, self.drawn_for_two()) {
+                    if let Some((from, since, _)) = self.sprites.get(&Key::Tile(old.clone())).filter(|s| s.0.size == to.size) {
+                        let mixed = (risen(from, to, time / REVEAL), *since, String::new());
+                        shown = Key::Mixed;
+                        self.sprites.insert(Key::Mixed, mixed);
+                    }
+                }
                 let around = (TILE * height * artwork::AROUND).round();
                 let reach = artwork::blur_reach((TILE * height).round() as u32) as f64;
                 // It gives way to the tile as that fades in.
@@ -1414,7 +1730,7 @@ impl Home {
                 if blank > 0.0 {
                     self.put_tinted(Key::Blank, x, y, blank, tint);
                 }
-                for (sharp, blurred, alpha) in [(Key::Tile(id.clone()), Key::TileBlur(id.clone()), alpha), (Key::Glow(id.clone()), Key::GlowBlur(id.clone()), focus * alpha)] {
+                for (sharp, blurred, alpha) in [(shown, Key::TileBlur(id.clone()), alpha), (Key::Glow(id.clone()), Key::GlowBlur(id.clone()), focus * alpha)] {
                     let (first, second) = out_of_focus(alpha, above);
                     if first > 0.0 {
                         fading |= self.put_tinted(sharp, x - around, y - around, first, tint);
@@ -1442,9 +1758,16 @@ impl Home {
                 }
                 // Only the selected one has its name below, and in the row above the heading is there.
                 if focus > 0.0 && above < 1.0 {
-                    fading |= self.put(Key::Caption(id), x - (STEP + 2.0 * GAP - TILE) / 2.0 * height, y + (TILE + BELOW) * height, focus * alpha * (1.0 - above));
+                    fading |= self.put(Key::Caption(id), x - (STEP + 2.0 * GAP - TILE) / 2.0 * height, y + (TILE + BELOW + if chosen && more > 0.0 { (more + CART_BELOW - BELOW) * slide } else { 0.0 }) * height, focus * alpha * (1.0 - above) * (1.0 - aside_by * (1.0 - slide)));
                 }
             }
+        }
+        if let Some((left, top, alpha)) = cart {
+            // Its row is on the way out, or has nothing in it.
+            if !self.puts.iter().any(|p| p.0 == Key::Cart(false)) {
+                fading |= self.put(Key::Cart(false), left * height, top * height, alpha);
+            }
+            fading |= self.put(Key::Cart(true), left * height, top * height, alpha);
         }
         if !self.entries.is_empty() {
             // Over the row above, and close to its lower end, if there is one
@@ -1461,7 +1784,7 @@ impl Home {
             let (first, count) = (self.first_line(), self.lines.len().min(SEEN) as f64);
             let tall = (count * LINE + 2.0 * AROUND) * large;
             let (top, left) = if upright {
-                (page + TILE + BELOW + CAPTION * close + (1.0 - slide) * 0.12, 0.06)
+                (page + more + TILE + BELOW + CAPTION * close + (1.0 - slide) * 0.12, 0.06)
             } else {
                 (MIDDLE - tall / 2.0, LINES + (1.0 - slide) * 0.12)
             };
@@ -1540,6 +1863,11 @@ impl Home {
             let html = format!(r#"<div class="toast"><div class="mako-window">{}</div></div>"#, menu::escape(text));
             self.ask_for_words(Key::Toast, html, ((0.8 * close).min(wide - 0.06), 0.16 * close));
             fading |= self.put(Key::Toast, 0.03 * height, (high - foot - 0.06 - 0.16 * close + if upright { 0.04 * close } else { 0.0 }) * height, 1.0);
+        }
+        if let Some(since) = self.insert.time.map(|t| t - MEET).filter(|t| (0.0..SHAKE).contains(t)) {
+            let far = SHAKEN * height * (1.0 - since / SHAKE);
+            let (x, y) = ((far * (since * 95.0).sin()).round() as i32, (far * (since * 120.0).cos()).round() as i32);
+            self.puts.iter_mut().for_each(|p| (p.1, p.2) = (p.1 + x, p.2 + y));
         }
         self.prepare(wide);
         self.compose();
@@ -1780,6 +2108,132 @@ mod tests {
         assert_eq!(at(&h), "/games/Mario 1");
         restart(&mut h, more);
         assert_eq!((at(&h).as_str(), h.handle(Accept)), ("/games/Mario 2 (Japan)", Outcome::Chosen));
+    }
+
+    #[test]
+    fn locking_on() {
+        use Action::{Accept, Back, Right};
+        let all = || -> Vec<Entry> {
+            let of = |title: &str, system: &str, console: &str| Entry { tags: game(title, console), path: format!("/g/{title}.md").into(), system: system.into(), ..Default::default() };
+            let mut all = vec![of("Sonic the Hedgehog 3", "megadrive", "Genesis"), of("Sonic & Knuckles", "megadrive", "Genesis"), of("Columns", "megadrive", "Genesis"), of("Mario", "nes", "NES")];
+            all[1].chip = Some("/g/c.bin".into());
+            all
+        };
+        let new = |place| {
+            let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), place);
+            h.join = Box::new(|game, cart| crate::lockon::joined(&dirs(), game, cart));
+            h.set_games(all());
+            h
+        };
+        let mut h = new(Vec::new());
+        let row = |h: &Home| h.items[h.levels.last().unwrap().item].children.iter().map(|c| h.items[*c].name.clone()).collect::<Vec<_>>();
+        assert!(!h.lock_on() && h.search("Knuckles"));
+        // As the main screen's loop does it
+        let open = |h: &mut Home| {
+            assert_eq!(h.handle(Accept), Outcome::Chosen);
+            h.join_selected();
+            h.show_lines(vec![Line::default()], None);
+        };
+        open(&mut h);
+        assert_eq!((h.lock_on(), h.is_on_page()), (true, false));
+        let titles = ["Sonic & Knuckles", "Sonic the Hedgehog 3", "Columns"];
+        assert_eq!(row(&h), titles);
+        h.handle(Right);
+        open(&mut h);
+        let both = h.selected().unwrap().clone();
+        assert!(h.is_on_page() && both.tags.title == "Sonic the Hedgehog & Knuckles 3" && both.locked_on.is_some());
+        // The library is read anew: on the page, and when rfe starts again
+        h.set_games(all());
+        assert_eq!(h.selected().map(|g| &g.path), Some(&both.path));
+        // That of a search does not last until then.
+        let mut direct = new(Vec::new());
+        while direct.selected().is_none_or(|g| g.chip.is_none()) {
+            if direct.handle(Accept) != Outcome::Opened && direct.handle(Right) != Outcome::Moved {
+                panic!("not found");
+            }
+        }
+        open(&mut direct);
+        assert!(direct.lock_on());
+        direct.handle(Right);
+        open(&mut direct);
+        let again = new(direct.place());
+        assert_eq!(again.selected().map(|g| &g.path), Some(&both.path));
+        // Back: the row with all as they were, then where it was opened
+        assert_eq!(h.handle(Back), Outcome::Closed);
+        assert!(!h.is_on_page() && row(&h) == titles && h.entries.len() == 4);
+        h.handle(Back);
+        assert!(!h.is_locking_on() && h.selected().is_some_and(|g| g.chip.is_some()));
+        // The last choice is where it begins the next time.
+        open(&mut h);
+        assert!(h.lock_on());
+        assert_eq!(h.selected().unwrap().tags.title, "Sonic the Hedgehog 3");
+    }
+
+    #[test]
+    fn into_the_cartridge() {
+        let of = |title: &str| Entry { tags: game(title, "Genesis"), path: format!("/g/{title}.md").into(), system: "megadrive".into(), ..Default::default() };
+        let mut all = vec![of("Columns"), of("Sonic & Knuckles")];
+        all[1].chip = Some("/g/c.bin".into());
+        let mut h = Home::new(boxes(), Warm::new(&dirs(), 0), Vec::new());
+        h.join = Box::new(|game, cart| crate::lockon::joined(&dirs(), game, cart));
+        h.set_games(all);
+        h.insert();
+        assert!(!h.is_inserting(), "only in that row");
+        assert!(h.search("Knuckles"));
+        h.handle(Action::Accept);
+        h.show_lines(vec![Line::default()], None);
+        assert!(h.lock_on());
+        h.handle(Action::Right);
+        let size = (640, 360);
+        let place = |h: &Home, key: fn(&Key) -> bool| h.puts.iter().rfind(|p| key(&p.0)).map(|p| (p.1, p.2, p.3));
+        let (front, tile): (fn(&Key) -> bool, fn(&Key) -> bool) = (|k| *k == Key::Cart(true), |k| *k == Key::Mixed || matches!(k, Key::Tile(id) if id.contains("Columns")));
+        settle(&mut h, size);
+        let rest = place(&h, front).unwrap();
+        // In the middle at the bottom, below the game and its name
+        assert!((rest.0 * 2 + (CART * 360.0) as i32 - 640).abs() < 4 && rest.1 > 240 && rest.2 == 1.0, "{rest:?}");
+        let above = place(&h, tile).unwrap();
+        assert_eq!(h.heading(), "Columns & Knuckles");
+        assert_eq!(h.handle(Action::Up), Outcome::Nothing);
+        assert!(h.is_locking_on());
+        assert_eq!(h.handle(Action::Accept), Outcome::Chosen);
+        h.join_selected();
+        h.insert();
+        assert_eq!(h.handle(Action::Right), Outcome::Nothing);
+        let (started, mut told) = (Instant::now(), Vec::new());
+        while told.len() < 2 && started.elapsed() < Duration::from_secs(20) {
+            h.draw(size);
+            told.extend(h.inserted());
+            if told.is_empty() {
+                let (cart, game) = (place(&h, front).unwrap(), place(&h, tile).unwrap());
+                assert!(cart.1 > game.1 && ((rest.1 - cart.1) - (game.1 - above.1)).abs() <= 2, "{cart:?} {game:?}");
+            }
+        }
+        assert_eq!(told, [Inserted::Met, Inserted::Done]);
+        // The game's lower end is in the slot, and both went equally far.
+        let joined = |h: &Home| {
+            let (cart, game) = (place(h, front).unwrap(), place(h, tile).unwrap());
+            let end = game.1 as f64 + (TILE * artwork::AROUND + TILE) * 360.0;
+            (end - cart.1 as f64 - CART * 360.0 * artwork::LOCK_ON_DEPTH / artwork::LOCK_ON.0).abs() < 3.0
+        };
+        let (cart, game) = (place(&h, front).unwrap(), place(&h, tile).unwrap());
+        assert!(joined(&h) && ((rest.1 - cart.1) - (game.1 - above.1)).abs() <= 2 && game.1 > above.1 + 30, "{cart:?} {game:?}");
+        // Then to the side, as one game
+        h.show_lines(vec![Line::default()], None);
+        settle(&mut h, size);
+        assert!(joined(&h) && place(&h, front).unwrap().2 == 1.0 && place(&h, front).unwrap().0 < 100 && h.reveal.is_none() && !h.is_inserting() && h.selected().unwrap().locked_on.is_some());
+        // Back in the row it waits there again.
+        h.handle(Action::Back);
+        settle(&mut h, size);
+        assert_eq!(place(&h, front), Some(rest));
+    }
+
+    #[test]
+    fn rises_from_below() {
+        let plain = |c: u8| Sprite { size: (2, 60), pixels: vec![c; 480] };
+        let at = |part: f64| -> Vec<u8> { risen(&plain(0), &plain(200), part).pixels.chunks_exact(8).map(|r| r[0]).collect() };
+        assert!(at(0.0).iter().all(|c| *c == 0) && at(1.0)[20..].iter().all(|c| *c == 200));
+        let half = at(0.5);
+        assert!(half.is_sorted() && half[20] == 0 && half[59] == 200);
     }
 
     #[test]

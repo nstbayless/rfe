@@ -163,7 +163,7 @@ impl Qt {
         let release = crate::library::entry_of(dirs, rom).unwrap_or_default().release;
         let file = match Address::of(rom) {
             Some(_) => Warm::new(dirs, self.settings.cache_limits()).as_it_is(rom),
-            None => Some(rom.to_path_buf()),
+            None => Some(crate::lockon::find(rom).map_or(rom.to_path_buf(), |both| both.path.clone())),
         };
         let wanted = Wanted { system: system.into(), rom: rom.into(), file, release };
         let progress: Arc<Progress> = Arc::default();

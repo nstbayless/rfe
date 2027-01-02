@@ -449,7 +449,7 @@ pub fn search(key: &str, wanted: &Wanted, progress: &Progress) -> Result<Vec<Gam
         let answer = ask("jeuInfos", key, &[("systemeid", system.clone()), ("romtype", "rom".into()), ("romnom", name), ("romtaille", size.to_string()), ("sha1", sha1)])?;
         all.extend(answer.and_then(|a| game(&a["response"]["jeu"], &wanted.release, true)));
     }
-    let base = hacks::base_of(&wanted.rom);
+    let base = crate::lockon::spoken(&hacks::base_of(&wanted.rom));
     for name in names(&base) {
         if progress.cancel.load(Relaxed) {
             return Err(t!("cancelled").into());

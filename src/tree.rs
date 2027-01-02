@@ -56,6 +56,8 @@ pub enum Kind {
     Publisher,
     /// Games that were searched for; the tree itself has none.
     Search,
+    /// Games that can be put on top of a cartridge, see `lockon`
+    LockOn,
     Game(usize),
 }
 
@@ -208,8 +210,8 @@ fn series(name: &str, members: &[usize], games: &[Tags]) -> Node {
 
 fn console(name: &str, members: &[usize], games: &[Tags]) -> Node {
     let (mut publishers, mut rest) = groups(members, PUBLISHER, |i| games[i].publisher.as_deref().into_iter().collect());
-    // No use if it is all of them, and the console's name would be lost.
-    if publishers.len() == 1 && rest.is_empty() {
+    // No use if it is only one: the few others would be all that is left beside it.
+    if publishers.len() == 1 {
         (publishers, rest) = (Vec::new(), members.to_vec());
     }
     let publishers = publishers.into_iter().map(|(name, members)| Node::category(Kind::Publisher, name, level(Vec::new(), &members, games))).collect();
@@ -365,6 +367,20 @@ fn series_name(name: &str, asian: bool) -> String {
     regional(whole.map_or(name, |r| r.0), asian)
 }
 
+/// Countries where Sega's Mega Drive was sold as the Genesis
+const GENESIS: &[&str] = &["CA", "MX", "PR", "US"];
+
+/// What a console is called where the user is
+pub fn local_console(name: &str) -> String {
+    console_name(name, &crate::text::locale())
+}
+
+/// `locale`: "en_CA.UTF-8"
+fn console_name(name: &str, locale: &str) -> String {
+    let country = locale.split(['.', '@']).next().and_then(|l| l.split_once('_')).map_or("", |l| l.1);
+    if name == "Sega Mega Drive" && GENESIS.contains(&country) { "Sega Genesis".into() } else { name.into() }
+}
+
 fn in_asia() -> bool {
     is_asian(&crate::text::locale())
 }
@@ -377,7 +393,7 @@ pub fn local(series: &str) -> String {
 impl Tags {
     /// With such names
     pub fn local(&self) -> Tags {
-        self.named(in_asia())
+        Tags { console: local_console(&self.console), ..self.named(in_asia()) }
     }
 
     fn named(&self, asian: bool) -> Tags {
@@ -456,6 +472,9 @@ pub mod tests {
         ];
         games.extend((1..=6).map(|i| Tags { publisher: Some("Konami".into()), ..game(&format!("Game {i}"), "SNES") }));
         games.push(game("Zoop", "SNES"));
+        // One publisher alone is no category.
+        assert_eq!(child(child(&build(&games), "By Console"), "SNES").children.len(), 14);
+        games.extend((1..=5).map(|i| Tags { publisher: Some("Capcom".into()), ..game(&format!("Other {i}"), "SNES") }));
         let tree = build(&games);
         assert_eq!(names(&tree.children), ["Disney", "Mario", "By Console"]);
         assert_eq!(names(&child(&tree, "Mario").children), ["Paper Mario", "Mario Kart", "Super Mario World"]);
@@ -464,11 +483,11 @@ pub mod tests {
         // Every game, also those of a series
         let consoles = child(&tree, "By Console");
         assert_eq!(names(&consoles.children), ["SNES", "Gradius"]);
-        assert_eq!(names(&child(consoles, "SNES").children), ["Konami", "Aladdin", "Batman", "The Lion King", "Mario Kart", "Paper Mario", "Paper Mario 2", "Super Mario World", "Zoop"]);
-        assert_eq!((child(consoles, "SNES").games().len(), consoles.games().len()), (14, 15));
+        assert_eq!(names(&child(consoles, "SNES").children), ["Capcom", "Konami", "Aladdin", "Batman", "The Lion King", "Mario Kart", "Paper Mario", "Paper Mario 2", "Super Mario World", "Zoop"]);
+        assert_eq!((child(consoles, "SNES").games().len(), consoles.games().len()), (19, 20));
         // Four of a publisher's are not enough.
         games.drain(9..11);
-        assert_eq!(child(child(&build(&games), "By Console"), "SNES").children.len(), 12);
+        assert_eq!(child(child(&build(&games), "By Console"), "SNES").children.len(), 17);
     }
 
     #[test]
@@ -521,6 +540,9 @@ pub mod tests {
         let tags = Tags { series: vec!["Mega Man | Rockman".into()], subseries: vec![("Mega Man | Rockman".into(), "Mega Man X".into())], ..Default::default() };
         assert_eq!((tags.named(false).series[0].as_str(), tags.named(true).subseries[0].0.as_str()), ("Mega Man", "Rockman"));
         assert_eq!((regional("EarthBound | Mother", false), regional("LucasArts | Lucasfilm", true), regional("Mario", true)), ("EarthBound".into(), "LucasArts".into(), "Mario".into()));
+        let sega = |locale| console_name("Sega Mega Drive", locale);
+        assert_eq!([sega("en_CA.UTF-8"), sega("en_US"), sega("en_GB.UTF-8"), sega("C")], ["Sega Genesis", "Sega Genesis", "Sega Mega Drive", "Sega Mega Drive"]);
+        assert_eq!(console_name("SNES", "en_US"), "SNES");
         assert!(is_asian("ja_JP.UTF-8") && is_asian("en_SG") && !is_asian("en_US.UTF-8") && !is_asian("C"));
     }
 }

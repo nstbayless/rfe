@@ -9,7 +9,7 @@ use crate::warm::{Whereabouts, Warm, MIB};
 use super::achievements::Ra;
 use super::game_page::{Done, Download, What};
 use super::*;
-use crate::home::{Corner, Home, Keys, Outcome};
+use crate::home::{Inserted, Corner, Home, Keys, Outcome};
 use crate::library::{Boxes, Entry, Library, Scan};
 use crate::tree::{self, Node, Tags};
 
@@ -491,9 +491,11 @@ impl Qt {
         self.home.iter_mut().for_each(|h| h.leaves = self.from_window);
         if let Some(home) = &mut self.home {
             home.last = last;
-            let (folders, settings) = (dirs.clone(), self.settings.clone());
+            let folders = dirs.clone();
             home.opens = Box::new(move |game| crate::unlock::can_open(&folders, &game.path));
-            let dirs = dirs.clone();
+            let (folders, settings) = (dirs.clone(), self.settings.clone());
+            home.join = Box::new(move |game, cart| edited(vec![crate::lockon::joined(&folders, game, cart)], &settings).remove(0));
+            let (dirs, settings) = (dirs.clone(), self.settings.clone());
             home.needs = Box::new(move |game| {
                 let of = |there: &dyn Fn(&CoreInfo) -> bool| crate::cores::for_game(&settings, &game.system, &crate::settings::game_key(&game.system, &game.path), there);
                 // Without any the recommended one will be offered.
@@ -562,7 +564,8 @@ impl Qt {
                 self.home.iter_mut().for_each(|h| news.iter().for_each(|n| h.warn(n.clone())));
             }
             if let Some(home) = &mut self.home {
-                if let Some(games) = library.news(&mut version) {
+                // A row is not made anew while something is on its way in it.
+                if let Some(games) = Some(&mut library).filter(|_| !home.is_inserting()).and_then(|l| l.news(&mut version)) {
                     raw = games.clone();
                     let all = edited(games, &self.settings);
                     disk::set(dirs, &all);
@@ -577,6 +580,10 @@ impl Qt {
                     if library.is_live() || on_page { home.set_games(games) } else { home.offer(games) }
                     refresh |= on_page && home.is_on_page();
                     refresh |= back.take_if(|b| home.selected().is_some_and(|g| g.path == *b)).is_some();
+                    if back.is_none() && !refresh && !home.is_on_page() {
+                        // rfe was closed on that page, and starts beside it.
+                        home.part();
+                    }
                 }
                 library.problems().into_iter().for_each(|p| home.warn(p));
                 let seen = library.progress().filter(|_| self.settings.shows_scan());
@@ -688,7 +695,24 @@ impl Qt {
                     }
                 }
             }
+            let inserted = self.home.as_mut().and_then(Home::inserted);
+            if inserted == Some(Inserted::Met) {
+                self.menu.iter().for_each(|m| m.bump_sound());
+            }
+            if inserted == Some(Inserted::Done) {
+                result = Some(Outcome::Chosen);
+            }
             match result {
+                Some(Outcome::Chosen) if inserted.is_none() && self.home.as_ref().is_some_and(Home::is_locking_on) => {
+                    // With several files one is picked first: see below.
+                    let joins = self.copies_of_selected().is_none();
+                    if let Some(home) = &mut self.home {
+                        if joins {
+                            home.join_selected();
+                        }
+                        home.insert();
+                    }
+                }
                 Some(Outcome::Corner(Corner::Netplay)) => {
                     self.mode = Mode::Menu;
                     let game = self.over_home(|qt| qt.run_netplay(dirs));
@@ -704,7 +728,11 @@ impl Qt {
                     }
                 }
                 Some(Outcome::Chosen) => {
+                    // Of several files one is picked first: see below.
                     self.picking = self.copies_of_selected().is_some();
+                    if !self.picking {
+                        self.home.iter_mut().for_each(Home::join_selected);
+                    }
                     self.show_game_page(dirs);
                     self.point_at_copy();
                 }
@@ -727,12 +755,17 @@ impl Qt {
                         self.home.iter_mut().for_each(|h| h.replace(&entry.path, picked.clone()));
                     }
                     self.picked.insert(picked.path);
+                    self.home.iter_mut().for_each(Home::join_selected);
                     self.show_game_page(dirs);
                     self.home.iter_mut().for_each(|h| h.point_at_line(0));
                 }
                 Some(Outcome::Line(n)) => {
                     let Some(entry) = self.home.as_ref().and_then(Home::selected).cloned() else { continue };
                     let Some(what) = self.game_lines(dirs, &entry).get(n).map(|l| l.0) else { continue };
+                    if what == What::LockOn {
+                        self.home.iter_mut().for_each(|h| { h.lock_on(); });
+                        continue;
+                    }
                     if matches!(what, What::Launch | What::LaunchOld) && self.is_hosting() {
                         self.mode = Mode::Menu;
                         let result = self.over_home(|qt| qt.host_game(dirs, &entry));
@@ -768,17 +801,21 @@ impl Qt {
                         }
                     }
                     if what == What::Launch {
-                        if Warm::new(dirs, 0).is_here(&entry.path) && !crate::updates::is_outdated(dirs, &entry.path) {
+                        let two = entry.locked_on.is_some();
+                        if !two && Warm::new(dirs, 0).is_here(&entry.path) && !crate::updates::is_outdated(dirs, &entry.path) {
                             break Some(entry.path);
                         }
                         self.mode = Mode::Menu;
-                        let result = self.over_home(|qt| qt.download(dirs, &entry));
+                        let result = self.over_home(|qt| if two { qt.download_parts(dirs, &entry) } else { qt.download(dirs, &entry) });
                         self.mode = Mode::Home;
                         self.forget_presses();
                         if self.closing {
                             break None;
                         }
                         if matches!(result, Ok(Download::Done | Download::Stream)) {
+                            if two {
+                                self.how = crate::lockon::how(&entry);
+                            }
                             break Some(entry.path);
                         }
                         if let Some(home) = &mut self.home {

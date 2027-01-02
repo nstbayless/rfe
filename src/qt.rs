@@ -1680,6 +1680,16 @@ impl Qt {
     }
 }
 
+impl Qt {
+    /// Between two looks at something that takes a while: has the user had enough of it?
+    fn is_enough(&mut self) -> bool {
+        self.waiting = true;
+        let quit = self.poll().quit;
+        self.waiting = false;
+        quit || self.answer() == Some(Answer::Back)
+    }
+}
+
 impl Ui for Qt {
     fn loading(&mut self, name: &str) -> bool {
         if !std::mem::replace(&mut self.loading, true) {
@@ -1690,10 +1700,22 @@ impl Ui for Qt {
                 None => unsafe { rfq_progress(c(&title).as_ptr(), -1.0) },
             }
         }
-        self.waiting = true;
-        let quit = self.poll().quit;
-        self.waiting = false;
-        quit || self.answer() == Some(Answer::Back)
+        self.is_enough()
+    }
+
+    fn unpacking(&mut self, name: &str, part: f64) -> bool {
+        let title = t!("Unpacking {name}", name);
+        if !std::mem::replace(&mut self.loading, true) {
+            self.answers.clear();
+            if let Some(menu) = &mut self.menu {
+                menu.show(&Page { title: &title, progress: Some(0.0), ..Default::default() });
+            }
+        }
+        match &mut self.menu {
+            Some(menu) => menu.progress(&format!("{title}: {:.0}%", part * 100.0), part * 100.0),
+            None => unsafe { rfq_progress(c(&title).as_ptr(), part as _) },
+        }
+        self.is_enough()
     }
 
     fn sdl(&self) -> &Sdl {

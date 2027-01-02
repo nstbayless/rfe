@@ -74,6 +74,7 @@ impl Qt {
                     None => return Ok(None),
                 },
             },
+            None if game.locked_on.is_some() => From::Here(crate::lockon::find(&game.path).ok_or(t!("The game is not downloaded."))?.path.clone()),
             None => From::Here(game.path.clone()),
         };
         let (dirs, system) = (dirs.clone(), game.system.clone());

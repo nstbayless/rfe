@@ -286,6 +286,10 @@ pub fn answer_menu(name: &str) -> std::io::Result<UnixStream> {
         };
         number(&mut start["link"]);
         start["link"]["peers"].as_array_mut().into_iter().flatten().for_each(number);
+        // A game that is only in memory
+        if let Some((_, here)) = start["memory"].as_i64().and_then(|n| files.iter().find(|f| f.0 == n)) {
+            start["memory"] = (*here).into();
+        }
         std::fs::write(&file, start.to_string())?;
     }
     Ok(stream)

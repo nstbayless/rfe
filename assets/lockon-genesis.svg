@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 440">
+  <!-- A Genesis cartridge with a slot for another one on top, from the front -->
+  <defs>
+    <linearGradient id="body" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#0c0c0e"/><stop offset=".035" stop-color="#4b4c52"/><stop offset=".09" stop-color="#26272b"/>
+      <stop offset=".5" stop-color="#1e1f22"/><stop offset=".91" stop-color="#232428"/><stop offset=".965" stop-color="#3c3d43"/><stop offset="1" stop-color="#0c0c0e"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#000" stop-opacity=".7"/><stop offset=".14" stop-color="#000" stop-opacity="0"/>
+      <stop offset=".85" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".45"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#55575e"/><stop offset=".07" stop-color="#2e2f34"/><stop offset=".8" stop-color="#1b1c1f"/><stop offset="1" stop-color="#0b0b0d"/>
+    </linearGradient>
+    <linearGradient id="hood" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#5a5c64"/><stop offset=".1" stop-color="#2b2c31"/><stop offset="1" stop-color="#17181a"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#232428"/><stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="slot" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#4a4c53"/><stop offset=".12" stop-color="#33353b"/><stop offset="1" stop-color="#1d1e22"/>
+    </linearGradient>
+  </defs>
+
+  <!-- The hood behind the slot, and what is in its shade -->
+  <path fill="url(#hood)" stroke="#08080a" stroke-width="2" d="M40,180V62Q40,24,78,24H522Q560,24,560,62V180Z"/>
+  <path fill="url(#inside)" d="M66,180V72Q66,46,92,46H508Q534,46,534,72V180Z"/>
+  <path fill="none" stroke="#64666e" stroke-width="2" stroke-linecap="round" d="M48,60Q50,31,80,30H520Q550,31,552,60"/>
+
+  <!-- The slot's connector -->
+  <path fill="#0a0a0c" d="M120,180V106Q120,98,128,98H472Q480,98,480,106V180Z"/>
+  <path fill="url(#slot)" d="M126,180V108Q126,103,131,103H469Q474,103,474,108V180Z"/>
+  <path fill="none" stroke="#08080a" stroke-width="4" d="M152,104v7M162,104v7M172,104v7M182,104v7M192,104v7M202,104v7M212,104v7M222,104v7M232,104v7M242,104v7M252,104v7M262,104v7M272,104v7M282,104v7M292,104v7M302,104v7M312,104v7M322,104v7M332,104v7M342,104v7M352,104v7M362,104v7M372,104v7M382,104v7M392,104v7M402,104v7M412,104v7M422,104v7M432,104v7M442,104v7"/>
+  <rect x="160" y="126" width="280" height="32" rx="2" fill="#25262a" stroke="#0d0d0f" stroke-width="2"/>
+  <path fill="none" stroke="#4d4f57" stroke-width="1.5" d="M161,159.5H441.5V127"/>
+
+  <!-- The walls at both sides of it -->
+  <g fill="url(#hood)" stroke="#08080a" stroke-width="2">
+    <rect x="52" y="66" width="40" height="114"/>
+    <rect x="508" y="66" width="40" height="114"/>
+  </g>
+  <path fill="none" stroke="#6b6d76" stroke-width="2" d="M55,69H89M511,69H545"/>
+
+  <!-- All that is before a cartridge in the slot -->
+  <g id="front">
+  <!-- The part that goes into the console, with the notch of its lock -->
+  <path fill="url(#body)" stroke="#08080a" stroke-width="2" d="M62,236H538V396Q538,420,514,420H86Q62,420,62,396V330H84V306H62Z"/>
+  <path fill="url(#shade)" d="M62,236H538V396Q538,420,514,420H86Q62,420,62,396V330H84V306H62Z"/>
+  <path fill="none" stroke="#5b5d65" stroke-width="2" d="M63,331.5H85.5V307"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="#08080a" stroke-width="3" d="M176,238L203,344Q208,362,226,362H374Q392,362,397,344L424,238M189,290H411"/>
+    <path stroke="#4a4c53" stroke-width="1.5" d="M179,238L206,343Q210.5,359,226,359M226,364.5H374Q394,364.5,399.5,345L426.5,238M190,292.5H410"/>
+  </g>
+
+  <!-- The front, with room for a label -->
+  <rect x="26" y="172" width="548" height="70" rx="7" fill="url(#band)" stroke="#08080a" stroke-width="2"/>
+  <path stroke="#7a7c86" stroke-width="2" stroke-linecap="round" d="M34,175H566"/>
+  <rect x="46" y="183" width="508" height="48" rx="24" fill="#131416" stroke="#3b3d43" stroke-width="1.5"/>
+  </g>
+  <!-- Not drawn: a title fits in here, in the middle. -->
+  <rect id="title" data-role="title" data-align="center" data-color="#fff" x="66" y="187" width="468" height="40" fill="none" stroke="none"/>
+</svg>

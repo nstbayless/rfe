@@ -7,6 +7,7 @@ use crate::core::{options_of, CoreOption, Options};
 use crate::cores::{for_system, Progress};
 use crate::home::Line;
 use crate::library::{edited, Entry, EDITS};
+use crate::lockon;
 use crate::remote::{is_remote, Address};
 use crate::settings::game_key;
 use crate::warm::Warm;
@@ -32,6 +33,8 @@ pub enum What {
     Saves,
     /// Where the console's screens are shown
     Dual,
+    /// Another cartridge on top of this one, only in big picture mode
+    LockOn,
 }
 
 impl What {
@@ -135,7 +138,9 @@ impl Qt {
 
     pub(super) fn game_lines(&self, dirs: &Dirs, game: &Entry) -> Vec<(What, Line)> {
         let line = |what, name: &str, value: String, note: &str| (what, Line { name: name.into(), value, note: note.into(), ..Default::default() });
-        let old = crate::updates::is_outdated(dirs, &game.path);
+        // Of two cartridges as one, those of both count.
+        let parts = if game.locked_on.is_some() { lockon::parts(game) } else { vec![game.path.clone()] };
+        let old = parts.iter().any(|p| crate::updates::is_outdated(dirs, p));
         let starts = crate::cores::can_start(&game.system, &game.path);
         // For a host it leads to the lobby, with this game.
         let hosts = self.is_hosting();
@@ -145,18 +150,18 @@ impl Qt {
             false => (t!("Launch"), t!("Update & Launch")),
         };
         let launch = if old { updating } else { plain };
-        let (star, first) = match Warm::new(dirs, 0).is_here(&game.path) {
+        let (star, first) = match self.is_here(dirs, game) {
             true if old => ("*", t!("* Update available")),
             true => ("", ""),
             false => ("*", t!("* Download required")),
         };
-        let waiting = self.waits(dirs, &game.path);
-        let mut lines = vec![match self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()) {
+        let waiting = parts.iter().any(|p| self.waits(dirs, p));
+        let mut lines = vec![match self.fetching.iter().find(|f| parts.contains(&f.game) && f.end.is_none()) {
             Some(fetch) => line(What::Launch, &format!("{launch}{star}"), format!("{:.0}%", fetch.part() * 100.0), t!("* Downloading")),
             None if waiting => line(What::Launch, &format!("{launch}{star}"), t!("Queued").into(), t!("* Waiting for another download. Launch to download this first")),
             None => line(What::Launch, &format!("{launch}{star}"), String::new(), first),
         }];
-        if old {
+        if old && game.locked_on.is_none() {
             lines.push(line(What::LaunchOld, plain, String::new(), t!("Current version, without updating")));
         }
         if is_remote(&game.path) {
@@ -203,13 +208,16 @@ impl Qt {
         if crate::inspect::has_contents(&game.system, &game.path) {
             lines.push(line(What::Contents, t!("Inspect Contents..."), String::new(), t!("Tracks, files, system area")));
         }
+        if game.chip.is_some() && game.locked_on.is_none() && self.home.is_some() {
+            lines.insert(0, line(What::LockOn, t!("Lock On"), String::new(), t!("Attach another Genesis game")));
+        }
         lines
     }
 
     pub(super) fn show_game_page(&mut self, dirs: &Dirs) {
         let Some(game) = self.home.as_ref().and_then(|h| h.selected()).cloned() else { return };
         let lines = self.copy_lines().unwrap_or_else(|| self.game_lines(dirs, &game).into_iter().map(|l| l.1).collect());
-        let part = self.fetching.iter().find(|f| f.game == game.path && f.end.is_none()).map(|f| f.part());
+        let part = self.fetching.iter().find(|f| (f.game == game.path || lockon::parts(&game).contains(&f.game)) && f.end.is_none()).map(|f| f.part());
         if let Some(home) = &mut self.home {
             home.show_lines(lines, part);
         }
@@ -238,6 +246,25 @@ impl Qt {
             Some(None) => Err(t!("Can't launch early -- core does not support VFS").into()),
             Some(_) => Ok(if disc { t!("launch now (disc streaming)") } else { t!("launch now (cartridge streaming)") }),
         })
+    }
+
+    /// Can it be played without a download?
+    pub(super) fn is_here(&self, dirs: &Dirs, game: &Entry) -> bool {
+        if game.locked_on.is_some() { lockon::here(dirs, game).is_some() } else { Warm::new(dirs, 0).is_here(&game.path) }
+    }
+
+    /// Before two cartridges are played as one: gets those parts that are not here.
+    pub(super) fn download_parts(&mut self, dirs: &Dirs, game: &Entry) -> Result<Download, String> {
+        for path in lockon::parts(game) {
+            if !is_remote(&path) || Warm::new(dirs, 0).is_here(&path) && !crate::updates::is_outdated(dirs, &path) {
+                continue;
+            }
+            match self.download(dirs, &Entry { path, system: game.system.clone(), ..Default::default() })? {
+                Download::Done => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Download::Done)
     }
 
     /// Gets a game from its server, before it is played.
@@ -392,8 +419,27 @@ impl Qt {
             self.retried.insert(game.path.clone());
             self.fetching = vec![fetch];
         }
+        lockon::end();
+        let whole;
+        let game = match &game.locked_on {
+            Some(two) => {
+                if let Some(files) = lockon::here(dirs, game) {
+                    lockon::begin(&game.path, &files)?;
+                }
+                // Without the user's edits
+                whole = lockon::joined(dirs, &two.0, &two.1);
+                &whole
+            }
+            None => game,
+        };
+        let done = self.do_this(dirs, game, what);
+        lockon::end();
+        done
+    }
+
+    fn do_this(&mut self, dirs: &Dirs, game: &Entry, what: What) -> Result<Done, String> {
         match what {
-            What::Launch => Ok(Done::Nothing),
+            What::Launch | What::LockOn => Ok(Done::Nothing),
             What::LaunchOld => {
                 // Its files must not be replaced while it is played.
                 self.cancel_fetch(dirs, &game.path);

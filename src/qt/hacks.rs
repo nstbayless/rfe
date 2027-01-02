@@ -84,6 +84,9 @@ fn on_off(on: bool) -> &'static str {
 
 /// The game's file, if it is on this machine
 pub(super) fn file_of(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
+    if let Some(both) = crate::lockon::find(path) {
+        return Some(both.path.clone());
+    }
     let warm = Warm::new(dirs, 0);
     if is_remote(path) { warm.places(path).find(|p| warm.is_here(path) && p.is_file()) } else { Some(path.to_path_buf()) }
 }

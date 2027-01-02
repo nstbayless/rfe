@@ -14,6 +14,7 @@ use super::session::HOST;
 use super::versions::{self, Facts};
 use super::wire::Reader;
 use crate::overrides::Overrides;
+use crate::content::Memory;
 use crate::cores::{by_id, Dirs, Progress};
 use crate::settings::{game_key, Settings};
 use serde_json::{json, Value};
@@ -186,6 +187,8 @@ pub struct Choice {
     /// As the library knows it, and where it is on this device
     pub game: PathBuf,
     pub rom: PathBuf,
+    /// The game itself, if it is in no file: then `rom` is only its name.
+    pub memory: Option<Memory>,
     pub cover: Option<PathBuf>,
 }
 
@@ -253,6 +256,8 @@ pub struct Lobby {
     here: Own,
     /// Of the core: which one that is about, and what came of it
     facts: Option<(u32, Result<Option<Facts>, Job<Option<Facts>>>)>,
+    /// The game, if it is only in memory, and what it is called on this device
+    memory: Option<(PathBuf, Memory)>,
     /// Where the host's parts are
     places: Vec<PathBuf>,
     /// What the clients still want: the part, and how much of it they were sent
@@ -284,7 +289,7 @@ impl Lobby {
     fn new(dirs: &Dirs, own: Identity, is_host: bool, way: Way) -> Lobby {
         Lobby {
             dirs: dirs.clone(), is_host, way, host: String::new(), port: 0, number: random() >> 1, me: HOST, own, phase: Phase::Open, link: None, members: Vec::new(), offer: None, rules: Rules::default(),
-            rollback_set: false, locked: false, is_found: true, kicked: Vec::new(), here: Own::Nothing, facts: None, places: Vec::new(), wanted: BTreeMap::new(), open: BTreeMap::new(), cover: None,
+            rollback_set: false, locked: false, is_found: true, kicked: Vec::new(), here: Own::Nothing, facts: None, memory: None, places: Vec::new(), wanted: BTreeMap::new(), open: BTreeMap::new(), cover: None,
             folder: None, games: Default::default(), launch: None, epoch: 0, dirty: true, told: None, said: Status::default(), news: VecDeque::new(), over: None,
         }
     }
@@ -349,10 +354,11 @@ impl Lobby {
         let options = settings.options(&choice.core).into_iter().collect();
         self.offer = Some(Offer { number, title: choice.title.clone(), about: choice.about.clone(), system: choice.system.clone(), core: choice.core.clone(), parcel: None, options });
         (self.places, self.wanted, self.open, self.cover) = (Vec::new(), BTreeMap::new(), BTreeMap::new(), choice.cover.clone());
+        self.memory = choice.memory.clone().map(|m| (choice.rom.clone(), m));
         let dirs = self.dirs.clone();
         self.here = Own::Packing(Job::start(move |progress| {
-            let Choice { rom, game, system, core, cover, .. } = choice;
-            parcel::pack(&dirs, &Settings::new(dirs.settings.clone()), [&rom, &game], &system, &core, cover, progress)
+            let Choice { rom, game, memory, system, core, cover, .. } = choice;
+            parcel::pack(&dirs, &Settings::new(dirs.settings.clone()), [&rom, &game], memory.as_ref(), &system, &core, cover, progress)
         }));
         self.look_at_core();
         self.dirty = true;
@@ -584,7 +590,7 @@ impl Lobby {
         let is_other = offer.as_ref().map(|o| o.number) != self.offer.as_ref().map(|o| o.number);
         self.offer = offer;
         if is_other {
-            (self.here, self.cover) = (Own::Nothing, None);
+            (self.here, self.cover, self.memory) = (Own::Nothing, None, None);
             self.look_at_core();
         }
         if let Some(parcel) = self.offer.as_ref().filter(|_| is_new).and_then(|o| o.parcel.clone()) {
@@ -593,11 +599,12 @@ impl Lobby {
                 progress.total.store(parcel.parts.iter().map(|p| p.size).sum(), Relaxed);
                 let warm = crate::warm::Warm::new(&dirs, 0);
                 let here = |g: &PathBuf| if crate::remote::is_remote(g) { warm.as_it_is(g) } else { Some(g.clone()) };
-                let mut games: Vec<PathBuf> = games.iter().filter(|g| g.0 == system).filter_map(|g| here(&g.1)).collect();
+                let mut games: Vec<PathBuf> = games.iter().filter(|g| g.0 == system && !parcel.parts[0].memory).filter_map(|g| here(&g.1)).collect();
                 let mut found = parcel::find(&parcel, &games, &dirs, progress);
                 // The library may still be searched, and it is better to wait for that than to copy what is here.
                 let since = Instant::now();
-                let mut goes_on = true;
+                // Nobody has that in a file.
+                let mut goes_on = !parcel.parts[0].memory;
                 while goes_on && found[0].is_none() && since.elapsed() < SEARCHED && !progress.cancel.load(Relaxed) {
                     let all;
                     (all, goes_on) = crate::library::so_far();
@@ -630,7 +637,7 @@ impl Lobby {
             Own::Packing(job) => match job.done() {
                 Some(Some(Ok((parcel, places)))) => {
                     // The host has all of it where it belongs.
-                    let game = places[0].clone();
+                    let game = self.memory.as_ref().map_or_else(|| places[0].clone(), |m| m.0.clone());
                     (offer.parcel, self.places, self.dirty) = (Some(parcel), places, true);
                     Own::Ready(Ready { game, hacks: Vec::new(), system: None })
                 }
@@ -699,11 +706,20 @@ impl Lobby {
         let place = parcel::place(folder, about);
         let mut write = || -> std::io::Result<bool> {
             if copying.file.is_none() {
-                std::fs::create_dir_all(place.parent().unwrap_or(folder))?;
-                let _ = std::fs::remove_file(&place);
-                copying.file = Some((File::create_new(&place)?, Sha1::new(), 0));
+                let file = if about.memory {
+                    let memory = Memory::new().map_err(std::io::Error::other)?;
+                    self.memory.insert((place.clone(), memory)).1.file()?
+                } else {
+                    std::fs::create_dir_all(place.parent().unwrap_or(folder))?;
+                    let _ = std::fs::remove_file(&place);
+                    File::create_new(&place)?
+                };
+                copying.file = Some((file, Sha1::new(), 0));
             }
             let (file, sum, size) = copying.file.as_mut().expect("just made");
+            if about.memory && *size + rest.len() as u64 > about.size {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
             file.write_all(rest)?;
             sum.update(rest);
             *size += rest.len() as u64;
@@ -866,6 +882,7 @@ impl Lobby {
             None => self.folder.insert(parcel::session_folder(&self.dirs, 0)?).clone(),
         };
         start.link = link.describe();
+        start.memory = self.memory.as_ref().map(|m| m.1.fd());
         start.folder = None;
         if start.each {
             let own = folder.join(format!("consoles-{}", start.epoch >> 16));
@@ -887,7 +904,8 @@ impl Lobby {
         }
         let file = folder.join("start.json");
         crate::cores::write_atomic(&file, start.json().to_string().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
-        Ok(Some(Launch { rom: ready.game.clone(), start: file, files: Link::files(&start.link) }))
+        let files = Link::files(&start.link).into_iter().chain(start.memory).collect();
+        Ok(Some(Launch { rom: ready.game.clone(), start: file, files }))
     }
 
     /// The game is over. `link`: how its process left the connection; None: it did not get to say so.
@@ -1002,7 +1020,7 @@ mod tests {
             // They have the same name, and one had to get another.
             let names: std::collections::BTreeSet<&str> = c.members.iter().map(|m| m.name.as_str()).collect();
             assert_eq!((names.len(), c.members[0].id, c.may_start().is_err()), (3, HOST, true));
-            a.choose(Choice { title: "Game".into(), about: "NES".into(), system: "nes".into(), core: "fceumm".into(), game: rom.clone(), rom: rom.clone(), cover: None });
+            a.choose(Choice { title: "Game".into(), about: "NES".into(), system: "nes".into(), core: "fceumm".into(), game: rom.clone(), rom: rom.clone(), memory: None, cover: None });
             assert!(a.may_start().is_err());
             run(&mut [&mut a, &mut b, &mut c], &|l| l[0].may_start().is_ok());
             assert_eq!((b.offer.as_ref().unwrap().title.as_str(), b.rules.rollback, b.advice()), ("Game", 5, None));
@@ -1023,7 +1041,7 @@ mod tests {
             // Another game, which nobody else has
             std::fs::write(&rom, b"another").unwrap();
             a.set_rollback(2);
-            a.choose(Choice { title: "Two".into(), about: String::new(), system: "nes".into(), core: "fceumm".into(), game: rom.clone(), rom: rom.clone(), cover: Some(own.clone()) });
+            a.choose(Choice { title: "Two".into(), about: String::new(), system: "nes".into(), core: "fceumm".into(), game: rom.clone(), rom: rom.clone(), memory: None, cover: Some(own.clone()) });
             run(&mut [&mut a, &mut b, &mut c], &|l| l[0].may_start().is_ok() && l[1].offer.as_ref().is_some_and(|o| o.title == "Two"));
             assert_eq!((a.rules.rollback, std::fs::read(b.cover.as_ref().unwrap()).unwrap().len()), (2, data.len()));
             a.kick(c.me());
@@ -1036,6 +1054,37 @@ mod tests {
             assert!(!copy.exists(), "what was copied is only there for the session");
             roots.iter().for_each(|r| std::fs::remove_dir_all(r).unwrap());
         }
+    }
+
+    /// Two cartridges as one are in no file at the host's, and in none at the others'.
+    #[test]
+    fn from_memory_to_memory() {
+        let ((root, dirs, own), (other, guest, name)) = (device("Flo"), device("Gus"));
+        let data: Vec<u8> = (0..4_456_448u32).map(|i| (i.wrapping_mul(i) >> 9) as u8).collect();
+        let rom = root.join("Sonic 3 LOCKON Sonic & Knuckles.md");
+        let mut a = Lobby::host(&dirs, own, true, 0).unwrap();
+        let mut b = joined(true, &guest, &name, &a);
+        run(&mut [&mut a, &mut b], &|l| l.iter().all(|l| l.members.len() == 2));
+        a.choose(Choice { title: "Both".into(), about: String::new(), system: "megadrive".into(), core: "fceumm".into(), game: rom.clone(), rom: rom.clone(), memory: Some(Memory::of(&data).unwrap()), cover: None });
+        run(&mut [&mut a, &mut b], &|l| l[0].may_start().is_ok());
+        a.start().unwrap();
+        run(&mut [&mut b], &|l| l[0].is_starting());
+        for (lobby, is_host) in [(&mut a, true), (&mut b, false)] {
+            let launch = lobby.take_launch().unwrap().unwrap();
+            let start = Start::read(&serde_json::from_slice(&std::fs::read(&launch.start).unwrap()).unwrap()).unwrap();
+            let fd = start.memory.unwrap();
+            assert!(launch.files.contains(&fd) && std::fs::read(format!("/proc/self/fd/{fd}")).unwrap() == data);
+            assert!(launch.rom.file_name() == rom.file_name() && !launch.rom.exists() && (launch.rom == rom) == is_host);
+            lobby.back(Some(&Value::Null));
+        }
+        // Another game: that is gone.
+        let plain = root.join("g.nes");
+        std::fs::write(&plain, b"a game").unwrap();
+        a.choose(Choice { title: "Two".into(), about: String::new(), system: "nes".into(), core: "fceumm".into(), game: plain.clone(), rom: plain, memory: None, cover: None });
+        run(&mut [&mut a, &mut b], &|l| l[0].may_start().is_ok() && l[1].offer.as_ref().is_some_and(|o| o.title == "Two"));
+        assert!(a.memory.is_none() && b.memory.is_none());
+        drop((a, b));
+        [root, other].iter().for_each(|r| std::fs::remove_dir_all(r).unwrap());
     }
 
     #[test]

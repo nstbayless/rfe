@@ -2847,6 +2847,7 @@ dependencies = [
  "pinyin",
  "pkg-config",
  "qrcodegen",
+ "roxmltree",
  "rqrr",
  "sdl3-sys",
  "serde_json",

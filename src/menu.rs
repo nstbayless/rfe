@@ -143,6 +143,8 @@ const PAGE_LIGHT: f64 = 90.0 / 256.0;
 pub struct Sounds {
     output: Effects,
     samples: [Vec<f32>; 5],
+    /// One cartridge goes into another.
+    bump: Vec<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -160,12 +162,17 @@ impl Sounds {
             decode(asset!("sounds/cursor.mp3"))?, decode(asset!("sounds/confirm.mp3"))?, decode(asset!("sounds/cancel.mp3"))?,
             decode(asset!("sounds/error.mp3"))?, decode(asset!("sounds/save.mp3"))?,
         ];
-        Ok(Sounds { output: Effects::open(sdl, SOUND_RATE)?, samples })
+        Ok(Sounds { output: Effects::open(sdl, SOUND_RATE)?, samples, bump: decode(include_bytes!("../assets/sfx/fistbump.wav"))? })
     }
 
     fn play(&self, sound: Sound) {
         // materia-ui's default volume
         self.output.play(&self.samples[sound as usize], 0.38 * look::now().volume(sound as usize));
+    }
+
+    /// As loud as what confirms
+    fn bump(&self) {
+        self.output.play(&self.bump, 0.5 * look::now().volume(Sound::Confirm as usize));
     }
 
     /// Something was unlocked.
@@ -174,24 +181,33 @@ impl Sounds {
     }
 }
 
-/// That of all of materia-ui's sounds, which are mono too
+/// That of all of materia-ui's sounds, which are mono too. Others are made so.
 const SOUND_RATE: u32 = 44100;
 
-fn decode(mp3: &'static [u8]) -> Result<Vec<f32>, String> {
+fn decode(sound: &'static [u8]) -> Result<Vec<f32>, String> {
     use symphonia::core::{formats::{probe::Hint, TrackType}, io::MediaSourceStream};
-    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(mp3)), Default::default());
+    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(sound)), Default::default());
     let mut file = symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| e.to_string())?;
     let format = file.default_track(TrackType::Audio).and_then(|t| t.codec_params.as_ref()).and_then(|p| p.audio()).cloned().ok_or("there is no sound in it")?;
-    if format.sample_rate != Some(SOUND_RATE) {
-        return Err(format!("unexpected sample rate {:?}", format.sample_rate));
-    }
+    let rate = format.sample_rate.ok_or("no sample rate")?;
+    let channels = format.channels.as_ref().map_or(1, |c| c.count()).max(1);
     let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&format, &Default::default()).map_err(|e| e.to_string())?;
     let (mut out, mut part) = (Vec::new(), Vec::new());
     while let Some(packet) = file.next_packet().map_err(|e| e.to_string())? {
         decoder.decode(&packet).map_err(|e| e.to_string())?.copy_to_vec_interleaved(&mut part);
-        out.extend_from_slice(&part);
+        out.extend(part.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32));
     }
-    Ok(out)
+    Ok(if rate == SOUND_RATE { out } else { at_rate(&out, rate) })
+}
+
+/// The same at `SOUND_RATE`, straight from one sample to the next: for short effects that is enough
+fn at_rate(samples: &[f32], rate: u32) -> Vec<f32> {
+    let step = rate as f64 / SOUND_RATE as f64;
+    (0..(samples.len() as f64 / step) as usize).map(|i| {
+        let (at, part) = ((i as f64 * step) as usize, (i as f64 * step).fract() as f32);
+        let of = |n: usize| samples.get(n).copied().unwrap_or(0.0);
+        of(at) * (1.0 - part) + of(at + 1) * part
+    }).collect()
 }
 
 #[derive(Default)]
@@ -1431,6 +1447,10 @@ impl Menu {
 
     pub fn cursor_sound(&self) {
         self.play(Sound::Cursor);
+    }
+
+    pub fn bump_sound(&self) {
+        self.sounds.iter().for_each(Sounds::bump);
     }
 
     pub fn confirm_sound(&self) {

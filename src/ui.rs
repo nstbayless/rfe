@@ -164,6 +164,8 @@ pub trait Ui {
     fn ask_for_bios(&mut self, title: &str, text: &str, lines: &[&str], there: &dyn Fn() -> bool) -> Choice<usize>;
     /// Shows that this game is still loading; called again and again. True: the user does not want to wait.
     fn loading(&mut self, name: &str) -> bool;
+    /// The same while it is unpacked. `part`: how far that is, 0 to 1
+    fn unpacking(&mut self, name: &str, part: f64) -> bool;
     /// Lets players take their gamepads. Returns what is plugged in where.
     fn set_up_pads(&mut self, setup: &Setup) -> Choice<Plugged>;
     /// Shows the pause menu until the user is done with it.

@@ -16,13 +16,15 @@
           { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": ["L1", "L2"], "Z": ["R1", "R2"] } },
           { "name": "nominal (alt)", "for": "xbox", "rest": "nominal", "buttons": {} },
           { "name": "standard", "for": "nintendo", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left", "X": ["L1", "L2"], "Y": "top", "Z": ["R1", "R2"] } },
-          "nominal"
+          "nominal",
+          { "name": "positional", "buttons": { "A": "left", "B": "bottom", "C": "right", "X": ["L1", "L2"], "Y": "top", "Z": ["R1", "R2"] } }
         ],
         "megadrive3": [
           { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top" } },
           { "name": "nominal (alt)", "for": "xbox", "rest": "nominal", "buttons": {} },
           "nominal",
-          { "name": "standard", "for": "nintendo", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left" } }
+          { "name": "standard", "for": "nintendo", "letters": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "left" } },
+          { "name": "positional", "buttons": { "A": "left", "B": "bottom", "C": "right" } }
         ],
         "saturn": [
           { "name": "nominal", "rest": "nominal", "for": "xbox", "buttons": { "A": "bottom", "B": "right", "C": "top", "X": "left", "Y": "L1", "Z": "R1", "L": "L2", "R": "R2" } },
